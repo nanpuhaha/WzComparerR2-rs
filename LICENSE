@@ -1,6 +1,8 @@
 MIT License
 
 Copyright (c) 2026 Seo, Jang-won
+Copyright (c) 2026 WzComparerR2 Rust port contributors
+Copyright (c) 2015 Kagamia Studio (original WzComparerR2, https://github.com/Kagamia/WzComparerR2)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +21,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+주의: 이 라이선스는 코드에만 적용된다.
+
+* `CharaSimResource`(장비 시뮬레이션 UI 리소스)는 별도 저장소(서브모듈)이며 자체 라이선스를 따른다.
+* WZ 게임 자산은 Nexon의 소유이며 이 저장소에 포함하지 않는다. 포팅 결과물을 배포할 때
+  자산 포함 여부는 별도로 검토해야 한다(`docs/feature-map.md` §10 참고).

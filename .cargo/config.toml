@@ -1,0 +1,11 @@
+# `cargo xtask <command>`를 저장소 어디서나 쓸 수 있게 등록한다.
+# (Lauren Tan의 "xtask" 패턴: 검증 로직을 셸 스크립트가 아니라 Rust 코드로 둔다.)
+[alias]
+xtask = "run --package xtask --quiet --"
+gate = "xtask gate"
+verify-arch = "xtask verify-arch"
+verify-ui = "xtask verify-ui"
+verify-golden = "xtask verify-golden"
+
+[build]
+# CI와 로컬 결과를 맞추기 위해 경고를 실패로 다루지는 않는다(게이트가 `-D warnings`로 직접 건다).

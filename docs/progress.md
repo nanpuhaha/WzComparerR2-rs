@@ -1,0 +1,87 @@
+# 진행 상태 (기능 ID 체크리스트)
+
+기능 ID와 근거·난이도·함정은 `docs/feature-map.md` §5에 있습니다. 이 파일은 **상태만** 기록합니다.
+기능을 마치면 해당 행을 갱신하고, 원본 근거가 달라졌으면 `feature-map.md`도 함께 고칩니다
+(`AGENTS.md` §5).
+
+상태 값: `TODO` · `부분` · `완료` · `보류`
+
+| ID | 기능 | 크레이트 | 상태 | 메모 |
+|---|---|---|---|---|
+| WZ-01 | WZ 트리 열기(PKG1/PKG2), base.wz 병합 | wcr-wz::container | 부분 | 헤더 파싱·식별자 판별만 구현. 트리 로딩은 `read_nodes`가 Unsupported |
+| WZ-02 | 암호 해제(AES/BMS·KMS·GMS, List.wz) | wcr-wz::crypto | TODO | 키/IV 테이블 미이식(`iv_for` Unsupported) |
+| WZ-03 | 신형 암호(Snow2, ChaCha20) | wcr-wz::crypto | TODO | |
+| WZ-04 | PKG2 헤더 해시·버전 프로파일 | wcr-wz::container | TODO | 64비트 랜덤 헤더 미지원 |
+| WZ-05 | img 해제(zlib), 체크섬, hashed offset | wcr-wz::image | TODO | |
+| WZ-06 | 텍스트 포맷 img(V1/V2) | wcr-wz::image | TODO | |
+| WZ-07 | 텍스처 디코드(9포맷 + scale/form, 517) | wcr-wz::texture | 부분 | 비압축 크기·블록 올림만 구현. 포맷 번호↔enum 표는 원본 확인 후 |
+| WZ-08 | 사운드(MP3/PCM/Binary) | wcr-wz::sound | TODO | 모듈 없음 |
+| WZ-09 | MCV 비디오 파싱 | wcr-wz::video | TODO | 모듈 없음 |
+| WZ-10 | MS v1/v2 컨테이너 | wcr-wz::ms | TODO | `read_entry_table` Unsupported |
+| WZ-11 | 문자열 풀/UOL/노드 유틸 | wcr-wz::node | 부분 | 소유 트리 + 경로 탐색. arena 전환·UOL 해석 미구현 |
+| WZ-12 | 이미지 스캐너 폴백(seotbeo) | wcr-wz::scanner | TODO | |
+| WZ-13 | 패처(증분 패치) | wcr-wz::patcher | TODO | |
+| CHR-01 | 장비 모델 | wcr-core::chara::gear | 부분 | `reqLevel`/`tuc`만. 속성 enum 수백 개 미이식 |
+| CHR-02 | 아이템/기타 | wcr-core::chara::item | TODO | |
+| CHR-03 | 스킬 | wcr-core::chara::skill | TODO | |
+| CHR-04 | 몹/NPC | wcr-core::chara | TODO | |
+| CHR-05 | 세트/레시피/패밀리어 | wcr-core::chara | TODO | |
+| CHR-06 | 퀘스트/업적/리액터/모프/맵/월드아카이브 | wcr-core::chara | TODO | |
+| CHR-07 | 문자열 결합(StringLinker) | wcr-core::string_linker | 부분 | 테이블 병합·조회만. 14개 사전 고정·`_update` 규칙 미이식 |
+| CHR-08 | 요약문 확장(SummaryParser) | wcr-core::summary | TODO | 모듈 없음 |
+| CHR-09 | 텍스트 마크업 파서 | wcr-core::text | TODO | |
+| CHR-10 | 툴팁 레이아웃/페인트 | wcr-core::tooltip + wcr-render | 부분 | 문서 IR·공백 줄바꿈만. 23종 렌더러 미구현 |
+| CHR-11 | 비교 하이라이트 툴팁 | wcr-core::compare | TODO | |
+| CHR-12 | 장비 시뮬레이션(캐릭터/능력치) | wcr-core::chara::sim | TODO | |
+| CMP-01 | WZ 트리 비교 엔진 | wcr-core::compare | 부분 | 이름 기준 diff(추가/삭제/변경). 중복 이름·스킵 노드 미지원 |
+| CMP-02 | PNG 비교 | wcr-core::compare | TODO | |
+| CMP-03 | HTML 리포트 | wcr-core::compare | TODO | |
+| CMP-04 | 노드별 출력 옵션 | wcr-core::compare | TODO | |
+| SRCH-01 | 문자열/노드 검색 | wcr-core::query | 부분 | 이름/값/깊이 조건만. 정규식·대소문자 옵션 미구현 |
+| SRCH-02 | WzQuery 질의 UI | wcr-core::query + wcr-app | TODO | 조건 트리·JSON 저장 미구현 |
+| EXP-01 | XML 덤프 | wcr-core::export | TODO | |
+| EXP-02 | PNG/사운드 출력 | wcr-core::export | TODO | |
+| EXP-03 | GIF/APNG/MP4 인코더 | wcr-core::export | TODO | |
+| EXP-04 | 툴팁 PNG 대량 출력 | wcr-core::export | TODO | |
+| EXP-05 | 스킬 툴팁 내보내기 | wcr-core::export | TODO | |
+| MAP-01 | 씬 그래프/레이어 | wcr-render::scene | 부분 | z 정렬 레이어만 |
+| MAP-02 | 맵 데이터 로딩 | wcr-render::map | TODO | |
+| MAP-03 | 렌더 파이프라인 | wcr-render | TODO | |
+| MAP-04 | 카메라/줌/해상도 | wcr-render::map | TODO | |
+| MAP-05 | 조명/물 셰이더 | wcr-render::shader | TODO | DXBC 23종 재작성 필요 |
+| MAP-06 | 파티클 | wcr-render::map | TODO | |
+| MAP-07 | 지형/이동/충돌 | wcr-render::map | TODO | |
+| MAP-08 | 포탈/월드맵 텔레포트 | wcr-render::ui | TODO | |
+| MAP-09 | 미니맵 | wcr-render::ui | TODO | |
+| MAP-10 | 인게임 UI(채팅/툴팁/옵션) | wcr-render::ui | TODO | egui로 재작성 |
+| MAP-11 | 오디오/BGM | wcr-render::audio | TODO | |
+| MAP-12 | 스파인 오브젝트/선택기 | wcr-render::map | TODO | |
+| MAP-13 | 스킬 프리뷰/드래그 아이템 | wcr-render::map | TODO | |
+| MAP-14 | 캡처(스크린샷/녹화) | wcr-render::capture | TODO | |
+| AVT-01 | 아바타 캔버스(부품/ZMap) | wcr-core::avatar | TODO | |
+| AVT-02 | 본/스킨 리깅 | wcr-core::avatar | TODO | |
+| AVT-03 | 프리즘 염색 | wcr-core::avatar | TODO | 16비트 판정 |
+| AVT-04 | 의자/테이밍/반지 | wcr-core::avatar | TODO | |
+| AVT-05 | 아바타 코드 입출력 | wcr-core::openapi | TODO | ver 32~44 |
+| ANI-01 | 프레임 애니메이션 | wcr-core::anim | TODO | |
+| ANI-02 | 멀티프레임 | wcr-core::anim | TODO | |
+| ANI-03 | 스파인 v2/v4 | wcr-core::anim | TODO | 런타임 직접 구현 |
+| ANI-04 | 애니메이션 컨트롤/캡처 | wcr-render::capture | TODO | |
+| APP-01 | 데스크톱 셸(도킹/트리/탭) | wcr-app | 부분 | 4패널 도킹·메뉴·상태줄. 트리는 전부 펼친 목록 |
+| APP-02 | 옵션/설정 저장 | wcr-app::settings | TODO | |
+| APP-03 | 이미지 처리 옵션 | wcr-app | TODO | |
+| APP-04 | 플러그인 호스트 | wcr-app::plugin | TODO | WASM/dylib 결정 필요 |
+| APP-05 | Lua 콘솔 | wcr-app::lua | TODO | |
+| APP-06 | 네트워크 채팅 | wcr-app::network | TODO | |
+| APP-07 | 업데이터 | wcr-app::updater | TODO | |
+| APP-08 | DB2 브라우저 | wcr-app::db2 | TODO | |
+| APP-09 | 오버레이 창 | wcr-app::overlay | TODO | |
+| APP-10 | World Archive 브라우저 | wcr-app | TODO | |
+| APP-11 | CLI(헤드리스) | wcr-app::cli | TODO | 신규 기능 |
+
+## 미해결 결정 (feature-map §10)
+
+* [ ] 설정 파일을 기존 INI와 호환할 것인가
+* [ ] 플러그인을 WASM으로 갈 것인가
+* [ ] DB2/네트워크/업데이터를 1차 범위에 넣을 것인가
+* [ ] 한국어 UI만? 다국어?

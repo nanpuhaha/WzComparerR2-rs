@@ -1,0 +1,25 @@
+//! 데스크톱 셸: 도킹 레이아웃 + 접근성 라벨 강제 + `egui_kittest` UI 테스트.
+//!
+//! # 구조
+//!
+//! * [`WcrApp`] — `egui_dock` 레이아웃(좌: WZ 트리, 중앙: 뷰어, 우: 프로퍼티, 우하: 비교)과 상태.
+//! * [`state::AppState`] — 화면이 읽고 쓰는 데이터. UI와 분리되어 있어 테스트에서 직접 검사한다.
+//! * [`access`] — **모든 인터랙티브 요소에 AccessKit 라벨을 강제**하는 헬퍼. 아이콘 전용 버튼은
+//!   반드시 [`access::icon_button`]을 쓴다.
+//!
+//! # UI 테스트
+//!
+//! `tests/ui_smoke.rs`가 `egui_kittest`로 실제 위젯 트리를 만들고 라벨로 찾아 클릭한다.
+//! `Harness`는 "입력 위젯에 접근성 이름이 없으면 패닉"이 기본값이므로, 라벨 없는 버튼은
+//! 테스트에서 바로 실패한다.
+
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod access;
+pub mod app;
+pub mod fixture;
+pub mod state;
+pub mod tabs;
+
+pub use app::WcrApp;
+pub use state::AppState;

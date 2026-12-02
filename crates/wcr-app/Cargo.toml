@@ -1,0 +1,32 @@
+[package]
+name = "wcr-app"
+description = "eframe + egui + egui_dock 데스크톱 셸 (도킹 레이아웃 + UI 테스트)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "wcr-app"
+path = "src/main.rs"
+
+[lib]
+name = "wcr_app"
+path = "src/lib.rs"
+
+[dependencies]
+wcr-wz.workspace = true
+wcr-core.workspace = true
+wcr-render.workspace = true
+egui.workspace = true
+eframe.workspace = true
+egui_dock.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
+kittest = "0.5"
+
+[lints]
+workspace = true

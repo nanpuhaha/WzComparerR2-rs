@@ -1,0 +1,4 @@
+[toolchain]
+# egui_dock 0.22가 edition 2024 / rust-version 1.95를 요구한다.
+channel = "stable"
+components = ["rustfmt", "clippy"]

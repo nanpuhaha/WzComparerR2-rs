@@ -1,0 +1,70 @@
+//! 도킹 탭.
+
+pub mod compare;
+pub mod properties;
+pub mod viewer;
+pub mod wz_tree;
+
+use egui::{Id, Ui, WidgetText};
+use egui_dock::TabViewer;
+
+use crate::state::AppState;
+
+/// 도킹 가능한 탭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tab {
+    /// 좌측: WZ 트리.
+    WzTree,
+    /// 중앙: 뷰어/프리뷰.
+    Viewer,
+    /// 우측: 프로퍼티.
+    Properties,
+    /// 우측 하단: 비교.
+    Compare,
+}
+
+impl Tab {
+    /// 탭 제목(접근성 이름도 이 값을 쓴다).
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::WzTree => "WZ 트리",
+            Self::Viewer => "뷰어",
+            Self::Properties => "프로퍼티",
+            Self::Compare => "비교",
+        }
+    }
+}
+
+/// 탭 내용을 그리는 뷰어. 상태만 빌려 쓰므로 `WcrApp`의 다른 필드와 충돌하지 않는다.
+#[derive(Debug)]
+pub struct WcrTabViewer<'a> {
+    /// 화면 상태.
+    pub state: &'a mut AppState,
+}
+
+impl TabViewer for WcrTabViewer<'_> {
+    type Tab = Tab;
+
+    fn id(&mut self, tab: &mut Self::Tab) -> Id {
+        Id::unique(*tab)
+    }
+
+    fn title(&mut self, tab: &mut Self::Tab) -> WidgetText {
+        tab.title().into()
+    }
+
+    fn ui(&mut self, ui: &mut Ui, tab: &mut Self::Tab) {
+        match tab {
+            Tab::WzTree => wz_tree::show(ui, self.state),
+            Tab::Viewer => viewer::show(ui, self.state),
+            Tab::Properties => properties::show(ui, self.state),
+            Tab::Compare => compare::show(ui, self.state),
+        }
+    }
+
+    fn is_closeable(&self, _tab: &Self::Tab) -> bool {
+        // 스타터에서는 탭을 닫아 레이아웃을 잃는 실수를 막는다.
+        false
+    }
+}

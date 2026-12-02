@@ -1,0 +1,16 @@
+[package]
+name = "wcr-core"
+description = "CharaSim 모델·툴팁 IR·비교·검색·문자열 결합 (GPU를 모르는 계층)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+# `wcr-wz`에만 의존한다. 렌더/UI 크레이트를 참조하면 `cargo xtask verify-arch`가 실패한다.
+[dependencies]
+wcr-wz.workspace = true
+
+[lints]
+workspace = true

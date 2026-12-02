@@ -1,1 +1,169 @@
-# WzComparerR2-rs
+# WzComparerR2 → Rust (egui) 스타터
+
+`WzComparerR2`(C# WinForms, MIT)를 **Rust 크로스플랫폼**으로 옮기기 위한 초기 레포지토리 템플릿입니다.
+GUI는 **`egui` + `eframe` + `egui_dock`**, 렌더러는 **`wgpu`** 입니다.
+
+이 저장소는 "빈 상자"가 아니라 **경계가 코드로 강제되는 뼈대**입니다. 첫 커밋부터 다음이 자동으로 검사됩니다.
+
+* 크레이트 의존성 방향 (`cargo xtask verify-arch`)
+* 모든 UI 위젯의 접근성 이름 (`egui_kittest`, `cargo xtask verify-ui`)
+* 경고 0개 정책 + `unwrap`/`expect`/`panic!` 금지 (`cargo xtask gate`)
+* 골든 산출물 회귀 (`cargo xtask verify-golden`)
+
+---
+
+## 1. 무엇이 들어 있나
+
+```
+.
+├─ Cargo.toml                  # 워크스페이스 + [workspace.lints]
+├─ .cargo/config.toml          # `cargo xtask ...` 별칭
+├─ CLAUDE.md / AGENTS.md       # Claude Code · Codex · Antigravity 공용 규칙
+├─ docs/
+│  ├─ feature-map.md           # 원본 조사(계보·크레이트 설계·기능 ID·함정) — v0.1 스냅샷
+│  └─ progress.md              # 기능 ID별 진행 상태(체크리스트)
+├─ golden/                     # 골든 산출물 자리(코퍼스는 아직 없음 → verify-golden은 SKIP)
+├─ scripts/setup-agents.sh     # pstack 설치 + 에이전트 파일 점검
+├─ crates/
+│  ├─ wcr-wz/                  # WZ/.ms/.img 파서 (의존성 0)
+│  ├─ wcr-core/                # CharaSim·툴팁 IR·비교·검색·StringLinker
+│  ├─ wcr-render/              # 페인터·씬 그래프·wgpu(헤드리스)
+│  └─ wcr-app/                 # eframe+egui 도킹 셸 + kittest UI 테스트
+└─ xtask/                      # gate / verify-arch / verify-ui / verify-golden
+```
+
+### 크레이트 경계
+
+| 크레이트 | 역할 | 의존 가능 |
+|---|---|---|
+| `wcr-wz` | WZ/`.ms`/`.img` 파싱·복호·텍스처 디코드. **GUI/렌더를 모른다** | 없음 |
+| `wcr-core` | CharaSim 모델, 툴팁 문서 IR, 비교(diff), 검색, `StringLinker` | `wcr-wz` |
+| `wcr-render` | 픽셀 버퍼·페인터·씬 그래프·wgpu 디바이스 | `wcr-wz`, `wcr-core`, `wgpu`, `pollster` |
+| `wcr-app` | 데스크톱 셸(도킹 레이아웃), 설정, 플러그인 | 전부 + `egui`, `eframe`, `egui_dock` |
+| `xtask` | 검증 CLI | 없음 |
+
+경계는 `xtask/src/arch.rs`의 `RULES`에 적혀 있고, 매니페스트와 `use` 경로를 **둘 다** 스캔합니다.
+
+---
+
+## 2. 빠른 시작
+
+```bash
+# 1) 툴체인 (rust-toolchain.toml이 stable + rustfmt + clippy를 고정)
+rustup show
+
+# 2) 검증 한 번에
+cargo xtask gate
+
+# 3) 앱 실행
+cargo run -p wcr-app
+```
+
+`cargo xtask gate`는 순서대로 다음을 돌립니다.
+
+1. `verify-arch` — 크레이트 경계
+2. `cargo fmt --all --check`
+3. `cargo clippy --workspace --all-targets -- -D warnings`
+4. `cargo test --workspace`
+5. `verify-golden` — `golden/checksums.txt`가 없으면 SKIP
+
+---
+
+## 3. 에이전트(pstack) 설치
+
+세 도구(Claude Code / Codex / Antigravity)가 **같은 규칙**을 읽도록 `AGENTS.md`를 정본으로 두고
+`CLAUDE.md`가 이를 import합니다.
+
+```bash
+# (a) 스크립트로 한 번에
+./scripts/setup-agents.sh
+
+# (b) 또는 직접
+npx open-pstack --only claude,codex,antigravity
+```
+
+설치 후 각 도구에서 `/setup-pstack`을 한 번 실행합니다. 그다음부터는
+`/architect` → `/poteto-mode` → `/interrogate` 순서로 씁니다.
+
+| 명령 | 역할 |
+|---|---|
+| `/architect` | 설계·ADR·경계 확정 (코드 금지) |
+| `/poteto-mode` | 작은 단위 구현 + 테스트 |
+| `/arena` | 같은 문제를 후보 2~3개로 비교 |
+| `/interrogate` | 완료 전 자기 반박(엣지케이스 → 테스트) |
+
+**머지 규칙**: 코드를 작성한 에이전트/모델은 단독으로 머지 판정을 내리지 않습니다.
+`AGENTS.md` §2와 §8을 참고하세요.
+
+---
+
+## 4. 지금 상태 (어디까지 동작하나)
+
+정직하게 적습니다. 아래는 **실제로 구현되어 테스트가 붙은 것**입니다.
+
+| 영역 | 상태 |
+|---|---|
+| WZ 머리말 파싱(PKG1/PKG2 식별) | 구현 + 단위 테스트 |
+| 노드 모델(`WzNode`/`WzValue`, 경로 탐색, 순회) | 구현 + 단위 테스트 |
+| 텍스처 비압축 크기 계산(9포맷, 4x4 블록 올림) | 구현 + 단위 테스트 |
+| 트리 diff(추가/삭제/변경) | 구현 + 단위 테스트 |
+| `StringLinker`(테이블 병합) | 구현 + 단위 테스트 |
+| 노드 질의(이름/값/깊이) | 구현 + 단위 테스트 |
+| 툴팁 문서 IR + 공백 줄바꿈 | 구현 + 단위 테스트 |
+| CPU 페인터(사각형·알파 합성) | 구현 + 단위 테스트 |
+| 씬 그래프 z 정렬 | 구현 + 단위 테스트 |
+| wgpu 헤드리스 디바이스 | 구현(어댑터 없으면 오류 반환) |
+| 도킹 UI(4패널) + 메뉴 + 상태줄 | 구현 |
+| `egui_kittest` UI 스모크 테스트 | 구현 |
+| WZ 트리 파싱, 암호 해제, 텍스처 디코드, 요약문, 툴팁 렌더, 맵/아바타 | **미구현** — `docs/progress.md`의 TODO |
+
+미구현 지점은 조용한 스텁 대신 `WzError::Unsupported`/`CoreError::Unsupported`를 돌려줍니다.
+"동작하는 것처럼 보이는 가짜 값"을 만들지 않는 것이 이 템플릿의 규칙입니다.
+
+---
+
+## 5. 의존성 버전 정책
+
+| 크레이트 | 버전 | 이유 |
+|---|---|---|
+| `egui`, `eframe`, `egui_kittest` | `0.37` | **`egui_dock` 0.22가 `egui` 0.37을 요구한다.** egui 0.38이 나와 있지만 도킹 크레이트가 아직 올라가지 않아 0.37에 맞췄다. 올릴 때는 `egui_dock` 릴리스 노트를 먼저 확인한다. |
+| `egui_dock` | `0.22` | 2026-12 기준 최신. `TabViewer::id` 필수, `DockArea::show_inside`만 제공. |
+| `wgpu` | `30` | `egui-wgpu` 0.37이 `wgpu ^30`을 쓴다. 버전을 어긋내면 `wcr-render`와 eframe이 디바이스를 공유할 수 없다. |
+
+버전은 **`[workspace.dependencies]`에서만** 올린다. 크레이트별 `Cargo.toml`은 `.workspace = true`만 쓴다.
+
+### egui 0.37에서 달라진 점(이 템플릿이 이미 반영한 것)
+
+* `eframe::App`의 `update(ctx, frame)` → **`ui(&mut Ui, frame)`**
+* `TopBottomPanel` → **`egui::Panel::top/bottom(id).show(ui, ..)`** (패널도 `&mut Ui`를 받는다)
+* `Id::new` → `Id::unique` (deprecated 경고)
+
+---
+
+## 6. 알려진 제약 (스타터 기준)
+
+* **GPU 테스트**: `wcr-render::gpu::GpuContext::headless()`는 어댑터가 없으면 오류를 돌려준다. CI에는 GPU가 없으므로 "패닉하지 않음"만 검증한다.
+* **폰트**: 번들 폰트에는 한글·이모지 글리프가 없다. 실제 앱은 eframe의 `system_fonts` 기능으로 폴백을 얻고, `egui_kittest` 테스트는 `allow_missing_glyphs()`로 렌더를 건너뛰고 **라벨만** 검증한다. 폰트 번들 고정은 M3(CHR-10, feature-map P-06).
+* **WZ 읽기**: 헤더까지만. 실제 파일을 열어 노드를 읽는 경로는 WZ-01 이후다.
+* **수동 실행 확인**: 이 디스크립션을 만든 환경에는 디스플레이가 없어 창을 띄우는 것까지는 확인하지 못했다
+  (`winit`: "neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set" — 링크·기동까지는 정상).
+
+---
+
+## 7. 다음 작업 시작하기
+
+1. `docs/feature-map.md` §5에서 기능 ID를 고릅니다(예: `WZ-05` img zlib 해제).
+2. `docs/progress.md`에서 같은 ID의 상태를 확인합니다.
+3. `AGENTS.md` §5의 7단계를 그대로 따릅니다(골든 먼저 → 구현 → gate).
+
+권장 순서는 `docs/feature-map.md` §8의 M0→M2(데이터 정합)이고, **M3 이전에 UI를 확장하지 않는 것**이
+원칙입니다(툴팁 IR이 UI보다 먼저).
+
+---
+
+## 8. 라이선스와 자산
+
+* 코드: MIT (`LICENSE`). 원본 `Kagamia/WzComparerR2`(© 2015 Kagamia Studio)와 기여자 고지 포함.
+* `CharaSimResource`: 별도 저장소·별도 라이선스. 이 저장소에 포함하지 않습니다.
+* **WZ 게임 자산은 Nexon 소유**입니다. 이 저장소는 자산을 포함하지 않으며, 사용자가 보유한
+  파일을 읽는 구조만 유지합니다. 배포 범위는 `docs/feature-map.md` §10을 따로 검토하세요.

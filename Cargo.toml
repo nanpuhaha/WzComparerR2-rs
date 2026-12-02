@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/wcr-wz",
+    "crates/wcr-core",
+    "crates/wcr-render",
+    "crates/wcr-app",
+    "xtask",
+]
+# `cargo build` / `cargo run`을 인자 없이 실행했을 때의 기본 대상.
+default-members = ["crates/wcr-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+authors = ["WzComparerR2 Rust 포팅 기여자"]
+repository = "https://github.com/<owner>/wzcomparerr2-rs"
+
+[workspace.dependencies]
+# 내부 크레이트(경계는 `cargo xtask verify-arch`가 검사한다)
+wcr-wz = { path = "crates/wcr-wz" }
+wcr-core = { path = "crates/wcr-core" }
+wcr-render = { path = "crates/wcr-render" }
+
+# 외부 의존성: 버전은 여기서만 올린다.
+# eframe 기본 기능은 wgpu 렌더러 + accesskit + winit(default)이다.
+# wcr-render도 같은 메이저(wgpu 30)를 쓰므로 텍스처·디바이스를 공유할 수 있다.
+egui = "0.37"
+eframe = "0.37"
+egui_dock = "0.22"
+egui_kittest = "0.37"
+wgpu = "30"
+pollster = "0.4"
+
+# ---------------------------------------------------------------------------
+# 린트: 워크스페이스 전체에 강제된다. `cargo xtask gate`가 `-D warnings`로 돌린다.
+# ---------------------------------------------------------------------------
+[workspace.lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+# 실패를 조용히 삼키거나 프로세스를 죽이는 코드는 라이브러리에서 금지한다.
+# 테스트 코드는 각 크레이트에서 `cfg_attr(test, allow(...))`로 예외를 둔다.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+# 디버깅 잔재·콘솔 출력 금지 (xtask/CLI는 자기 크레이트에서 예외를 선언한다)
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"

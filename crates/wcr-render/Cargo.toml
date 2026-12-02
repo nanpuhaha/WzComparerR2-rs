@@ -1,0 +1,24 @@
+[package]
+name = "wcr-render"
+description = "헤드리스 가능한 2D/스파인/맵/아바타/툴팁 렌더러 (wgpu)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[features]
+default = ["gpu"]
+# `--no-default-features`로 빌드하면 GPU 없이 페인터·씬 그래프만 검사할 수 있다
+# (CI의 최소 빌드, 골든 CPU 래스터라이저 경로).
+gpu = ["dep:wgpu", "dep:pollster"]
+
+[dependencies]
+wcr-wz.workspace = true
+wcr-core.workspace = true
+wgpu = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+
+[lints]
+workspace = true

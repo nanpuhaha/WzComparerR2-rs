@@ -1,0 +1,23 @@
+//! 렌더 계층: 픽셀 버퍼, 페인터, 씬 그래프, wgpu 디바이스.
+//!
+//! # 경계 (불변식)
+//!
+//! * `wcr-wz`(파서)와 `wcr-core`(도메인)에만 의존한다. `wcr-app`은 알지 못한다.
+//! * **헤드리스가 가능해야 한다.** 창 없이 [`gpu::GpuContext::headless`]로 디바이스를 만들고
+//!   텍스처에 그려 픽셀을 읽는 경로가 골든 테스트의 기반이다.
+//! * CPU 경로([`RasterImage`] + [`Painter`])는 `wgpu` 없이(`--no-default-features`)도 동작한다.
+//!
+//! # 이식 지점
+//!
+//! * MAP-01~MAP-14, AVT-01~05, ANI-01~04: `docs/feature-map.md` §5-D~E.
+
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod painter;
+pub mod scene;
+
+#[cfg(feature = "gpu")]
+pub mod gpu;
+
+pub use painter::{Painter, RasterImage, Rect};
+pub use scene::{Scene, SceneLayer};

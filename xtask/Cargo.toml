@@ -1,0 +1,16 @@
+[package]
+name = "xtask"
+description = "고정 검증 CLI: gate / verify-arch / verify-ui / verify-golden"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+# 의존성 없음: 검증 도구가 검증 대상과 같은 라이브러리를 쓰면 서로를 가려 준다.
+[dependencies]
+
+[lints]
+workspace = true
