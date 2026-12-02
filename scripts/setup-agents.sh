@@ -53,17 +53,30 @@ else
 fi
 
 if command -v npx >/dev/null 2>&1; then
-  echo "  [ok]   npx 사용 가능"
+  echo "  [ok]   npx 사용 가능 (Node $(node --version 2>/dev/null || echo '?'))"
 else
-  echo "  [miss] npx — Node.js 18+ 설치 필요"
+  echo "  [miss] npx — Node.js 20+ 설치 필요 (open-pstack engines: node >=20)"
   fail=1
 fi
+
+# open-pstack은 각 하네스 CLI가 PATH에 있어야 그 하네스를 설치한다.
+for tool in claude codex agy; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    echo "  [ok]   $tool CLI 감지"
+  else
+    echo "  [warn] $tool CLI가 PATH에 없다 — 해당 하네스 설치는 실패한다"
+  fi
+done
 
 echo
 if [[ "$INSTALL" == "1" ]]; then
   if command -v npx >/dev/null 2>&1; then
-    echo "== pstack 설치: npx open-pstack --only claude,codex,antigravity =="
-    npx --yes open-pstack --only claude,codex,antigravity
+    # Antigravity의 하네스 id는 `agy`다(`antigravity`를 쓰면 unknown harness id로 실패).
+    echo "== pstack 설치 계획 확인 =="
+    npx --yes open-pstack --only claude,codex,agy --dry-run
+    echo
+    echo "== pstack 설치: npx open-pstack --only claude,codex,agy =="
+    npx --yes open-pstack --only claude,codex,agy
     echo
     echo "설치 후 각 도구에서 한 번씩 실행하세요: /setup-pstack"
   else

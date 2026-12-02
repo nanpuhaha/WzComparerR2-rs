@@ -42,8 +42,13 @@ GUI는 **`egui` + `eframe` + `egui_dock`**, 렌더는 **`wgpu`** 를 쓴다.
 
 ## 3. pstack 워크플로 (`/poteto-mode`, `/architect`, `/arena`, `/interrogate`)
 
-`npx open-pstack --only claude,codex,antigravity` 로 설치하고, 각 도구에서 `/setup-pstack`을
+`npx open-pstack --only claude,codex,agy` 로 설치하고, 각 도구에서 `/setup-pstack`을
 한 번 실행한다(`scripts/setup-agents.sh`가 이 과정을 안내한다).
+
+* 설치 전에 `claude`, `codex`, `agy`(Antigravity CLI)가 PATH에 있어야 한다. 하나라도 없으면
+  open-pstack이 그 하네스에서 실패한다. `npx open-pstack --list`와 `--dry-run`으로 먼저 확인한다.
+* Antigravity의 하네스 id는 `antigravity`가 아니라 **`agy`** 다(open-pstack 0.9.163에서 확인).
+* 이 설치는 **사용자 PC의 각 도구(플러그인/스킬)**에 들어가며, 저장소에 커밋할 파일을 만들지 않는다.
 
 | 명령 | 역할 | 입력 | 산출물 | 하지 않는 것 |
 |---|---|---|---|---|

@@ -59,6 +59,8 @@ cargo xtask gate
 cargo run -p wcr-app
 ```
 
+`main`에 push하거나 PR을 열면 `.github/workflows/ci.yml`이 **Ubuntu·Windows·macOS**에서 같은 `cargo xtask gate`를 돌립니다.
+
 `cargo xtask gate`는 순서대로 다음을 돌립니다.
 
 1. `verify-arch` — 크레이트 경계
@@ -76,11 +78,16 @@ cargo run -p wcr-app
 
 ```bash
 # (a) 스크립트로 한 번에
-./scripts/setup-agents.sh
+./scripts/setup-agents.sh            # 점검만
+./scripts/setup-agents.sh --install  # npx 설치까지
 
-# (b) 또는 직접
-npx open-pstack --only claude,codex,antigravity
+# (b) 또는 직접 (claude/codex/agy CLI가 PATH에 있어야 한다)
+npx open-pstack --only claude,codex,agy --dry-run   # 계획 확인
+npx open-pstack --only claude,codex,agy
 ```
+
+> Antigravity의 하네스 id는 `antigravity`가 아니라 **`agy`** 입니다(open-pstack 0.9.163 확인).
+> 설치는 저장소가 아니라 사용자 PC의 각 도구(플러그인/스킬)에 들어갑니다.
 
 설치 후 각 도구에서 `/setup-pstack`을 한 번 실행합니다. 그다음부터는
 `/architect` → `/poteto-mode` → `/interrogate` 순서로 씁니다.
@@ -103,7 +110,9 @@ npx open-pstack --only claude,codex,antigravity
 
 | 영역 | 상태 |
 |---|---|
-| WZ 머리말 파싱(PKG1/PKG2 식별) | 구현 + 단위 테스트 |
+| WZ 머리말 파싱(PKG1/PKG2, encver 추정) | 구현 + 단위 테스트 |
+| **WZ-01 PKG1 디렉터리 트리** (키 판별 BMS/KMS/GMS, 버전·오프셋 검증, 이미지 참조) | 구현 + 단위 테스트 + 합성 골든 |
+| **base.wz 병합·확장 WZ 자동탐지** (`Map2.wz`, `Map001.wz`…) | 구현 + 단위 테스트 |
 | 노드 모델(`WzNode`/`WzValue`, 경로 탐색, 순회) | 구현 + 단위 테스트 |
 | 텍스처 비압축 크기 계산(9포맷, 4x4 블록 올림) | 구현 + 단위 테스트 |
 | 트리 diff(추가/삭제/변경) | 구현 + 단위 테스트 |
@@ -115,7 +124,7 @@ npx open-pstack --only claude,codex,antigravity
 | wgpu 헤드리스 디바이스 | 구현(어댑터 없으면 오류 반환) |
 | 도킹 UI(4패널) + 메뉴 + 상태줄 | 구현 |
 | `egui_kittest` UI 스모크 테스트 | 구현 |
-| WZ 트리 파싱, 암호 해제, 텍스처 디코드, 요약문, 툴팁 렌더, 맵/아바타 | **미구현** — `docs/progress.md`의 TODO |
+| PKG2 디렉터리(WZ-04), img 해제(WZ-05), List.wz, 텍스처 디코드, 요약문, 툴팁 렌더, 맵/아바타 | **미구현** — `docs/progress.md`의 TODO |
 
 미구현 지점은 조용한 스텁 대신 `WzError::Unsupported`/`CoreError::Unsupported`를 돌려줍니다.
 "동작하는 것처럼 보이는 가짜 값"을 만들지 않는 것이 이 템플릿의 규칙입니다.
