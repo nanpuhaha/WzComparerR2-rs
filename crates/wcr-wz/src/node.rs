@@ -5,6 +5,24 @@
 //! 노드 수가 커지면 arena(`Vec<Node>` + `u32` 인덱스)로 갈아탈 수 있게 API를 `&self` 위주로 유지한다.
 //! (전환 지점은 WZ-11.)
 
+/// 디렉터리 엔트리가 가리키는 이미지의 메타데이터.
+///
+/// 내용(zlib 해제·체크섬·텍스처)은 WZ-05부터 다룬다. 여기에는 트리를 열 때
+/// 확인한 위치·크기·체크섬만 담는다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WzImageRef {
+    /// 실제 파일 안 이미지 오프셋.
+    pub offset: u32,
+    /// 이미지 데이터 크기(바이트, 압축 상태).
+    pub size: i32,
+    /// 머리말에 기록된 체크섬.
+    pub checksum: i32,
+    /// 디렉터리에 저장된 해시 오프셋 원값.
+    pub hashed_offset: u32,
+    /// 해시 오프셋 필드의 파일 위치(검증·디버깅용).
+    pub hashed_offset_position: u32,
+}
+
 /// 노드가 들고 있는 값.
 ///
 /// WZ의 값 타입은 `Wz_Node.Value`의 실제 타입 집합을 따른다.
@@ -39,6 +57,8 @@ pub enum WzValue {
     Uol(String),
     /// 원시 바이트(미디어·사운드 등).
     Raw(Vec<u8>),
+    /// 아직 해제하지 않은 이미지 엔트리(내용은 WZ-05).
+    Image(WzImageRef),
     /// 디코드된 픽셀(비압축, RGBA8). 포맷 해석은 WZ-07에서 채운다.
     Pixels {
         /// 폭.
@@ -66,6 +86,7 @@ impl WzValue {
             Self::Vector { .. } => "vector",
             Self::Uol(_) => "uol",
             Self::Raw(_) => "raw",
+            Self::Image(_) => "image",
             Self::Pixels { .. } => "pixels",
         }
     }
@@ -114,6 +135,11 @@ impl WzNode {
     /// 정수 노드를 만든다.
     pub fn int(name: impl Into<String>, value: i32) -> Self {
         Self::new(name, WzValue::Int(value))
+    }
+
+    /// 이미지 참조 노드를 만든다.
+    pub fn image(name: impl Into<String>, image: WzImageRef) -> Self {
+        Self::new(name, WzValue::Image(image))
     }
 
     /// 자식을 추가하고 그 자식에 대한 가변 참조를 돌려준다.
@@ -188,7 +214,7 @@ impl WzNode {
 
 #[cfg(test)]
 mod tests {
-    use super::{WzNode, WzValue};
+    use super::{WzImageRef, WzNode, WzValue};
 
     fn fixture() -> WzNode {
         let mut root = WzNode::directory("String.wz");
@@ -239,5 +265,20 @@ mod tests {
         let node = WzNode::directory("b");
         assert_eq!(node.path(""), "b");
         assert_eq!(node.path("a"), "a/b");
+    }
+
+    #[test]
+    fn image_nodes_carry_metadata() {
+        let image = WzImageRef {
+            offset: 0x120,
+            size: 64,
+            checksum: -7,
+            hashed_offset: 0xdead_beef,
+            hashed_offset_position: 0x80,
+        };
+        let node = WzNode::image("Mob.img", image.clone());
+        assert_eq!(node.value.type_name(), "image");
+        assert!(!node.value.is_directory());
+        assert_eq!(node.value, WzValue::Image(image));
     }
 }

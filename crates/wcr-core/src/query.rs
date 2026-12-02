@@ -99,6 +99,7 @@ fn value_text(value: &WzValue) -> String {
         WzValue::Double(v) => v.to_string(),
         WzValue::Vector { x, y } => format!("{x},{y}"),
         WzValue::Raw(bytes) => format!("<raw {} bytes>", bytes.len()),
+        WzValue::Image(image) => format!("<image {} bytes>", image.size),
         WzValue::Pixels { width, height, .. } => format!("{width}x{height}"),
         WzValue::None | WzValue::Null => String::new(),
     }

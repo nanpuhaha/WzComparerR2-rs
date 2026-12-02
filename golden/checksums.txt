@@ -1,0 +1,7 @@
+# cargo xtask verify-golden --update 로 생성. 직접 고치지 않는다.
+7ebb3a81332b86fd  golden/README.md
+1b930797c216c9f8  golden/wz/base_merged.tree.txt
+736b353b85ec6b41  golden/wz/base_synthetic.bin
+474c7b24556f4e3c  golden/wz/map2_synthetic.bin
+5ea7703dfd1363dc  golden/wz/pkg1_synthetic.bin
+e1fb8302a5d6b36c  golden/wz/pkg1_synthetic.tree.txt

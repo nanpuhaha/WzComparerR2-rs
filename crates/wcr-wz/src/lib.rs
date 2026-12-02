@@ -12,9 +12,10 @@
 //!
 //! # 현재 상태
 //!
-//! 스타터 뼈대다. 헤더 파싱·노드 모델·텍스처 크기 계산만 실제로 동작하고,
-//! 나머지는 명시적인 [`WzError::Unsupported`] 반환 지점(TODO)으로 남아 있다.
-//! 조용히 틀린 값을 돌려주는 스텁은 두지 않는다.
+//! WZ-01(PKG1 트리 열기·base.wz 병합·확장 WZ 자동탐지)이 실제로 동작한다.
+//! 키 판별(BMS/KMS/GMS), wz 버전/해시 버전 탐색, 이미지 오프셋 검증, 노드 이름 복호,
+//! 합성 픽스처 골든까지 포함한다. PKG2 디렉터리(WZ-04)·img 해제(WZ-05)·텍스처(WZ-07)는
+//! 명시적인 [`WzError::Unsupported`] 지점으로 남아 있다. 조용히 틀린 값을 돌려주는 스텁은 두지 않는다.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -24,8 +25,15 @@ pub mod error;
 pub mod image;
 pub mod ms;
 pub mod node;
+mod reader;
 pub mod texture;
 
-pub use container::{PackageKind, WzHeader, WzPackage};
+#[cfg(test)]
+mod fixture;
+#[cfg(test)]
+mod golden_tests;
+
+pub use container::{LoadOptions, PackageKind, WzHeader, WzPackage};
+pub use crypto::{DirCipher, KeyKind};
 pub use error::{Result, WzError};
-pub use node::{WzNode, WzValue};
+pub use node::{WzImageRef, WzNode, WzValue};

@@ -1,0 +1,8 @@
+WZ v95 key=KMS encver_missing=false images=3
+base.wz
+  Map
+    Base.img image offset=112 size=16 checksum=0
+  Map2
+    MapHelper.img image offset=144 size=20 checksum=0
+    Sub
+      Sub.img image offset=164 size=12 checksum=0

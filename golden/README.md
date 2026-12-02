@@ -24,6 +24,21 @@ cargo xtask verify-golden --update
 cargo xtask gate
 ```
 
+## WZ-01 합성 픽스처 (`wz/`)
+
+게임 자산 대신 **테스트가 만든 합성 PKG1 바이너리**를 씁니다(저작권 문제 없음).
+
+| 파일 | 내용 |
+|---|---|
+| `wz/pkg1_synthetic.bin` | 디렉터리 4단계·ASCII/UTF-16 이름·문자열 풀(0x02) 이미지·KMS 키 |
+| `wz/pkg1_synthetic.tree.txt` | 파서가 만든 결정적 트리 덤프(기대값) |
+| `wz/base_synthetic.bin` + `wz/map2_synthetic.bin` | `base.wz` + `Map2.wz` 병합 기준선 |
+| `wz/base_merged.tree.txt` | 병합 후 덤프 |
+
+`.bin` 확장자를 쓰는 이유는 `.gitignore`의 `*.wz`(게임 자산 금지) 규칙과 충돌하지 않게 하기 위해서입니다.
+다시 만들 때는 `WCR_UPDATE_GOLDEN=1 cargo test -p wcr-wz regenerate_golden` 후
+`cargo xtask verify-golden --update`를 실행하고 diff를 리뷰에 붙입니다.
+
 ## 주의
 
 * `golden/`에는 **게임 자산 원본(WZ/MS)** 을 넣지 않습니다. 파생 산출물도 배포 가능 여부를

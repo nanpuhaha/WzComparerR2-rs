@@ -120,6 +120,9 @@ pub fn summary(value: &WzValue) -> String {
         WzValue::Vector { x, y } => format!("({x}, {y})"),
         WzValue::Uol(v) => format!("uol:{v}"),
         WzValue::Raw(bytes) => format!("<raw {} bytes>", bytes.len()),
+        WzValue::Image(image) => {
+            format!("<image {} bytes @ {}>", image.size, image.offset)
+        }
         WzValue::Pixels { width, height, .. } => format!("<pixels {width}x{height}>"),
     }
 }
