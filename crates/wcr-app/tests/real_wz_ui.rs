@@ -22,7 +22,8 @@
 
 use std::path::{Path, PathBuf};
 
-use wcr_app::{Document, NodePath};
+use wcr_app::{AppState, Document, NodePath, SearchPanel};
+use wcr_core::query::TextPattern;
 use wcr_wz::WzValue;
 
 fn real_root() -> Option<PathBuf> {
@@ -169,4 +170,186 @@ fn document_opens_real_sets_and_decodes_first_canvas_and_sound() {
         "세트 {sets} · MS 파일 {ms_opened} · 이미지 {images} · 캔버스 {canvases} · 사운드 {sounds} · UOL {uols}"
     );
     assert!(sets > 0, "열린 세트가 없다");
+}
+
+// ---------------------------------------------------------------------------
+// SRCH-02 / APP-01: 실데이터에서 이미지 내부 검색과 거대 트리 가상화
+// ---------------------------------------------------------------------------
+
+/// 루트 바로 아래 폴더에서 이름이 맞는 `.wz`를 찾는다.
+fn find_wz(root: &Path, name: &str) -> Option<PathBuf> {
+    let mut candidates = vec![root.to_path_buf()];
+    candidates.extend(subdirectories(root));
+    for folder in candidates {
+        let path = folder.join(name);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// 검색이 끝날 때까지 폴링한다(최대 `budget`).
+fn run_search(panel: &mut SearchPanel, budget: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    while panel.is_running() {
+        panel.poll();
+        if std::time::Instant::now() >= deadline {
+            panel.cancel();
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    true
+}
+
+#[test]
+fn real_search_finds_nodes_inside_images_of_string_wz() {
+    let Some(root) = real_root() else {
+        println!("WCR_REAL_WZ_DIR가 없어 건너뛴다");
+        return;
+    };
+    let Some(path) = find_wz(&root, "String.wz") else {
+        println!("String.wz가 없어 건너뛴다");
+        return;
+    };
+
+    // 1) 이름 검색: 숫자 ID 노드(이미지 안쪽)까지 훑는다.
+    let mut panel = SearchPanel::default();
+    panel.spec.name = Some(TextPattern::contains("0"));
+    panel.spec.result_limit = 20_000;
+    panel.start(&path, "String.wz").expect("검색 시작");
+    let finished = run_search(&mut panel, std::time::Duration::from_secs(120));
+    println!(
+        "이름 '0' 검색: {}건 · 이미지 {}/{} · 노드 {} · {}ms · 완료 {finished} · 잘림 {}",
+        panel.results.len(),
+        panel.scanned_images,
+        panel.total_images,
+        panel.scanned_nodes,
+        panel.elapsed_ms,
+        panel.truncated
+    );
+    assert!(finished, "String.wz 검색이 2분을 넘겼다");
+    assert!(panel.results.len() > 100, "결과가 너무 적다");
+    assert!(panel.total_images > 10, "이미지가 너무 적다");
+    assert!(
+        panel.results.iter().any(|hit| hit.name_path.contains('/')),
+        "이미지 안쪽 경로가 없다"
+    );
+
+    // 2) 값 검색: 한글 문자열(이미지 안쪽 값)도 찾는다.
+    let mut panel = SearchPanel::default();
+    panel.spec.value = Some(TextPattern::contains("달팽"));
+    panel.spec.result_limit = 5_000;
+    panel.start(&path, "String.wz").expect("검색 시작");
+    let finished = run_search(&mut panel, std::time::Duration::from_secs(120));
+    println!(
+        "값 '달팽' 검색: {}건 · 이미지 {}/{} · {}ms · 완료 {finished}",
+        panel.results.len(),
+        panel.scanned_images,
+        panel.total_images,
+        panel.elapsed_ms
+    );
+    assert!(finished);
+    assert!(!panel.results.is_empty(), "한글 값 검색 결과가 없다");
+}
+
+#[test]
+fn real_search_throughput_on_quest_data() {
+    let Some(root) = real_root() else {
+        println!("WCR_REAL_WZ_DIR가 없어 건너뛴다");
+        return;
+    };
+    let Some(path) = find_wz(&root, "QuestData.wz") else {
+        println!("QuestData.wz가 없어 건너뛴다");
+        return;
+    };
+
+    let mut panel = SearchPanel::default();
+    panel.spec.name = Some(TextPattern::contains("info"));
+    panel.spec.result_limit = 50_000;
+    panel.start(&path, "QuestData.wz").expect("검색 시작");
+
+    // 5초 예산으로 처리량을 잰다(1.9만 이미지 전체는 수 분이 걸릴 수 있다).
+    let started = std::time::Instant::now();
+    let finished = run_search(&mut panel, std::time::Duration::from_secs(5));
+    let elapsed = started.elapsed();
+    let rate = if elapsed.as_secs_f64() > 0.0 {
+        panel.scanned_images as f64 / elapsed.as_secs_f64()
+    } else {
+        0.0
+    };
+    println!(
+        "QuestData 'info' 5초: 이미지 {}/{} ({rate:.0}개/s) · 노드 {} · 결과 {}건 · 완료 {finished}",
+        panel.scanned_images,
+        panel.total_images,
+        panel.scanned_nodes,
+        panel.results.len()
+    );
+    assert!(panel.total_images > 1_000, "이미지 수가 예상보다 적다");
+    assert!(panel.scanned_images > 100, "처리량이 너무 낮다");
+}
+
+#[test]
+fn real_ms_tree_stays_responsive_with_expand_all() {
+    let Some(root) = real_root() else {
+        println!("WCR_REAL_WZ_DIR가 없어 건너뛴다");
+        return;
+    };
+    let Some(path) = ms_files(&root).into_iter().next() else {
+        println!(".ms 파일이 없어 건너뛴다");
+        return;
+    };
+
+    let mut state = AppState::empty();
+    state.open_path(&path).expect("MS 열기");
+    let container_nodes = state.document().expect("문서").root().node_count();
+
+    state.expand_all();
+    state.ensure_tree_rows();
+    let first = state.tree.last_build();
+    let rows = state.tree.len();
+    // 캐시가 맞으면 두 번째 프레임은 평탄화하지 않는다.
+    state.ensure_tree_rows();
+    let second = state.tree.last_build();
+    let builds = state.tree.builds();
+
+    // 첫 이미지 하나를 열고 다시 펼쳐 본다.
+    let image = first_image_path(state.document().expect("문서"));
+    let mut deep_rows = 0;
+    let mut deep_build = std::time::Duration::ZERO;
+    if let Some(path) = image.as_ref() {
+        state.select(path);
+        state.expand_all();
+        state.ensure_tree_rows();
+        deep_rows = state.tree.len();
+        deep_build = state.tree.last_build();
+    }
+
+    println!(
+        "MS 트리: 컨테이너 노드 {container_nodes} · 행 {rows} · 평탄화 {first:?} · 캐시 재사용 {second:?} (평탄화 {builds}회) · 이미지 펼친 뒤 행 {deep_rows} · {deep_build:?}"
+    );
+    assert!(rows > 1_000, "행이 너무 적다");
+    assert!(
+        first < std::time::Duration::from_secs(2),
+        "평탄화가 너무 느리다: {first:?}"
+    );
+    assert_eq!(builds, 1, "캐시가 맞으면 다시 평탄화하지 않는다");
+}
+
+/// 컨테이너 트리 전체에서 첫 이미지 노드의 경로(MS는 이미지가 하위 디렉터리에 있다).
+fn first_image_path(document: &Document) -> Option<NodePath> {
+    fn visit(node: &wcr_wz::WzNode, path: &NodePath) -> Option<NodePath> {
+        for (index, child) in node.children.iter().enumerate() {
+            let child_path = path.join(index, child.name.clone());
+            if matches!(child.value, WzValue::Image(_) | WzValue::MsImage(_)) {
+                return Some(child_path);
+            }
+            if let Some(found) = visit(child, &child_path) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    visit(document.root(), &NodePath::root())
 }

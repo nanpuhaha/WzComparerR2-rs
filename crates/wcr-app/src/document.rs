@@ -13,7 +13,7 @@
 //! 이미지 경계를 넘는 UOL 해석은 `WzPackage::resolve_uol`(WZ-11)이 맡고, `.ms`는 이미지 안에서
 //! `WzImage`의 노드 트리로 해석한 뒤 경로에 이미지 이름을 되붙인다.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use wcr_wz::{
@@ -25,6 +25,43 @@ use crate::path::NodePath;
 
 /// UOL 사슬을 따라가는 최대 횟수(원본 `HandleUol` 호출부와 같은 여유값).
 pub const MAX_UOL_HOPS: usize = 16;
+
+/// 열어 둔 이미지의 기본 상한(개수).
+pub const DEFAULT_IMAGE_CACHE_COUNT: usize = 64;
+/// 열어 둔 이미지의 기본 상한(추정 바이트).
+///
+/// 이미지 하나가 노드 수십만 개를 담을 수 있어(실측 `QuestData` 이미지들) 개수만으로는
+/// 메모리를 제한할 수 없다. `WzImage::compressed_size` + 노드 수 × 64바이트로 어림한다.
+pub const DEFAULT_IMAGE_CACHE_BYTES: usize = 256 * 1024 * 1024;
+/// 열린 이미지 하나의 메모리 어림값에 더하는 노드당 바이트.
+const NODE_COST_BYTES: usize = 64;
+
+/// 이미지 캐시 상한.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageBudget {
+    /// 최대 이미지 개수.
+    pub max_images: usize,
+    /// 최대 추정 바이트.
+    pub max_bytes: usize,
+}
+
+impl Default for ImageBudget {
+    fn default() -> Self {
+        Self {
+            max_images: DEFAULT_IMAGE_CACHE_COUNT,
+            max_bytes: DEFAULT_IMAGE_CACHE_BYTES,
+        }
+    }
+}
+
+/// LRU 캐시에 담긴 이미지 하나.
+#[derive(Debug)]
+struct CachedImage {
+    image: WzImage,
+    bytes: usize,
+    /// 마지막으로 쓴 순서(클수록 최근).
+    last_used: u64,
+}
 
 /// 연 문서의 종류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,10 +108,20 @@ pub struct Document {
     path: PathBuf,
     title: String,
     source: Source,
-    /// 이미지 노드 경로 키 → 열린 이미지.
-    images: HashMap<String, WzImage>,
+    /// 이미지 노드 경로 키 → 열린 이미지(LRU).
+    images: HashMap<String, CachedImage>,
     /// 이미지 노드 경로 키 → 열기 실패 메시지(다시 시도하지 않는다).
     errors: HashMap<String, String>,
+    /// LRU 시계.
+    image_clock: u64,
+    /// 열어 둔 이미지의 추정 바이트 합.
+    image_bytes: usize,
+    /// 캐시 상한.
+    image_budget: ImageBudget,
+    /// 축출하면 안 되는 키(펼쳐 둔 이미지·선택 경로의 조상 등).
+    pinned: HashSet<String>,
+    /// 내용(열린 이미지·축출)이 바뀔 때마다 증가한다. 트리 평탄화 캐시가 이 값을 본다.
+    revision: u64,
 }
 
 /// 실제 컨테이너.
@@ -110,6 +157,11 @@ impl Document {
                 source: Source::Package(package),
                 images: HashMap::new(),
                 errors: HashMap::new(),
+                image_clock: 0,
+                image_bytes: 0,
+                image_budget: ImageBudget::default(),
+                pinned: HashSet::new(),
+                revision: 0,
             });
         }
 
@@ -126,6 +178,11 @@ impl Document {
                 source: Source::Ms(file),
                 images: HashMap::new(),
                 errors: HashMap::new(),
+                image_clock: 0,
+                image_bytes: 0,
+                image_budget: ImageBudget::default(),
+                pinned: HashSet::new(),
+                revision: 0,
             });
         }
 
@@ -138,6 +195,11 @@ impl Document {
             source: Source::Package(package),
             images: HashMap::new(),
             errors: HashMap::new(),
+            image_clock: 0,
+            image_bytes: 0,
+            image_budget: ImageBudget::default(),
+            pinned: HashSet::new(),
+            revision: 0,
         })
     }
 
@@ -177,10 +239,87 @@ impl Document {
         }
     }
 
-    /// 지금까지 연 이미지 수.
+    /// 지금 열려 있는 이미지 수.
     #[must_use]
     pub fn opened_image_count(&self) -> usize {
         self.images.len()
+    }
+
+    /// 이미지 캐시 상태 `(개수, 추정 바이트)`.
+    #[must_use]
+    pub fn image_cache_stats(&self) -> (usize, usize) {
+        (self.images.len(), self.image_bytes)
+    }
+
+    /// 내용 리비전(이미지를 열거나 축출하면 증가).
+    ///
+    /// UI는 이 값이 바뀌면 평탄화·표시 캐시를 다시 만든다.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// 이미지 캐시 상한을 바꾼다(백그라운드 검색은 작게 잡는다).
+    pub fn set_image_budget(&mut self, budget: ImageBudget) {
+        self.image_budget = budget;
+        self.evict_images(None);
+    }
+
+    /// 축출하면 안 되는 키를 지정한다(펼쳐 둔 이미지·선택 경로).
+    pub fn set_pinned(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.pinned = keys.into_iter().collect();
+    }
+
+    /// 고정되지 않은 이미지를 모두 놓아준다(백그라운드 순회가 이미지마다 부른다).
+    pub fn release_images(&mut self) {
+        if self.images.is_empty() {
+            return;
+        }
+        let pinned = &self.pinned;
+        let before = self.images.len();
+        self.images.retain(|key, _| pinned.contains(key));
+        if self.images.len() != before {
+            self.recount_image_bytes();
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// 캐시 상한을 넘으면 오래 안 쓴 것부터 버린다(고정된 키는 건너뛴다).
+    ///
+    /// `keep`(방금 연 키)는 절대 버리지 않는다 — 상한이 0이어도 `ensure_open` 직후의 이미지는
+    /// 살아 있어야 호출자가 자식을 읽을 수 있다.
+    fn evict_images(&mut self, keep: Option<&str>) {
+        if self.images.len() <= self.image_budget.max_images
+            && self.image_bytes <= self.image_budget.max_bytes
+        {
+            return;
+        }
+        let mut removable: Vec<(u64, String)> = self
+            .images
+            .iter()
+            .filter(|(key, _)| !self.pinned.contains(*key) && Some(key.as_str()) != keep)
+            .map(|(key, cached)| (cached.last_used, key.clone()))
+            .collect();
+        removable.sort_unstable();
+        let mut evicted = false;
+        for (_, key) in removable {
+            if self.images.len() <= self.image_budget.max_images
+                && self.image_bytes <= self.image_budget.max_bytes
+            {
+                break;
+            }
+            if let Some(cached) = self.images.remove(&key) {
+                self.image_bytes = self.image_bytes.saturating_sub(cached.bytes);
+                evicted = true;
+            }
+        }
+        if evicted {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    fn recount_image_bytes(&mut self) {
+        self.image_bytes = self.images.values().map(|cached| cached.bytes).sum();
     }
 
     /// 경로가 가리키는 노드(이미지 안쪽은 **열려 있어야** 보인다).
@@ -199,7 +338,7 @@ impl Document {
             }
             current = match &child.value {
                 WzValue::Image(_) | WzValue::MsImage(_) => {
-                    &self.images.get(&path.prefix(depth).key())?.root
+                    &self.images.get(&path.prefix(depth).key())?.image.root
                 }
                 _ => child,
             };
@@ -215,7 +354,7 @@ impl Document {
             WzValue::Image(_) | WzValue::MsImage(_) => self
                 .images
                 .get(&path.key())
-                .map(|image| image.root.children.as_slice()),
+                .map(|cached| cached.image.root.children.as_slice()),
             _ => Some(node.children.as_slice()),
         }
     }
@@ -241,7 +380,9 @@ impl Document {
     /// 실패는 그 경로에 기록되어 다음 호출에서 다시 무거운 파싱을 시도하지 않는다.
     pub fn ensure_open(&mut self, path: &NodePath) -> Result<(), String> {
         let key = path.key();
-        if self.images.contains_key(&key) {
+        if let Some(cached) = self.images.get_mut(&key) {
+            self.image_clock = self.image_clock.wrapping_add(1);
+            cached.last_used = self.image_clock;
             return Ok(());
         }
         if let Some(message) = self.errors.get(&key) {
@@ -261,7 +402,19 @@ impl Document {
         };
         match opened {
             Ok(image) => {
-                self.images.insert(key, image);
+                let bytes = image_estimate(&image);
+                self.image_clock = self.image_clock.wrapping_add(1);
+                self.images.insert(
+                    key.clone(),
+                    CachedImage {
+                        image,
+                        bytes,
+                        last_used: self.image_clock,
+                    },
+                );
+                self.image_bytes = self.image_bytes.saturating_add(bytes);
+                self.revision = self.revision.wrapping_add(1);
+                self.evict_images(Some(&key));
                 Ok(())
             }
             Err(err) => {
@@ -298,10 +451,10 @@ impl Document {
             prefix = prefix.join(step.index, child.name.clone());
             if matches!(child.value, WzValue::Image(_) | WzValue::MsImage(_)) {
                 found = Some((prefix.clone(), position + 1));
-                let Some(image) = self.images.get(&prefix.key()) else {
+                let Some(cached) = self.images.get(&prefix.key()) else {
                     break;
                 };
-                current = &image.root;
+                current = &cached.image.root;
             } else {
                 current = child;
             }
@@ -323,6 +476,7 @@ impl Document {
         self.ensure_open(&image_path)?;
         self.images
             .get(&image_path.key())
+            .map(|cached| &cached.image)
             .ok_or_else(|| "이미지를 열지 못했다".to_owned())
     }
 
@@ -350,11 +504,11 @@ impl Document {
                     self.ensure_open(&image_path)?;
                     let inner_names = inner.name_path();
                     let inner_resolution = {
-                        let image = self
+                        let cached = self
                             .images
                             .get(&image_path.key())
                             .ok_or_else(|| "이미지를 열지 못했다".to_owned())?;
-                        image.root.resolve_uol(&inner_names, MAX_UOL_HOPS)
+                        cached.image.root.resolve_uol(&inner_names, MAX_UOL_HOPS)
                     };
                     match inner_resolution {
                         UolResolution::Escaped => {
@@ -489,6 +643,12 @@ impl Document {
     }
 }
 
+/// 열린 이미지 하나의 메모리 어림값(압축 크기 + 노드당 고정 비용).
+fn image_estimate(image: &WzImage) -> usize {
+    let compressed = image.compressed_size as usize;
+    compressed.saturating_add(image.root.node_count().saturating_mul(NODE_COST_BYTES))
+}
+
 /// 이미지 안에서 해석한 상대 경로에 이미지 노드 경로를 되붙인다.
 fn prefix_image_resolution(resolution: UolResolution, image_path: &NodePath) -> UolResolution {
     let prefix = image_path.name_path();
@@ -559,6 +719,52 @@ mod tests {
             .filter(|node| node.name == "dup")
             .count();
         assert_eq!(dup_nodes, 2, "중복 이름 두 개가 그대로 보인다");
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn image_cache_evicts_least_recently_used_and_respects_pins() {
+        let path = temp_file(testkit::WZ_FILE_NAME, &testkit::sample_wz_bytes());
+        let mut document = Document::open(&path).expect("open WZ");
+        document.set_image_budget(super::ImageBudget {
+            max_images: 1,
+            max_bytes: usize::MAX,
+        });
+
+        let mob = mob_image_path(&document);
+        let item = {
+            let root = document.root();
+            let index = root
+                .children
+                .iter()
+                .position(|child| child.name == "Item.img")
+                .expect("Item.img");
+            NodePath::root().join(index, "Item.img")
+        };
+
+        document.ensure_open(&mob).expect("Mob.img");
+        assert_eq!(document.opened_image_count(), 1);
+        let first_revision = document.revision();
+
+        // 두 번째 이미지를 열면 상한(1개) 때문에 먼저 연 것이 밀려난다.
+        document.ensure_open(&item).expect("Item.img");
+        assert_eq!(document.opened_image_count(), 1);
+        assert!(!document.is_open(&mob));
+        assert!(document.is_open(&item));
+        assert!(document.revision() > first_revision);
+
+        // 펼쳐 둔 이미지는 축출하지 않는다(화면이 접히면 안 된다).
+        document.set_pinned([mob.key()]);
+        document.ensure_open(&mob).expect("Mob.img 다시");
+        assert!(document.is_open(&mob), "고정된 이미지는 축출되지 않는다");
+        assert!(!document.is_open(&item), "고정되지 않은 쪽이 밀려난다");
+        assert_eq!(document.opened_image_count(), 1);
+
+        // 고정되지 않은 것만 놓아준다(검색 워커가 이미지마다 부른다).
+        document.release_images();
+        assert_eq!(document.opened_image_count(), 1);
+        assert!(document.is_open(&mob));
 
         std::fs::remove_dir_all(path.parent().expect("parent")).ok();
     }

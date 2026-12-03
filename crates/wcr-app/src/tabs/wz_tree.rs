@@ -10,16 +10,17 @@
 //! 디렉터리 `.img`의 내용은 파일에 미리 들어 있지 않다(`Document`가 필요할 때 연다).
 //! 펼치기 전에는 `document.children()`이 `None`이라 안쪽이 보이지 않고, 펼치면 연 뒤에 보인다.
 //! 열기에 실패한 이미지는 **그 행에만** "이미지 오류"가 붙고 나머지 트리는 그대로 동작한다.
+//!
+//! # 가상화
+//!
+//! 화면에 보이는 행은 [`crate::tree::show`]가 `ScrollArea::show_rows`로 그린다. 여기서는
+//! 평탄화 캐시([`crate::tree::VisibleTree`])를 최신으로 맞추고 사용자 동작(클릭/토글)만 처리한다.
 
-use std::collections::HashSet;
-
-use egui::{Color32, RichText, Ui};
-use wcr_wz::{WzNode, WzValue};
+use egui::Ui;
 
 use crate::access;
-use crate::document::Document;
-use crate::path::NodePath;
 use crate::state::AppState;
+use crate::tree;
 
 /// 트리 탭 내용.
 pub fn show(ui: &mut Ui, state: &mut AppState) {
@@ -40,49 +41,59 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             state.collapse_all();
         }
     });
-    state.ensure_expanded_images();
 
     if state.document.is_none() {
         start_screen(ui, state);
         return;
     }
-    let Some(document) = state.document.as_ref() else {
-        return;
-    };
 
-    warnings_section(ui, document);
+    state.ensure_expanded_images();
 
-    let filter = state.filter.trim().to_lowercase();
+    // 평탄화(캐시가 맞으면 아무 일도 하지 않는다).
+    state.ensure_tree_rows();
+
+    // 경고는 문서를 빌리지 않고 복사해 온다(아래에서 트리 상태를 가변으로 쓴다).
+    let warnings = state.warnings().to_vec();
+    warnings_section(ui, &warnings);
+
+    ui.horizontal(|ui| {
+        let rows = state.tree.len();
+        let builds = state.tree.builds();
+        ui.weak(format!("행 {rows}개 · 평탄화 {builds}회"));
+        if let Some((images, bytes)) = state.image_cache_stats() {
+            ui.weak(format!("이미지 캐시 {images}개 / {}", format_bytes(bytes)));
+        }
+    });
+
+    let jump_index = state
+        .take_jump()
+        .and_then(|path| state.tree.index_of(&path));
     let selected = state.selected.clone();
-    let expanded = &state.expanded;
-    let mut clicked: Option<NodePath> = None;
-    let mut toggled: Option<NodePath> = None;
 
-    egui::ScrollArea::vertical()
-        .id_salt("wz-tree-scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            let root = document.root();
-            row(
-                ui,
-                document,
-                &NodePath::root(),
-                root,
-                0,
-                &[],
-                &selected,
-                expanded,
-                &filter,
-                &mut clicked,
-                &mut toggled,
-            );
-        });
+    // 대여 충돌을 피하려고 행 목록을 잠깐 꺼낸다(프레임마다 경로를 복제하지 않는다).
+    let rows = state.tree.take_rows();
+    let action = tree::show(ui, &rows, selected.as_ref(), jump_index);
+    state.tree.restore_rows(rows);
 
-    if let Some(path) = toggled {
+    if let Some(path) = action.toggled {
         state.toggle(&path);
     }
-    if let Some(path) = clicked {
+    if let Some(path) = action.clicked {
         state.select(&path);
+    }
+}
+
+/// 바이트를 사람이 읽는 단위로.
+fn format_bytes(bytes: usize) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    let value = bytes as f64;
+    if value >= MIB {
+        format!("{:.1}MB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.0}KB", value / KIB)
+    } else {
+        format!("{bytes}B")
     }
 }
 
@@ -121,8 +132,7 @@ fn start_screen(ui: &mut Ui, state: &mut AppState) {
 }
 
 /// 패키지 병합 경고(폴더 연결 실패·분할 조각 누락 등).
-fn warnings_section(ui: &mut Ui, document: &Document) {
-    let warnings = document.warnings();
+fn warnings_section(ui: &mut Ui, warnings: &[String]) {
     if warnings.is_empty() {
         return;
     }
@@ -135,171 +145,25 @@ fn warnings_section(ui: &mut Ui, document: &Document) {
         });
 }
 
-/// 한 행과 (펼쳐져 있으면) 자식들을 그린다.
-#[allow(clippy::too_many_arguments)]
-fn row(
-    ui: &mut Ui,
-    document: &Document,
-    path: &NodePath,
-    node: &WzNode,
-    index: usize,
-    siblings: &[WzNode],
-    selected: &Option<NodePath>,
-    expanded: &HashSet<NodePath>,
-    filter: &str,
-    clicked: &mut Option<NodePath>,
-    toggled: &mut Option<NodePath>,
-) {
-    if !subtree_matches(node, filter) {
-        return;
-    }
-
-    let label = display_name(node, index, siblings);
-    let is_image = matches!(node.value, WzValue::Image(_) | WzValue::MsImage(_));
-    let children = document.children(path);
-    let has_children = children.is_some_and(|children| !children.is_empty());
-    let has_toggle = has_children || is_image;
-    let filtering = !filter.is_empty();
-    let open = expanded.contains(path) || (filtering && has_children);
-
-    ui.horizontal(|ui| {
-        if has_toggle {
-            let arrow = if open { "\u{25BC}" } else { "\u{25B6}" };
-            let toggle_label = format!("{label} {}", if open { "접기" } else { "펼치기" });
-            if access::icon_button(ui, arrow, &toggle_label).clicked() {
-                *toggled = Some(path.clone());
-            }
-        } else {
-            ui.add_space(18.0);
-        }
-
-        let response = ui.selectable_label(selected.as_ref() == Some(path), &label);
-        if response.clicked() {
-            *clicked = Some(path.clone());
-        }
-
-        let badge = type_badge(node);
-        if !badge.is_empty() {
-            ui.weak(badge);
-        }
-        if document.image_error(path).is_some() {
-            ui.colored_label(Color32::RED, RichText::new("\u{26A0} 이미지 오류").small());
-        }
-    });
-
-    if !open {
-        return;
-    }
-    match children {
-        Some(children) => {
-            for (child_index, child) in children.iter().enumerate() {
-                let child_path = path.join(child_index, child.name.clone());
-                ui.indent(path.key(), |ui| {
-                    row(
-                        ui,
-                        document,
-                        &child_path,
-                        child,
-                        child_index,
-                        children,
-                        selected,
-                        expanded,
-                        filter,
-                        clicked,
-                        toggled,
-                    );
-                });
-            }
-        }
-        None if is_image => {
-            ui.indent(path.key(), |ui| {
-                if let Some(error) = document.image_error(path) {
-                    ui.colored_label(Color32::RED, format!("이 이미지에서 실패: {error}"));
-                } else {
-                    ui.weak("이미지를 열지 못해 안쪽을 볼 수 없다");
-                }
-            });
-        }
-        None => {}
-    }
-}
-
-/// 화면에 보이는 이름. 같은 이름 형제가 있으면 색인을 붙여 구분한다.
-fn display_name(node: &WzNode, index: usize, siblings: &[WzNode]) -> String {
-    let duplicates = siblings
-        .iter()
-        .filter(|sibling| sibling.name == node.name)
-        .count();
-    if duplicates > 1 {
-        format!("{} [{}]", node.name, index)
-    } else {
-        node.name.clone()
-    }
-}
-
-/// 값 종류 배지(디렉터리는 빈 문자열).
-fn type_badge(node: &WzNode) -> &'static str {
-    match node.value {
-        WzValue::None => "",
-        WzValue::Image(_) => "이미지",
-        WzValue::MsImage(_) => "MS 이미지",
-        WzValue::Canvas(_) => "canvas",
-        WzValue::Sound(_) => "sound",
-        WzValue::Uol(_) => "uol",
-        WzValue::String(_) => "string",
-        WzValue::RawData(_) => "rawdata",
-        WzValue::Video(_) => "video",
-        WzValue::Lua(_) => "lua",
-        _ => "",
-    }
-}
-
-/// 검색어가 이 노드나 (보이는) 하위 트리에 있는가.
-///
-/// 이미지 안쪽은 열기 전에는 검색 대상이 아니다(트리에 없는 것과 같다).
-fn subtree_matches(node: &WzNode, filter: &str) -> bool {
-    if filter.is_empty() {
-        return true;
-    }
-    if node.name.to_lowercase().contains(filter) {
-        return true;
-    }
-    if let WzValue::String(text) = &node.value
-        && text.to_lowercase().contains(filter)
-    {
-        return true;
-    }
-    node.children
-        .iter()
-        .any(|child| subtree_matches(child, filter))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{display_name, subtree_matches};
-    use wcr_wz::WzNode;
+    use super::format_bytes;
+    use crate::path::NodePath;
+    use crate::state::AppState;
 
     #[test]
-    fn duplicate_names_get_index_suffix() {
-        let siblings = [
-            WzNode::int("dup", 1),
-            WzNode::string("other", "x"),
-            WzNode::int("dup", 2),
-        ];
-        assert_eq!(display_name(&siblings[1], 1, &siblings), "other");
-        assert_eq!(display_name(&siblings[2], 2, &siblings), "dup [2]");
+    fn byte_units_are_readable() {
+        assert_eq!(format_bytes(512), "512B");
+        assert_eq!(format_bytes(2048), "2KB");
+        assert_eq!(format_bytes(3 * 1024 * 1024), "3.0MB");
     }
 
     #[test]
-    fn search_matches_names_and_string_values() {
-        let mut root = WzNode::directory("Root");
-        let mut info = WzNode::directory("info");
-        info.push(WzNode::string("name", "달팽이"));
-        root.push(info);
-
-        assert!(subtree_matches(&root, ""));
-        assert!(subtree_matches(&root, "달팽"));
-        assert!(subtree_matches(&root, "info"));
-        assert!(!subtree_matches(&root, "없는이름"));
+    fn jump_sets_pending_scroll_target() {
+        let mut state = AppState::empty();
+        let path = NodePath::root().join(0, "Mob.img");
+        state.jump_to(&path);
+        assert_eq!(state.take_jump(), Some(path));
+        assert!(state.take_jump().is_none(), "한 번만 쓰인다");
     }
 }

@@ -367,11 +367,22 @@ impl WcrApp {
                 document.warnings().len(),
             )
         });
+        let search = if self.state.search.is_running() {
+            Some(format!(
+                "검색 중 {}/{}",
+                self.state.search.scanned_images, self.state.search.total_images
+            ))
+        } else {
+            None
+        };
 
         ui.horizontal(|ui| {
             ui.label(status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(format!("차이 {differences}건"));
+                if let Some(search) = &search {
+                    ui.weak(search);
+                }
                 ui.weak(audio);
                 if let Some((kind, images, warnings)) = document {
                     if warnings > 0 {
@@ -395,6 +406,9 @@ impl WcrApp {
                     size[0], size[1],
                 )));
         }
+
+        // 백그라운드 검색 결과를 매 프레임 흡수한다(검색 탭이 보이지 않아도 진행된다).
+        self.state.poll_search();
 
         // 사운드 재생 위치는 벽시계가 아니라 프레임 시간으로 흐른다(테스트에서 제어 가능).
         let delta = ui.input(|input| input.stable_dt);
@@ -457,7 +471,9 @@ pub fn default_layout_with(fractions: LayoutFractions) -> DockState<Tab> {
     let surface = dock.main_surface_mut();
     let [center, _properties] =
         surface.split_right(NodeIndex::root(), fractions.right, vec![Tab::Properties]);
-    let [_center, _compare] = surface.split_below(center, fractions.bottom, vec![Tab::Compare]);
+    // 비교 탭 옆에 검색 탭(SRCH-02)을 둔다 — 같은 아래 패널에서 결과를 보며 트리로 점프한다.
+    let [_center, _compare] =
+        surface.split_below(center, fractions.bottom, vec![Tab::Compare, Tab::Search]);
     let [_tree, _center] = surface.split_left(NodeIndex::root(), fractions.left, vec![Tab::WzTree]);
 
     dock

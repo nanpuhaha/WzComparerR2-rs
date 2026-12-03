@@ -25,13 +25,17 @@ pub mod document;
 pub mod fixture;
 pub mod fonts;
 pub mod path;
+pub mod search;
 pub mod settings;
 pub mod state;
 pub mod tabs;
+pub mod tree;
 
 pub use app::WcrApp;
 pub use dialog::{DialogMode, FileDialog};
 pub use document::{Document, DocumentKind, UolInfo};
 pub use path::{NodePath, PathStep};
+pub use search::{ExportFormat, SearchPanel, SearchSession};
 pub use settings::{LayoutFractions, Settings};
 pub use state::{AppState, CanvasPreview, SelectionInfo};
+pub use tree::{NodeTree, TreeRow, TreeSource, VisibleTree};

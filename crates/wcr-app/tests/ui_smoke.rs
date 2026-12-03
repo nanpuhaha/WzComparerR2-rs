@@ -782,3 +782,188 @@ fn dialog_and_viewer_controls_have_no_unnamed_inputs() {
     harness.run();
     assert!(harness.unnamed_widgets().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// SRCH-02: 이미지 내부 검색 · 결과 점프 · 내보내기
+// ---------------------------------------------------------------------------
+
+/// 검색 탭만 띄우는 하네스(도킹 없이 접근성 검사를 켠다).
+fn search_harness(state: AppState) -> Harness<'static, AppState> {
+    Harness::builder()
+        .with_size(egui::vec2(1000.0, 900.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::search::show(ui, state),
+            state,
+        )
+}
+
+/// 백그라운드 검색이 끝날 때까지 프레임을 돌린다.
+fn wait_for_search(harness: &mut Harness<'_, AppState>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while harness.state().search.is_running() {
+        assert!(std::time::Instant::now() < deadline, "검색이 끝나지 않는다");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        harness.run();
+    }
+}
+
+#[test]
+fn search_tab_finds_nodes_inside_unopened_images() {
+    let (_fixture, path) = Fixture::wz();
+    let mut state = state_with(Some(&path));
+    state.search.spec.name = Some(wcr_core::query::TextPattern::contains("name"));
+
+    let mut harness = search_harness(state);
+    harness.run();
+    assert!(harness.query_by_label("검색 실행").is_some());
+
+    harness.get_by_label("검색 실행").click();
+    harness.run();
+    wait_for_search(&mut harness);
+
+    let panel = &harness.state().search;
+    assert!(panel.error.is_none(), "{:?}", panel.error);
+    assert!(
+        panel
+            .results
+            .iter()
+            .any(|hit| hit.name_path == "Mob.img/name"),
+        "{:?}",
+        panel.results
+    );
+    // 진행률이 전체 이미지 수를 알고 끝났다.
+    assert!(panel.total_images >= 2, "{}", panel.total_images);
+    assert!(harness.query_by_label_contains("검색 완료").is_some());
+}
+
+#[test]
+fn clicking_a_search_result_jumps_and_expands_the_tree() {
+    let (_fixture, path) = Fixture::wz();
+    let mut state = state_with(Some(&path));
+    state.search.spec.name = Some(wcr_core::query::TextPattern::contains("name"));
+
+    let mut harness = search_harness(state);
+    harness.run();
+    harness.get_by_label("검색 실행").click();
+    harness.run();
+    wait_for_search(&mut harness);
+
+    harness.get_by_label_contains("Mob.img/name").click();
+    harness.run();
+
+    let state = harness.state();
+    let selected = state.selected.as_ref().expect("선택된 경로");
+    assert_eq!(selected.display(), "Mob.img/name");
+    assert!(
+        state
+            .expanded
+            .iter()
+            .any(|node| node.display() == "Mob.img"),
+        "결과로 이동하면 조상 이미지가 펼쳐져야 한다"
+    );
+    assert!(
+        state.document().is_some_and(|document| document
+            .children(&wcr_app::NodePath::root().join(0, "Mob.img"))
+            .is_some()),
+        "이미지가 열려 있어야 한다"
+    );
+}
+
+#[test]
+fn search_tab_exports_results_and_saves_conditions() {
+    let (_fixture, path) = Fixture::wz();
+    let dir = path.parent().expect("부모").join("search-export");
+    let mut state = state_with(Some(&path));
+    state.export_dir = dir.clone();
+    state.search.spec.name = Some(wcr_core::query::TextPattern::contains("name"));
+    state.search.conditions_path = dir.join("query.wq").display().to_string();
+
+    let mut harness = search_harness(state);
+    harness.run();
+    harness.get_by_label("검색 실행").click();
+    harness.run();
+    wait_for_search(&mut harness);
+
+    harness.get_by_label("TXT 내보내기").click();
+    harness.run();
+    harness.get_by_label("JSON 내보내기").click();
+    harness.run();
+
+    let exported: Vec<String> = std::fs::read_dir(&dir)
+        .expect("내보내기 폴더")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        exported.iter().any(|name| name.ends_with(".txt")),
+        "{exported:?}"
+    );
+    assert!(
+        exported.iter().any(|name| name.ends_with(".json")),
+        "{exported:?}"
+    );
+
+    harness.get_by_label("조건 저장").click();
+    harness.run();
+    assert!(
+        dir.join("query.wq").is_file(),
+        "조건 파일이 저장되어야 한다"
+    );
+
+    let stored = std::fs::read_to_string(dir.join("query.wq")).expect("조건 파일");
+    assert!(stored.contains("name_text=name"), "{stored}");
+}
+
+#[test]
+fn search_tab_has_no_unnamed_inputs() {
+    let (_fixture, path) = Fixture::wz();
+    let mut state = state_with(Some(&path));
+    state.search.spec.name = Some(wcr_core::query::TextPattern {
+        text: "name".to_owned(),
+        mode: wcr_core::query::TextMatchMode::Wildcard,
+        case_sensitive: false,
+    });
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1000.0, 900.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::search::show(ui, state),
+            state,
+        );
+    harness.run();
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "{:?}",
+        harness.unnamed_widgets()
+    );
+}
+
+#[test]
+fn huge_synthetic_tree_renders_only_visible_rows() {
+    // 1만 노드짜리 합성 트리를 "전부 펼침"으로 두고, 접근성 트리에 보이는 행만 있는지 본다.
+    let mut root = wcr_wz::WzNode::directory("Root");
+    for group in 0..100 {
+        let mut directory = wcr_wz::WzNode::directory(format!("group{group:03}"));
+        for index in 0..100 {
+            directory.push(wcr_wz::WzNode::int(format!("node{index:03}"), index));
+        }
+        root.push(directory);
+    }
+    let source = wcr_app::NodeTree::new(&root);
+    let mut visible = wcr_app::VisibleTree::default();
+    visible.rebuild(&source, &true, "", 1, 1);
+    assert_eq!(visible.len(), 10_101);
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(500.0, 300.0))
+        .allow_missing_glyphs()
+        .build_ui(|ui| {
+            let _ = wcr_app::tree::show(ui, visible.rows(), None, None);
+        });
+    harness.run();
+    let rendered = harness.query_all_by_label_contains("group").count();
+    assert!(rendered < 60, "행이 가상화되지 않았다: {rendered}");
+    assert!(harness.query_by_label("group099").is_none());
+}

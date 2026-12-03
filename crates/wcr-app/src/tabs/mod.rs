@@ -2,6 +2,7 @@
 
 pub mod compare;
 pub mod properties;
+pub mod search;
 pub mod viewer;
 pub mod wz_tree;
 
@@ -21,6 +22,8 @@ pub enum Tab {
     Properties,
     /// 우측 하단: 비교.
     Compare,
+    /// 우측 하단: 이미지 내부 검색(SRCH-02).
+    Search,
 }
 
 impl Tab {
@@ -32,6 +35,7 @@ impl Tab {
             Self::Viewer => "뷰어",
             Self::Properties => "프로퍼티",
             Self::Compare => "비교",
+            Self::Search => "검색",
         }
     }
 }
@@ -60,6 +64,7 @@ impl TabViewer for WcrTabViewer<'_> {
             Tab::Viewer => viewer::show(ui, self.state),
             Tab::Properties => properties::show(ui, self.state),
             Tab::Compare => compare::show(ui, self.state),
+            Tab::Search => search::show(ui, self.state),
         }
     }
 

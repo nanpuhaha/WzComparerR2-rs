@@ -19,7 +19,9 @@ use crate::dialog::{DialogMode, FileDialog};
 use crate::document::{Document, UolInfo};
 use crate::fixture;
 use crate::path::NodePath;
+use crate::search::SearchPanel;
 use crate::settings::Settings;
+use crate::tree::VisibleTree;
 
 /// 미리보기 텍스처 이름 접두(진단용).
 const PREVIEW_TEXTURE_PREFIX: &str = "wcr-canvas:";
@@ -119,6 +121,16 @@ pub struct AppState {
     pub dialog: FileDialog,
     /// 사운드 재생 엔진(MAP-11).
     pub audio: AudioEngine,
+    /// 평탄화된 트리 행 캐시(가상화 — SRCH-02/APP-01).
+    pub tree: VisibleTree,
+    /// 펼침·접기가 바뀔 때마다 증가(트리 캐시 무효화).
+    pub expanded_rev: u64,
+    /// 마지막으로 펼친 이미지를 연 시점의 `expanded_rev`(매 프레임 재확인 방지).
+    images_synced_rev: u64,
+    /// 이미지 내부 검색 상태(SRCH-02).
+    pub search: SearchPanel,
+    /// 검색 결과에서 누른 노드(다음 트리 프레임이 스크롤한다).
+    pub pending_jump: Option<NodePath>,
 }
 
 impl AppState {
@@ -152,6 +164,11 @@ impl AppState {
             settings_path: None,
             dialog: FileDialog::new(),
             audio: AudioEngine::new(),
+            tree: VisibleTree::default(),
+            expanded_rev: 0,
+            images_synced_rev: u64::MAX,
+            search: SearchPanel::default(),
+            pending_jump: None,
         }
     }
 
@@ -204,10 +221,14 @@ impl AppState {
         );
 
         self.document = Some(document);
+        self.search.cancel();
         self.expanded.clear();
         self.expanded.insert(NodePath::root());
         self.selected = Some(NodePath::root());
         self.filter.clear();
+        self.tree = VisibleTree::default();
+        self.pending_jump = None;
+        self.expanded_rev = self.expanded_rev.wrapping_add(1);
         self.preview = None;
         self.preview_error = None;
         self.last_export = None;
@@ -252,6 +273,11 @@ impl AppState {
             self.expanded.insert(path.prefix(depth));
         }
         if let Some(document) = self.document.as_mut() {
+            // 이미지 안쪽 노드는 그 이미지가 먼저 열려 있어야 찾을 수 있다
+            // (검색 결과·UOL처럼 트리에 없던 경로로 바로 이동할 때).
+            if let Some((image_path, _)) = document.image_ancestor(path) {
+                let _ = document.ensure_open(&image_path);
+            }
             let _ = document.ensure_open(path);
         }
         self.status = if path.is_root() {
@@ -260,6 +286,46 @@ impl AppState {
             format!("선택: {}", path.display())
         };
         self.selected = Some(path.clone());
+        self.expanded_rev = self.expanded_rev.wrapping_add(1);
+    }
+
+    /// 검색 결과의 노드로 이동한다(조상을 펼치고, 이미지면 연다).
+    pub fn jump_to(&mut self, path: &NodePath) {
+        self.select(path);
+        self.pending_jump = Some(path.clone());
+        self.status = format!("검색 결과로 이동: {}", path.display());
+    }
+
+    /// 트리가 스크롤할 노드를 꺼낸다(한 번만 쓴다).
+    pub fn take_jump(&mut self) -> Option<NodePath> {
+        self.pending_jump.take()
+    }
+
+    /// 트리 행 캐시를 지금 상태에 맞춘다(아니면 다시 만든다).
+    pub fn ensure_tree_rows(&mut self) {
+        let Some(document) = self.document.as_ref() else {
+            self.tree = VisibleTree::default();
+            return;
+        };
+        let revision = document.revision();
+        self.tree.ensure(
+            document,
+            &self.expanded,
+            &self.filter,
+            self.expanded_rev,
+            revision,
+        );
+    }
+
+    /// 검색 워커 메시지를 비운다(프레임마다).
+    pub fn poll_search(&mut self) {
+        self.search.poll();
+    }
+
+    /// 이미지 캐시 `(개수, 추정 바이트)`.
+    #[must_use]
+    pub fn image_cache_stats(&self) -> Option<(usize, usize)> {
+        self.document.as_ref().map(Document::image_cache_stats)
     }
 
     /// 펼치기/접기. 이미지 노드를 펼칠 때는 이미지를 연다.
@@ -271,6 +337,7 @@ impl AppState {
             let _ = document.ensure_open(path);
         }
         self.expanded.insert(path.clone());
+        self.expanded_rev = self.expanded_rev.wrapping_add(1);
     }
 
     /// 지금 보이는 노드를 모두 펼친다(이미지는 이미 열린 것만).
@@ -279,6 +346,7 @@ impl AppState {
             let paths = document.collect_paths(EXPAND_ALL_LIMIT);
             self.expanded.extend(paths);
             self.status = format!("트리를 모두 펼쳤다({}개 경로)", self.expanded.len());
+            self.expanded_rev = self.expanded_rev.wrapping_add(1);
         }
     }
 
@@ -286,18 +354,32 @@ impl AppState {
     pub fn collapse_all(&mut self) {
         self.expanded.clear();
         self.expanded.insert(NodePath::root());
+        self.expanded_rev = self.expanded_rev.wrapping_add(1);
         self.status = "트리를 모두 접었다".to_owned();
     }
 
     /// 펼쳐 둔 이미지 노드들을 실제로 연다(실패는 그 항목에 기록된다).
     pub fn ensure_expanded_images(&mut self) {
+        // 펼침이 바뀌지 않았으면 이미지는 이미 열려 있다(매 프레임 2만 경로를 다시 훑지 않는다).
+        if self.images_synced_rev == self.expanded_rev {
+            return;
+        }
         let paths: Vec<NodePath> = self.expanded.iter().cloned().collect();
         let Some(document) = self.document.as_mut() else {
             return;
         };
+        // 펼쳐 둔 이미지·선택 경로는 LRU 축출에서 지킨다(화면이 접히지 않게).
+        let mut pinned: Vec<String> = paths.iter().map(NodePath::key).collect();
+        if let Some(selected) = self.selected.as_ref() {
+            for depth in 0..=selected.len() {
+                pinned.push(selected.prefix(depth).key());
+            }
+        }
+        document.set_pinned(pinned);
         for path in paths {
             let _ = document.ensure_open(&path);
         }
+        self.images_synced_rev = self.expanded_rev;
     }
 
     /// 선택된 노드(없으면 `None`).
@@ -579,6 +661,7 @@ impl AppState {
             .map(<[WzNode]>::len)
             .unwrap_or_default();
         self.expanded.insert(path.clone());
+        self.expanded_rev = self.expanded_rev.wrapping_add(1);
         self.status = format!("이미지를 열었다: {} (내부 노드 {count}개)", path.display());
         Ok(count)
     }
