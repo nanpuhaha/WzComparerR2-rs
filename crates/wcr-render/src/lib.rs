@@ -13,11 +13,15 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod audio;
 pub mod painter;
 pub mod scene;
 
 #[cfg(feature = "gpu")]
 pub mod gpu;
 
+pub use audio::{
+    AudioClip, AudioEngine, AudioError, AudioFormat, ClipInfo, PlaybackState, decode_pcm_wav,
+};
 pub use painter::{Painter, RasterImage, Rect};
 pub use scene::{Scene, SceneLayer};
