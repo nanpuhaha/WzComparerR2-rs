@@ -12,12 +12,14 @@ jobs:
   gate:
     name: gate (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      GIT_DEFAULT_HASH: sha256
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       # eframe/winit가 링크하는 X11·Wayland 시스템 라이브러리.
       - name: Linux system dependencies
