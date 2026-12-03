@@ -1,0 +1,29 @@
+= argb4444 format=1(Argb4444) canvas=6x2 scale=1 pages=1 raw=24B
+  page 0: 6x2 rgba8=48B fnv=1363c23be2803544 first=[0, 119, 119, 85] last=[102, 17, 221, 255]
+= argb8888 format=2(Argb8888) canvas=3x2 scale=1 pages=1 raw=24B
+  page 0: 3x2 rgba8=24B fnv=b9de9b344d7926e5 first=[160, 199, 238, 121] last=[148, 187, 226, 109]
+= argb1555 format=257(Argb1555) canvas=2x2 scale=1 pages=1 raw=8B
+  page 0: 2x2 rgba8=16B fnv=ca1af02ceabd0b85 first=[123, 156, 41, 0] last=[173, 24, 222, 0]
+= rgb565 format=513(Rgb565) canvas=2x2 scale=1 pages=1 raw=8B
+  page 0: 2x2 rgba8=16B fnv=08a491bb11934629 first=[181, 186, 231, 255] last=[206, 125, 148, 255]
+= rgb565_scale16 format=513(Rgb565) canvas=32x32 scale=16 pages=1 raw=8B
+  page 0: 32x32 rgba8=4096B fnv=4d3563d036121525 first=[41, 138, 156, 255] last=[66, 77, 74, 255]
+= dxt3 format=1026(Dxt3) canvas=4x4 scale=1 pages=1 raw=16B
+  page 0: 4x4 rgba8=64B fnv=a421fc4cf3c23e1e first=[255, 0, 0, 68] last=[85, 0, 170, 136]
+= dxt5 format=2050(Dxt5) canvas=4x4 scale=1 pages=1 raw=16B
+  page 0: 4x4 rgba8=64B fnv=90db063f806cac9d first=[255, 0, 0, 255] last=[85, 0, 170, 36]
+= dxt1 format=4097(Dxt1) canvas=4x4 scale=1 pages=1 raw=8B
+  page 0: 4x4 rgba8=64B fnv=cc8659b83e101385 first=[255, 0, 0, 255] last=[85, 0, 170, 255]
+= bc7_modes format=4098(Bc7) canvas=8x4 scale=1 pages=1 raw=32B
+  page 0: 8x4 rgba8=128B fnv=fead880050ffe56a first=[1, 1, 1, 1] last=[0, 253, 0, 255]
+= rgba1010102 format=2562(Rgba1010102) canvas=2x2 scale=1 pages=1 raw=16B
+  page 0: 2x2 rgba8=16B fnv=8b2bfa8cc28da8f3 first=[242, 202, 85, 85] last=[253, 140, 6, 170]
+= r16 format=769(R16) canvas=3x2 scale=1 pages=1 raw=12B
+  page 0: 3x2 rgba8=24B fnv=ca93015a7f4f886b first=[26, 0, 0, 255] last=[148, 0, 0, 255]
+= a8 format=2304(A8) canvas=2x2 scale=1 pages=1 raw=4B
+  page 0: 2x2 rgba8=16B fnv=5e32134d337b7d45 first=[255, 255, 255, 184] last=[255, 255, 255, 67]
+= rgba32float format=4100(Rgba32Float) canvas=2x1 scale=1 pages=1 raw=32B
+  page 0: 2x1 rgba8=8B fnv=d12d6d26514ab660 first=[0, 64, 128, 255] last=[85, 191, 230, 26]
+= argb1555_pages2 format=257(Argb1555) canvas=2x2 scale=1 pages=2 raw=16B
+  page 0: 2x2 rgba8=16B fnv=f9292b4b4b326a26 first=[16, 8, 123, 0] last=[57, 148, 41, 0]
+  page 1: 2x2 rgba8=16B fnv=c25e23a7a2c5d698 first=[255, 239, 49, 0] last=[41, 107, 231, 255]

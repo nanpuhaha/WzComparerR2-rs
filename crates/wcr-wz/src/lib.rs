@@ -19,7 +19,13 @@
 //!   위치 의존 키로 암호화된 디렉터리(엔트리 수·노드 타입·이름·길이/체크섬·오프셋) 복호.
 //! * WZ-05(`.img` 파싱)가 실제로 동작한다: 태그별 노드 트리, 문자열 참조, 체크섬, zlib 픽셀 해제,
 //!   소리·다각형·UOL·RawData·동영상 메타데이터, `.lua` 본문.
-//! * 텍스트 img(WZ-06)·픽셀 포맷 변환(WZ-07)·다른 PKG2 프로파일(KMST1201~1206)은 명시적인
+//! * WZ-07(텍스처 픽셀 디코드)이 실제로 동작한다: [`texture::decode`]가 ARGB1555/4444/8888,
+//!   RGB565(+scale), DXT1/3/5, BC7, RGBA1010102, R16, A8, RGBA32Float을 RGBA8로 바꾼다
+//!   ([`WzImage::decode_canvas`]).
+//! * 폴더 레이아웃([`WzPackage::open_folder`])이 실제로 동작한다: 빈 최상위 디렉터리를
+//!   `<디렉터리 이름>/<디렉터리 이름>.wz` 하위 세트로 채우고(`loadWzAsFolder`), `Base.wz`는
+//!   부모 폴더의 형제 세트에서 찾는다.
+//! * 텍스트 img(WZ-06)·다른 PKG2 프로파일(KMST1201~1206)은 명시적인
 //!   [`WzError::Unsupported`] 지점으로 남아 있다. 조용히 틀린 값을 돌려주는 스텁은 두지 않는다.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -27,6 +33,7 @@
 pub mod container;
 pub mod crypto;
 pub mod error;
+pub mod folder;
 mod hash;
 pub mod image;
 pub mod inflate;
@@ -41,11 +48,14 @@ mod fixture;
 #[cfg(test)]
 mod fixture_img;
 #[cfg(test)]
+mod fixture_tex;
+#[cfg(test)]
 mod golden_tests;
 
 pub use container::{LoadOptions, PackageKind, WzHeader, WzPackage, WzSourceFile};
 pub use crypto::{DirCipher, KeyKind};
 pub use error::{Result, WzError};
+pub use folder::FolderOptions;
 pub use image::{WzImage, checksum_of};
 pub use node::{
     WzCanvas, WzImageRef, WzNode, WzRawData, WzSound, WzSoundType, WzValue, WzVideo, WzWaveFormat,

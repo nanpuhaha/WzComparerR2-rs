@@ -24,9 +24,10 @@
     clippy::print_stdout
 )]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use wcr_wz::{LoadOptions, WzImageRef, WzNode, WzPackage, WzValue};
+use wcr_wz::{FolderOptions, LoadOptions, WzImageRef, WzNode, WzPackage, WzValue};
 
 fn real_root() -> Option<PathBuf> {
     let dir = std::env::var("WCR_REAL_WZ_DIR").ok()?;
@@ -260,4 +261,193 @@ fn real_split_parts_decode_directories() {
 
     println!("합계: files={files} images={images} nodes={nodes}");
     assert!(files > 0, "연 파일이 없다");
+}
+
+/// 폴더 레이아웃(`loadWzAsFolder`): 빈 `_Canvas` 디렉터리가 하위 `_Canvas` 세트로 이어지는지 확인한다.
+///
+/// 세트 폴더 이름은 실제 배포본과 같고, `_Canvas` 세트만 별도 폴더(`CanvasPkg1`, `CanvasKmst1208`)에
+/// 모아 둔 테스트 세트이므로, 임시 폴더에 심볼릭 링크로 **실제 클라이언트 배치**를 재현한다.
+/// (게임 자산은 저장소에 넣지 않는다.)
+#[cfg(unix)]
+#[test]
+fn real_folder_layout_links_canvas_sets() {
+    let Some(root) = real_root() else {
+        println!("WCR_REAL_WZ_DIR 없음 — 실제 WZ 검증을 건너뛴다");
+        return;
+    };
+
+    let work = std::env::temp_dir().join(format!("wcr-wz-real-folder-{}", std::process::id()));
+    std::fs::remove_dir_all(&work).ok();
+    std::fs::create_dir_all(&work).expect("임시 폴더");
+
+    let pairs = [("Quest", "CanvasPkg1"), ("Morph", "CanvasKmst1208")];
+    for (set, canvas_set) in pairs {
+        let target = work.join(set);
+        std::fs::create_dir_all(&target).expect("세트 폴더");
+        for entry in std::fs::read_dir(root.join(set)).expect("세트 읽기") {
+            let entry = entry.expect("엔트리");
+            let path = entry.path();
+            let extension = path.extension().and_then(|ext| ext.to_str());
+            if matches!(extension, Some("wz" | "ini")) {
+                std::os::unix::fs::symlink(&path, target.join(entry.file_name())).expect("링크");
+            }
+        }
+        std::os::unix::fs::symlink(root.join(canvas_set), target.join("_Canvas"))
+            .expect("_Canvas 링크");
+    }
+
+    let mut checked = 0_usize;
+    for (set, canvas_set) in pairs {
+        let folder = work.join(set);
+        let package = WzPackage::open_folder(&folder, FolderOptions::default())
+            .unwrap_or_else(|err| panic!("{set}: 폴더 열기 실패 — {err}"));
+        println!(
+            "{set}: images={} files={} warnings={:?}",
+            package.image_count,
+            package.files.len(),
+            package.warnings
+        );
+
+        let canvas_node = package
+            .root
+            .find("_Canvas")
+            .unwrap_or_else(|| panic!("{set}: _Canvas 디렉터리가 없다"));
+        assert!(
+            !canvas_node.children.is_empty(),
+            "{set}: _Canvas가 비어 있다(폴더 세트로 이어지지 않았다)"
+        );
+
+        // `_Canvas` 아래 이미지 하나를 실제로 열고 캔버스 하나를 디코드한다.
+        let mut images = Vec::new();
+        collect_images(canvas_node, &mut images);
+        let (image_name, image_ref) = images.first().expect("_Canvas 이미지");
+        let image = package
+            .open_image_ref(image_name, image_ref)
+            .unwrap_or_else(|err| panic!("{set}/_Canvas/{image_name}: {err}"));
+
+        let mut stack: Vec<&WzNode> = vec![&image.root];
+        let mut decoded = 0_usize;
+        while let Some(node) = stack.pop() {
+            if let WzValue::Canvas(canvas) = &node.value {
+                let pixels = image.decode_canvas(canvas).unwrap_or_else(|err| {
+                    panic!("{set}/_Canvas/{image_name}/{}: {err}", node.name)
+                });
+                decoded += 1;
+                println!(
+                    "  {set}/_Canvas/{image_name}/{}: {}x{} format={} scale={} pixels={:?} => {}x{} {}B",
+                    node.name,
+                    canvas.width,
+                    canvas.height,
+                    canvas.format,
+                    canvas.actual_scale(),
+                    canvas.pages,
+                    pixels.width,
+                    pixels.height,
+                    pixels.rgba8.len()
+                );
+                assert_eq!(
+                    pixels.rgba8.len(),
+                    (pixels.width as usize) * (pixels.height as usize) * 4
+                );
+            }
+            stack.extend(node.children.iter());
+        }
+        println!(
+            "  {set}: {canvas_set} 세트에서 이미지 {}개, 디코드한 캔버스 {decoded}개",
+            images.len()
+        );
+        assert!(
+            decoded > 0,
+            "{set}: _Canvas에서 캔버스를 하나도 디코드하지 못했다"
+        );
+        checked += 1;
+    }
+
+    std::fs::remove_dir_all(&work).ok();
+    assert_eq!(checked, pairs.len());
+}
+
+/// 실제 캔버스를 **전량** 디코드한다(포맷 분포·오류 0건 확인).
+///
+/// `WCR_REAL_WZ_IMAGE_LIMIT`으로 세트당 이미지 수를 제한할 수 있다(빠른 확인용).
+#[test]
+fn real_canvas_textures_decode() {
+    let Some(root) = real_root() else {
+        println!("WCR_REAL_WZ_DIR 없음 — 실제 WZ 검증을 건너뛴다");
+        return;
+    };
+    let limit = image_limit();
+    let started = std::time::Instant::now();
+
+    // (포맷 코드, 실제 배율, 페이지 수) → 캔버스 수
+    let mut tally: BTreeMap<(i32, i32, i32), usize> = BTreeMap::new();
+    let mut canvases = 0_usize;
+    let mut decoded = 0_usize;
+    let mut pixel_total = 0_u64;
+    let mut largest = 0_u64;
+    let mut errors: Vec<String> = Vec::new();
+
+    for name in set_names(&root) {
+        let package = WzPackage::open_folder(&root.join(&name), FolderOptions::default())
+            .unwrap_or_else(|err| panic!("{name}: 폴더 열기 실패 — {err}"));
+        let mut images = Vec::new();
+        collect_images(&package.root, &mut images);
+        let count = limit.map_or(images.len(), |limit| limit.min(images.len()));
+
+        for (image_name, image_ref) in images.iter().take(count) {
+            let image = package
+                .open_image_ref(image_name, image_ref)
+                .unwrap_or_else(|err| panic!("{name}/{image_name}: {err}"));
+            let mut stack: Vec<&WzNode> = vec![&image.root];
+            while let Some(node) = stack.pop() {
+                if let WzValue::Canvas(canvas) = &node.value {
+                    canvases += 1;
+                    *tally
+                        .entry((canvas.format, canvas.actual_scale(), canvas.actual_pages()))
+                        .or_insert(0) += 1;
+                    match image.decode_canvas_pages(canvas) {
+                        Ok(pages) => {
+                            decoded += 1;
+                            for page in pages {
+                                let pixels = u64::from(page.width) * u64::from(page.height);
+                                pixel_total += pixels;
+                                largest = largest.max(pixels);
+                            }
+                        }
+                        Err(err) => {
+                            errors.push(format!("{name}/{image_name}/{}: {err}", node.name));
+                        }
+                    }
+                }
+                stack.extend(node.children.iter());
+            }
+        }
+        println!(
+            "{name}: images={count} canvases={canvases} decoded={decoded} errors={} elapsed={:?}",
+            errors.len(),
+            started.elapsed()
+        );
+    }
+
+    for ((format, scale, pages), count) in &tally {
+        let label = wcr_wz::texture::TextureFormat::from_code(*format).map_or_else(
+            || format!("알 수 없는 코드 {format}"),
+            |format| format!("{format:?}"),
+        );
+        println!("포맷 {label} (code {format}) scale={scale} pages={pages}: 캔버스 {count}개");
+    }
+    println!(
+        "합계: canvases={canvases} decoded={decoded} pixels={pixel_total} largest={largest} errors={} elapsed={:?}",
+        errors.len(),
+        started.elapsed()
+    );
+
+    assert!(canvases > 0, "캔버스가 하나도 없다");
+    assert_eq!(decoded, canvases, "디코드하지 못한 캔버스가 있다");
+    assert!(
+        errors.is_empty(),
+        "디코드 오류 {}건: {:?}",
+        errors.len(),
+        &errors[..errors.len().min(5)]
+    );
 }

@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use crate::container::{LoadOptions, WzPackage};
 use crate::crypto::KeyKind;
 use crate::fixture::{Spec, build_pkg1, build_pkg2_kmst1208, dump_package};
+use crate::fixture_tex::{fnv1a64, sample_canvases};
+use crate::texture::TextureFormat;
+use crate::texture::decode::decode_canvas_page;
 
 /// 골든 픽스처를 만드는 데 쓰는 저작권 문구(합성임을 명시한다).
 const COPYRIGHT: &str = "WzComparerR2-rs synthetic PKG1 fixture (no game assets)";
@@ -159,6 +162,15 @@ fn regenerate_golden() {
     std::fs::create_dir_all(&img_dir).expect("img golden dir");
     std::fs::write(img_dir.join("synthetic.bin"), build_img_fixture()).expect("write img");
     std::fs::write(img_dir.join("synthetic.tree.txt"), dump_img_fixture()).expect("write img dump");
+
+    // WZ-07: 합성 캔버스(포맷 12종·scale·다중 페이지) 디코드 리포트.
+    let texture_dir = golden_dir().join("..").join("texture");
+    std::fs::create_dir_all(&texture_dir).expect("texture golden dir");
+    std::fs::write(
+        texture_dir.join("decoded_report.txt"),
+        dump_texture_report(),
+    )
+    .expect("write texture report");
 
     // WZ-04: 합성 PKG2 KMST1208(단일 파일·분할 세트).
     let pkg2 = build_pkg2_kmst1208(PKG2_HASH1, &pkg2_spec());
@@ -455,4 +467,81 @@ fn golden_img_fixture_matches() {
     .expect("골든 img 파싱");
 
     assert_eq!(crate::fixture::dump_image(&image), expected);
+}
+
+// ---------------------------------------------------------------------------
+// WZ-07: 합성 캔버스 디코드 골든
+// ---------------------------------------------------------------------------
+
+/// 합성 캔버스들을 디코드한 결정적 리포트(치수·FNV-1a64·첫/끝 픽셀).
+fn dump_texture_report() -> String {
+    let mut out = String::new();
+    for sample in sample_canvases() {
+        let format = TextureFormat::from_code(sample.canvas.format)
+            .map_or_else(|| "unknown".to_owned(), |format| format!("{format:?}"));
+        out.push_str(&format!(
+            "= {} format={}({}) canvas={}x{} scale={} pages={} raw={}B\n",
+            sample.name,
+            sample.canvas.format,
+            format,
+            sample.canvas.width,
+            sample.canvas.height,
+            sample.canvas.actual_scale(),
+            sample.canvas.actual_pages(),
+            sample.raw.len()
+        ));
+        let pages = usize::try_from(sample.canvas.actual_pages()).unwrap_or(1);
+        for page in 0..pages {
+            match decode_canvas_page(&sample.raw, &sample.canvas, page) {
+                Ok(decoded) => {
+                    let first = decoded.pixel(0, 0).unwrap_or([0; 4]);
+                    let last = decoded
+                        .pixel(
+                            decoded.width.saturating_sub(1),
+                            decoded.height.saturating_sub(1),
+                        )
+                        .unwrap_or([0; 4]);
+                    out.push_str(&format!(
+                        "  page {page}: {}x{} rgba8={}B fnv={:016x} first={first:?} last={last:?}\n",
+                        decoded.width,
+                        decoded.height,
+                        decoded.rgba8.len(),
+                        fnv1a64(&decoded.rgba8)
+                    ));
+                }
+                Err(err) => out.push_str(&format!("  page {page}: ERROR {err}\n")),
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn golden_texture_decode_report_matches() {
+    let dir = golden_dir().join("..").join("texture");
+    let expected =
+        std::fs::read_to_string(dir.join("decoded_report.txt")).expect("골든 텍스처 리포트가 없다");
+    let actual = dump_texture_report();
+    assert!(!actual.contains("ERROR"), "디코드 오류:\n{actual}");
+    assert_eq!(actual, expected);
+
+    // 포맷 12종이 모두 리포트에 있어야 한다(픽스처 표류 방지).
+    for name in [
+        "argb4444",
+        "argb8888",
+        "argb1555",
+        "rgb565",
+        "rgb565_scale16",
+        "dxt1",
+        "dxt3",
+        "dxt5",
+        "bc7_modes",
+        "rgba1010102",
+        "r16",
+        "a8",
+        "rgba32float",
+        "argb1555_pages2",
+    ] {
+        assert!(actual.contains(&format!("= {name} ")), "{name} 누락");
+    }
 }

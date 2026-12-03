@@ -24,7 +24,8 @@
 //!
 //! * 텍스트 img(`#Property` V1, `Root` V2, `.txt`) — WZ-06. 만나면 [`WzError::Unsupported`]로
 //!   명시적으로 실패한다(바이너리로 오인해 쓰레기 트리를 만들지 않는다).
-//! * 픽셀 **포맷 해석**(ARGB1555/4444/565, DXT, BC7) — WZ-07. 여기서는 zlib을 푼 원시 바이트까지만 준다.
+//! * 픽셀 **포맷 해석**은 여기서 하지 않고 [`crate::texture::decode`]가 맡는다(WZ-07).
+//!   여기서는 zlib을 푼 원시 바이트와, 포맷·페이지 단위로 RGBA8을 돌려주는 얇은 다리만 둔다.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -189,6 +190,55 @@ impl WzImage {
             )));
         }
         Ok(raw)
+    }
+
+    /// 캔버스의 첫 페이지를 RGBA8로 디코드한다(WZ-07).
+    ///
+    /// # Errors
+    ///
+    /// [`Self::canvas_pixels`]와 포맷·크기 검증에서 실패할 수 있다.
+    pub fn decode_canvas(
+        &self,
+        canvas: &WzCanvas,
+    ) -> Result<crate::texture::decode::DecodedPixels> {
+        self.decode_canvas_page(canvas, 0)
+    }
+
+    /// 캔버스의 `page` 페이지를 RGBA8로 디코드한다.
+    ///
+    /// 다중 페이지 캔버스(원본 `Wz_Png.Pages` > 1, KMST1186+)는 페이지마다 크기가 같다.
+    ///
+    /// # Errors
+    ///
+    /// 페이지가 범위를 벗어나거나, 포맷·배율 조합이 지원 밖이거나, 바이트 수가 다르면 실패한다.
+    pub fn decode_canvas_page(
+        &self,
+        canvas: &WzCanvas,
+        page: usize,
+    ) -> Result<crate::texture::decode::DecodedPixels> {
+        let raw = self.canvas_pixels(canvas)?;
+        crate::texture::decode::decode_canvas_page(&raw, canvas, page)
+    }
+
+    /// 캔버스의 모든 페이지를 차례로 디코드한다.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::decode_canvas_page`]와 같다.
+    pub fn decode_canvas_pages(
+        &self,
+        canvas: &WzCanvas,
+    ) -> Result<Vec<crate::texture::decode::DecodedPixels>> {
+        let pages = usize::try_from(canvas.actual_pages())
+            .map_err(|_| WzError::Format(format!("페이지 수가 비정상이다({})", canvas.pages)))?;
+        let raw = self.canvas_pixels(canvas)?;
+        let mut decoded = Vec::with_capacity(pages.min(16));
+        for page in 0..pages {
+            decoded.push(crate::texture::decode::decode_canvas_page(
+                &raw, canvas, page,
+            )?);
+        }
+        Ok(decoded)
     }
 
     /// `RawData` 노드의 원시 바이트(원본 `Wz_RawData.CopyTo`).

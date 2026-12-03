@@ -4,10 +4,16 @@
 //! 여기서는 **틀리면 바로 골든 테스트가 깨지는 부분**(비압축 크기 계산, 블록 압축 여부)만
 //! 먼저 정확히 구현한다.
 //!
-//! # 이식 지점
+//! # 이식 범위
 //!
-//! * WZ-07: `Form => (int)Format + Scale` 해석표, 픽셀 디코드(ARGB1555/4444/565, DXT3/5, BC7, R16).
-//!   포맷 번호 ↔ 열거형 대응표는 원본 enum 값을 그대로 옮길 때까지 **추정으로 채우지 않는다**.
+//! * 포맷 코드표(`Wz_TextureFormat`)와 비압축 크기식, scale 나눗셈, BC7 꼬리 행 마스킹.
+//! * 픽셀 디코드(WZ-07): [`decode`]가 압축 해제된 바이트를 RGBA8로 바꾼다.
+//!   ARGB1555/4444/8888, RGB565(+scale), DXT1/3/5, BC7, RGBA1010102, R16, A8, RGBA32Float.
+//!   포맷 번호 ↔ 열거형 대응표는 원본 enum 값을 그대로 옮겼다(**추정으로 채우지 않는다**).
+
+mod bc7;
+mod bc7_tables;
+pub mod decode;
 
 /// 픽셀 포맷.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

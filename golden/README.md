@@ -54,6 +54,19 @@ cargo xtask gate
 | `wz/pkg2_split_entry.bin` + `wz/pkg2_split_part.bin` | 분할 세트(엔트리 이미지 0 + `_000` 조각 이미지 2), `.ini`는 `LastWzIndex|0` |
 | `wz/pkg2_split_merged.tree.txt` | 병합 후 덤프(조각 이미지의 `file_index`가 1) |
 
+## WZ-07 합성 캔버스 디코드 리포트 (`texture/`)
+
+실제 게임 자산 대신 **코드로 만든 결정적 픽셀 바이트**(`crates/wcr-wz/src/fixture_tex.rs`)를
+포맷별로 디코드한 리포트입니다.
+
+| 파일 | 내용 |
+|---|---|
+| `texture/decoded_report.txt` | 캔버스 14종(ARGB4444/8888/1555, RGB565, RGB565+scale16, DXT1/3/5, BC7 모드 0~7, RGBA1010102, R16, A8, RGBA32Float, 2페이지)의 디코드 치수·RGBA8 FNV-1a64·첫/끝 픽셀 |
+
+원본 C#과의 픽셀 일치는 이 골든이 아니라 실데이터 검증이 담당합니다
+(`WCR_REAL_WZ_DIR=... cargo test -p wcr-wz --test real_wz`): 실제 캔버스 전량 디코드(오류 0건)와
+외부 디코더 대조(BC7·DXT)는 `docs/adr/0004-wz07-texture-decode.md`에 적었습니다.
+
 `.bin` 확장자를 쓰는 이유는 `.gitignore`의 `*.wz`(게임 자산 금지) 규칙과 충돌하지 않게 하기 위해서입니다.
 다시 만들 때는 `WCR_UPDATE_GOLDEN=1 cargo test -p wcr-wz regenerate_golden` 후
 `cargo xtask verify-golden --update`를 실행하고 diff를 리뷰에 붙입니다.
