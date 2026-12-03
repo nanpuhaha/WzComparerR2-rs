@@ -1,13 +1,20 @@
 # cargo xtask verify-golden --update 로 생성. 직접 고치지 않는다.
-adb4dc15a9506059  golden/README.md
+6352304d7e121c36  golden/README.md
 e23cc1dde7dd2af2  golden/img/synthetic.bin
 da62b3d862c28ed8  golden/img/synthetic.tree.txt
+af65f5d7cc7c5671  golden/img/text_v1.tree.txt
+44110eb99c64a27a  golden/img/text_v2.tree.txt
+419bbee17659bad0  golden/ms/v1_synthetic.bin
+0115e8772b06492a  golden/ms/v1_synthetic.tree.txt
+4ad3253fbded6c28  golden/ms/v2_synthetic.bin
+33b9e62333d98690  golden/ms/v2_synthetic.tree.txt
+2f3f70508e8382d4  golden/sound/extracted_report.txt
 040f4f724a57663d  golden/texture/decoded_report.txt
-1b930797c216c9f8  golden/wz/base_merged.tree.txt
-736b353b85ec6b41  golden/wz/base_synthetic.bin
-474c7b24556f4e3c  golden/wz/map2_synthetic.bin
-5ea7703dfd1363dc  golden/wz/pkg1_synthetic.bin
-e1fb8302a5d6b36c  golden/wz/pkg1_synthetic.tree.txt
+3421bf9d3b555a8c  golden/wz/base_merged.tree.txt
+f517edafe8d02ded  golden/wz/base_synthetic.bin
+d8151ea293690cf5  golden/wz/map2_synthetic.bin
+ac30cead6111ad40  golden/wz/pkg1_synthetic.bin
+a6a8ffc1e242e5a3  golden/wz/pkg1_synthetic.tree.txt
 dc249254cce51198  golden/wz/pkg2_kmst1208_synthetic.bin
 c9ce9e84c909e29d  golden/wz/pkg2_kmst1208_synthetic.tree.txt
 7552f75ceff1aff7  golden/wz/pkg2_split_entry.bin

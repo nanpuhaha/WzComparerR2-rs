@@ -1,0 +1,16 @@
+IMG TextV2.img checksum=26290 key=BMS nodes=14
+TextV2.img
+  intVal int=42
+  shortVal short=-9
+  longVal long=9000000000
+  uintVal uint=4000000000
+  floatVal float=1.5
+  doubleVal double=2.25
+  flag bool=false
+  vector vector=(10,-20)
+  name string="합성"
+  multi string="첫 줄
+둘째 줄"
+  empty
+  group
+    inner int=7

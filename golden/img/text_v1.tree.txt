@@ -1,0 +1,15 @@
+IMG TextV1.img checksum=25687 key=BMS nodes=14
+TextV1.img
+  intVal int=1234
+  longVal long=9000000000
+  stringVal string="합성 문자열"
+  escaped string="a=b{c"
+  floatVal float=-2.5
+  vectorLike string="3,4"
+  link uol="../intVal"
+  block
+    inner int=-7
+  emptyNode null
+  folder
+    deep
+      flag long=1

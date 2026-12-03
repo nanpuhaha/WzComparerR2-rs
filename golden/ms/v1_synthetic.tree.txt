@@ -1,0 +1,5 @@
+MS Mob_00000.ms version=MS v1 (Snow2) file_version=2 salt="p1ckleMSfixture#2026" entries=2 data_start=0x400
+  0: Mob/0000000.img size=349 aligned=1024 checksum=ok start=0x400
+    image=0000000.img nodes=7 canvases=1 sounds=1 uols=1
+  1: Mob/0000001.img size=33 aligned=1024 checksum=ok start=0x800
+    image=0000001.img nodes=3 canvases=0 sounds=0 uols=0

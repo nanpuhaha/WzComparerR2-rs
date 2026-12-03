@@ -1,9 +1,9 @@
 WZ v95 key=KMS encver_missing=false images=4
 Map.wz
-  Etc.img image offset=192 size=8 checksum=0
+  Etc.img image offset=208 size=8 checksum=136
   Map
-    Mob.img image offset=200 size=32 checksum=0
-    Npc.img image offset=232 size=17 checksum=0
+    Mob.img image offset=216 size=32 checksum=5472
+    Npc.img image offset=248 size=17 checksum=3485
     Obj
-      Obj.img image offset=249 size=24 checksum=0
+      Obj.img image offset=265 size=24 checksum=5736
   Empty

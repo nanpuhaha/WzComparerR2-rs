@@ -71,6 +71,39 @@ cargo xtask gate
 다시 만들 때는 `WCR_UPDATE_GOLDEN=1 cargo test -p wcr-wz regenerate_golden` 후
 `cargo xtask verify-golden --update`를 실행하고 diff를 리뷰에 붙입니다.
 
+## WZ-10 합성 `.ms` 컨테이너 (`ms/`)
+
+게임 자산 대신 **테스트가 만든 합성 MS 파일**을 씁니다(v1=Snow2, v2=ChaCha20). 생성기는
+`crates/wcr-wz/src/fixture_ms.rs`이고, 쓰기는 파서의 역순입니다(헤더 해시·소금 XOR·엔트리 키·
+레코드 경계 카운터 초기화·이미지 이중 복호까지 같은 규칙).
+
+| 파일 | 내용 |
+|---|---|
+| `ms/v1_synthetic.bin` | Snow2 컨테이너(엔트리 2개: 캔버스·소리·UOL을 담은 이미지 + 작은 이미지) |
+| `ms/v1_synthetic.tree.txt` | 파서가 만든 결정적 덤프(엔트리·체크섬·이미지 노드/캔버스/소리/UOL 수) |
+| `ms/v2_synthetic.bin` | ChaCha20 컨테이너(같은 엔트리) |
+| `ms/v2_synthetic.tree.txt` | 위와 같은 덤프 |
+
+읽기와 쓰기가 같은 상수를 쓰므로, 실데이터 검증은 별도입니다:
+`WCR_REAL_WZ_DIR=... cargo test -p wcr-wz --test real_wz real_ms_containers_parse`
+(실제 `Mob_00000~00002.ms` 엔트리 9,080개, `docs/adr/0006-wz10-ms-container.md`).
+
+## WZ-06 텍스트 `.img` (`img/`)
+
+| 파일 | 내용 |
+|---|---|
+| `img/text_v1.tree.txt` | V1(`#Property`) 원본(문자열 상수)을 파싱한 덤프 — 블록·`!l`/`!s`/`[UOL]`·이스케이프·주석 |
+| `img/text_v2.tree.txt` | V2(`Root <Property>`) 덤프 — 탭 들여쓰기·`<Multi-Line/>`·`[no_binary]` |
+
+원본 텍스트는 `src/golden_tests.rs`의 `TEXT_V1`/`TEXT_V2` 상수에 있고, 골든은 **덤프만** 둡니다
+(바이너리가 아니라 사람이 읽는 기준선이 더 쓸모 있습니다).
+
+## WZ-08 사운드 추출 (`sound/`)
+
+| 파일 | 내용 |
+|---|---|
+| `sound/extracted_report.txt` | 합성 `.img`의 사운드 3종(MP3·PCM·Binary) 추출 결과 — 종류·확장자·길이·FNV-1a64, PCM은 WAV 헤더 44바이트 |
+
 ## 주의
 
 * `golden/`에는 **게임 자산 원본(WZ/MS)** 을 넣지 않습니다. 파생 산출물도 배포 가능 여부를

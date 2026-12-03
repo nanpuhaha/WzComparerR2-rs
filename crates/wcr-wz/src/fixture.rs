@@ -158,7 +158,11 @@ fn write_entries(
                     write_string(out, name, *utf16_name, cipher);
                 }
                 write_compressed_i32(out, payload.len() as i32);
-                write_compressed_i32(out, 0);
+                // 실제 WZ처럼 바이트 합 체크섬을 쓴다(0으로 두면 이미지를 열 수 없다).
+                let checksum = payload
+                    .iter()
+                    .fold(0_i32, |sum, byte| sum.wrapping_add(i32::from(*byte)));
+                write_compressed_i32(out, checksum);
                 let index = payloads.len();
                 payloads.push(payload);
                 let patch = out.len();
@@ -462,6 +466,9 @@ pub(crate) fn dump_image(image: &crate::image::WzImage) -> String {
             WzValue::Lua(code) => format!(" lua={}", short_text(code)),
             WzValue::Raw(bytes) => format!(" raw={}bytes", bytes.len()),
             WzValue::Image(image) => format!(" image size={}", image.size),
+            WzValue::MsImage(image) => {
+                format!(" ms_image entry={} size={}", image.entry, image.size)
+            }
             WzValue::Pixels { width, height, .. } => format!(" pixels={width}x{height}"),
         };
         out.push_str(&format!("{indent}{}{text}\n", node.name));
