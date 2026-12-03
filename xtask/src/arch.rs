@@ -53,10 +53,19 @@ const RULES: &[Rule] = &[
         ],
     },
     Rule {
-        // 렌더 계층: 파서·도메인 + GPU.
+        // 렌더 계층: 파서·도메인 + GPU + 오디오(MAP-11).
+        // `cpal`(장치 출력)·`symphonia`(MP3 디코드)는 unsafe FFI 없이 오디오를 다루기 위한
+        // 크레이트다(ADR 0011). `cpal`은 선택 기능(`audio-cpal`)으로만 쓰인다.
         krate: "wcr-render",
         at_root: false,
-        allowed_deps: &["wcr-wz", "wcr-core", "wgpu", "pollster"],
+        allowed_deps: &[
+            "wcr-wz",
+            "wcr-core",
+            "wgpu",
+            "pollster",
+            "cpal",
+            "symphonia",
+        ],
         forbidden_source: &["eframe", "egui_dock", "wcr_app"],
     },
     Rule {

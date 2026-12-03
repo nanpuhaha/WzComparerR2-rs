@@ -34,6 +34,14 @@ egui_kittest = "0.37"
 wgpu = "30"
 pollster = "0.4"
 
+# 오디오(MAP-11)
+# symphonia: 순수 Rust 디코더. WZ-08이 뽑은 MP3 원시 바이트를 PCM으로 푼다(ADR 0011).
+#   - 기본 기능은 필요한 것만 켠다(mp3·wav·pcm). 나머지는 빌드 시간만 늘린다.
+symphonia = { version = "0.6", default-features = false, features = ["mp3", "wav", "pcm"] }
+# cpal: 장치 출력(ALSA·CoreAudio·WASAPI). Linux 빌드에는 libasound2-dev + pkg-config가
+#   필요하므로 선택 기능(`wcr-render`의 `audio-cpal`)으로 두고, 없으면 무음 백엔드로 폴백한다.
+cpal = "0.18"
+
 # ---------------------------------------------------------------------------
 # 린트: 워크스페이스 전체에 강제된다. `cargo xtask gate`가 `-D warnings`로 돌린다.
 # ---------------------------------------------------------------------------

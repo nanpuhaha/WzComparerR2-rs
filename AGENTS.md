@@ -14,7 +14,7 @@ GUI는 **`egui` + `eframe` + `egui_dock`**, 렌더는 **`wgpu`** 를 쓴다.
 |---|---|---|
 | `crates/wcr-wz` | WZ / `.ms` / `.img` 파서·디코더 (순수) | **없음** |
 | `crates/wcr-core` | CharaSim 모델, 툴팁 IR, 비교, 검색, StringLinker | `wcr-wz` |
-| `crates/wcr-render` | 페인터·씬 그래프·wgpu 렌더러 (헤드리스 가능) | `wcr-wz`, `wcr-core`, `wgpu`, `pollster` |
+| `crates/wcr-render` | 페인터·씬 그래프·wgpu 렌더러·오디오(헤드리스 가능) | `wcr-wz`, `wcr-core`, `wgpu`, `pollster`, `symphonia`, `cpal`(`audio-cpal` 기능) |
 | `crates/wcr-app` | 데스크톱 셸(도킹 UI)·설정·플러그인 | 위 전부 + `egui`, `eframe`, `egui_dock`, `egui_kittest` |
 | `xtask` | 고정 검증 CLI | 없음 |
 
