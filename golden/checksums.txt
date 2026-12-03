@@ -1,5 +1,6 @@
 # cargo xtask verify-golden --update 로 생성. 직접 고치지 않는다.
-6352304d7e121c36  golden/README.md
+032aefbdab9fbdcb  golden/README.md
+2eeaae04db73dc13  golden/export/rgba8_4x4.png
 e23cc1dde7dd2af2  golden/img/synthetic.bin
 da62b3d862c28ed8  golden/img/synthetic.tree.txt
 af65f5d7cc7c5671  golden/img/text_v1.tree.txt

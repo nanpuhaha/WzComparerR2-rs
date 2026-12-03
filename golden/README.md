@@ -104,6 +104,16 @@ cargo xtask gate
 |---|---|
 | `sound/extracted_report.txt` | 합성 `.img`의 사운드 3종(MP3·PCM·Binary) 추출 결과 — 종류·확장자·길이·FNV-1a64, PCM은 WAV 헤더 44바이트 |
 
+## EXP-02 PNG 인코더 (`export/`)
+
+| 파일 | 내용 |
+|---|---|
+| `export/rgba8_4x4.png` | 4×4 RGBA8 그라데이션을 `wcr-core::export::png`로 인코드한 **바이트 골든**(136바이트) |
+
+PNG는 인코더마다 청크 순서·필터·블록 경계가 달라 "다른 도구로 만든 PNG와 비교"는 디코더
+테스트가 됩니다. 여기서는 **우리 인코더의 출력 바이트**를 고정해 조용한 변화만 잡습니다
+(픽셀 왕복은 같은 테스트에서 `wcr-wz::inflate`로 IDAT를 풀어 확인합니다).
+
 ## 주의
 
 * `golden/`에는 **게임 자산 원본(WZ/MS)** 을 넣지 않습니다. 파생 산출물도 배포 가능 여부를

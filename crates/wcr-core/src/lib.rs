@@ -18,12 +18,14 @@
 pub mod chara;
 pub mod compare;
 pub mod error;
+pub mod export;
 pub mod query;
 pub mod string_linker;
 pub mod tooltip;
 
 pub use compare::{Difference, DifferenceKind, diff};
 pub use error::{CoreError, Result};
+pub use export::{PngError, encode_rgba8};
 pub use query::NodeQuery;
 pub use string_linker::StringLinker;
 pub use tooltip::{Block, Color, Document, Span};
