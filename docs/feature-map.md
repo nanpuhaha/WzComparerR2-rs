@@ -340,7 +340,7 @@ wcr-app/src/
 | SRCH-01 | 문자열/노드 검색 | `GlobalFindNodeFunction.cs`, `MainForm` 검색, `SearchString`/`SearchWzNode` | `wcr-core::search` | M | 정규식, 대소문자, 전체 경로 복사 |
 | SRCH-02 | WzQuery 질의 UI(seotbeo) | `WzQueryControl.cs` | `search::query` + `app::query_ui` | L | 조건 트리, JSON 저장, 페이지네이션, TXT/JSON/XML |
 | EXP-01 | XML 덤프 | `MainForm` `DumpAsXml`, `WzQueryControl` | `export::xml` | S | 노드 순서/타입 표기 |
-| EXP-02 | PNG/사운드 출력 | `MainForm` "PNG, 오디오 파일 출력" | `export::png` | S | 파일명 규칙 |
+| EXP-02 | PNG/사운드 출력 | `MainForm` "PNG, 오디오 파일 출력" | `wcr-core::export::png` | S | 새 크레이트 없이 직접 인코드(필터 0·zlib 저장 블록·CRC32 `const fn`, ADR 0009). 출력은 RGBA8뿐(인터레이스·16비트·팔레트 없음). 파일 이름은 노드 경로를 안전 글자로 바꾼 `<경로>.png`. 바이트 골든 `golden/export/rgba8_4x4.png` |
 | EXP-03 | GIF/APNG/MP4 인코더 | `Encoders/BuildInGifEncoder.cs`(GDI+ 저장 + `OctreeQuantizer`), `BuildInApngEncoder.cs`(`libapng.dll` P/Invoke), `IndexGifEncoder.cs`(`libgif.dll`), `FFmpegEncoder.cs`(외부 `ffmpeg` 프로세스) | `export::{gif,apng}` | L | GIF는 GDI+ GIF 인코더 + 옥트리 255색, APNG는 네이티브 — 결과 바이트가 아니라 **팔레트/프레임 지연/루프 플래그**를 기준으로 검증 |
 | EXP-04 | 툴팁 PNG 대량 출력 | `MainForm` 메뉴 "모든/장비/아이템/스킬/몹/NPC/맵/퀘스트/업적 툴팁 저장", `FrmQuickViewSetting` | `export::tooltip_images` | M | 대상 ID 범위, 저장 폴더 규칙 |
 | EXP-05 | 스킬 툴팁 내보내기(seotbeo) | `FrmSkillTooltipExport.cs` | `export::skill_tooltips` | M | 직업 코드 매핑 |
@@ -359,7 +359,7 @@ wcr-app/src/
 | MAP-08 | 포탈/웨이월드맵 텔레포트 | `UI/UITeleport.cs`, `UI/UIWorldMap*.cs` | `ui::worldmap` | L | Graph.img 스크립트 연동 |
 | MAP-09 | 미니맵 | `UI/UIMiniMap.cs`, `UIMinimap2.cs`, `UIMiniMap3.cs` | `ui::minimap` | L | 축척/마스크 |
 | MAP-10 | 인게임 UI(채팅/툴팁/옵션/댄마쿠) | `UI/UIChatBox.cs`, `Tooltip2.cs`, `UIOptions.cs`, `UIDanmaku.cs`; 채팅 명령은 `FrmMapRender2.cs` 스위치(`/summon`, `/spine`, `/skill`, `/minimap`, `/map`, `/scene`, `/back`, `/date`, `/history`, `/home`, `/multibgm`, `/quest`, `/questex`, `/ani`, `/help`) + `CommandParser.cs`(옵션) | `ui::*` (egui) | XL | EmptyKeys 대체, 명령어는 기능 ID와 1:1 매핑 |
-| MAP-11 | 오디오/BGM/효과음 | `Music.cs`, `FrmMapRender2` 사운드 캐시 | `audio.rs` | M | Bass→kira, 샘플 캐시 |
+| MAP-11 | 오디오/BGM/효과음 | `Music.cs`, `FrmMapRender2` 사운드 캐시 | `wcr-render::audio` | M | Bass 대체: 재생 엔진+`AudioBackend` 트레이트 완료, **장치 출력은 미구현**(`NullBackend` 무음 폴백 — ADR 0010). WAV(PCM)는 f32 디코드, MP3는 프레임 합산으로 시간만 계산(디코더 없음). `unsafe_code=forbid`라 FFI 불가 → 실제 출력은 `cpal`(+`symphonia`) 도입 ADR이 선행 조건. 샘플 캐시·크로스페이드는 다음 단계 |
 | MAP-12 | 스파인 오브젝트/선택기 | `Animation/*`, `UI/UISpineSelector.cs` | `map::spine` | L | v2/v4 |
 | MAP-13 | 스킬 프리뷰/드래그 아이템 | `Patches2/SkillItem.cs`, `Draggable*.cs` | `map::patches` | M | 가이드/스냅 |
 | MAP-14 | 캡처(스크린샷/녹화) | `Patches2/CaptureRectItem.cs`, `FrmCaptureAniOptions` | `capture.rs` | M | GIF/APNG 연동 |
@@ -382,8 +382,8 @@ wcr-app/src/
 
 | ID | 기능 | 근거 | Rust | 난이도 | 주의 |
 |---|---|---|---|---|---|
-| APP-01 | 데스크톱 셸(트리/탭/미리보기/상태바) | `MainForm*.cs`(수천 줄), `PictureBoxEx.cs`, `HistoryList.cs` | `wcr-app::{document,path,tabs}` | XL | DotNetBar → `egui_dock`. 1차 슬라이스(12-03): 문서 열기(WZ·폴더·MS)·경로 기반 트리·캔버스/사운드/UOL 미리보기(ADR 0007). 파일 대화상자·최근 문서·툴팁 탭은 아직 |
-| APP-02 | 옵션/설정 저장 | `Config/*`(ConfigManager, 섹션 속성), `WcR2Config.cs` | `app::settings` | M | INI 호환 여부 결정 |
+| APP-01 | 데스크톱 셸(트리/탭/미리보기/상태바) | `MainForm*.cs`(수천 줄), `PictureBoxEx.cs`, `HistoryList.cs` | `wcr-app::{document,path,tabs,app}` | XL | DotNetBar → `egui_dock`. 1차 슬라이스(12-03): 문서 열기(WZ·폴더·MS)·경로 기반 트리·캔버스/사운드/UOL 미리보기(ADR 0007). 2차 슬라이스(12-03): 파일/폴더 대화상자·최근 문서·창/패널 상태 저장(ADR 0008), PNG 내보내기(ADR 0009), 사운드 재생 엔진(ADR 0010). 아직: 거대 트리 가상화·이미지 내부 검색(SRCH-02), 툴팁/CharaSim 탭 |
+| APP-02 | 옵션/설정 저장 | `Config/*`(ConfigManager, 섹션 속성), `WcR2Config.cs` | `wcr-app::settings` + `dialog` | M | 원본 INI는 리플렉션 기반이라 1:1 대응 없음 → `key=value` 텍스트로 자체 구현(ADR 0008). `rfd` 대신 **앱 안 대화상자**(.wz/.ms 필터·폴더 모드·경로 입력)로 CI/헤드리스에서 클릭 검증. 패널 비율은 `DockState` 직렬화 대신 분할 `fraction`을 읽어 복원. 저장은 임시 파일→rename, 깨진 줄은 항목별 기본값 |
 | APP-03 | 이미지 처리 옵션(배경/알파/모자이크) | `Config/ImageHandlerConfig.cs`, `MosaicInfo.cs`, `FrmQuickViewSetting` | `render::paint` | M | |
 | APP-04 | 플러그인 호스트 | `PluginBase/*`, `PluginLoadContext.cs` | `app::plugin` | M | Rust에선 WASM/dylib |
 | APP-05 | Lua 콘솔 | `LuaConsole/*`, `LuaSandbox.cs` | `app::lua` (mlua) | M | 샌드박스 API |

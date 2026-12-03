@@ -40,7 +40,7 @@
 | SRCH-01 | 문자열/노드 검색 | wcr-core::query | 부분 | 이름/값/깊이 조건만. 정규식·대소문자 옵션 미구현 |
 | SRCH-02 | WzQuery 질의 UI | wcr-core::query + wcr-app | TODO | 조건 트리·JSON 저장 미구현 |
 | EXP-01 | XML 덤프 | wcr-core::export | TODO | |
-| EXP-02 | PNG/사운드 출력 | wcr-core::export | TODO | |
+| EXP-02 | PNG/사운드 출력 | wcr-core::export | 완료 | **완료(12-03)**: 사운드는 1차 슬라이스에서 WAV/MP3 저장 완료. PNG는 새 크레이트 없이 `wcr-core::export::png::encode_rgba8`이 직접 인코드한다(RGBA8·필터 0·zlib 저장 블록·CRC32 표를 `const fn`으로, adler32는 `wcr-wz` 것 재사용). 0 크기·길이 불일치·곱셈 넘침은 할당 전에 거부. 뷰어 "PNG로 저장" → `export_dir/<경로>.png`, 상태 줄에 크기·바이트. 바이트 골든 `golden/export/rgba8_4x4.png` + `inflate`로 픽셀 왕복 검증 + `egui_kittest` 1건(시그니처·IHDR 8×8). ADR 0009 |
 | EXP-03 | GIF/APNG/MP4 인코더 | wcr-core::export | TODO | |
 | EXP-04 | 툴팁 PNG 대량 출력 | wcr-core::export | TODO | |
 | EXP-05 | 스킬 툴팁 내보내기 | wcr-core::export | TODO | |
@@ -54,7 +54,7 @@
 | MAP-08 | 포탈/월드맵 텔레포트 | wcr-render::ui | TODO | |
 | MAP-09 | 미니맵 | wcr-render::ui | TODO | |
 | MAP-10 | 인게임 UI(채팅/툴팁/옵션) | wcr-render::ui | TODO | egui로 재작성 |
-| MAP-11 | 오디오/BGM | wcr-render::audio | TODO | |
+| MAP-11 | 오디오/BGM | wcr-render::audio | 부분 | **엔진·백엔드 경계 완료(12-03)**: `AudioEngine`이 재생/일시정지/정지·위치(`tick`)·볼륨(클램프·NaN 방어)·끝에서 자동 정지를 관리하고, 장치 출력은 `AudioBackend` 트레이트 뒤에 둔다. WAV(PCM 8/16/24/32비트·float32)를 f32로 디코드하고 MP3는 ID3v2를 건너뛴 뒤 프레임 샘플 합으로 재생 시간을 낸다. 장치가 없는 환경은 `NullBackend`(무음)로 폴백하고 UI에 "오디오 출력 장치 없음 — 무음 모드"를 표시한다. **실제 장치 출력(cpal)은 미도입** — `unsafe_code=forbid` 때문에 크레이트가 필수이고, 이 환경에서 `libasound2-dev`/`pkg-config`가 없어 빌드 검증이 안 돼 다음 단계로 넘겼다(ADR 0010). 단위 14건·`egui_kittest` 2건 |
 | MAP-12 | 스파인 오브젝트/선택기 | wcr-render::map | TODO | |
 | MAP-13 | 스킬 프리뷰/드래그 아이템 | wcr-render::map | TODO | |
 | MAP-14 | 캡처(스크린샷/녹화) | wcr-render::capture | TODO | |
@@ -67,8 +67,8 @@
 | ANI-02 | 멀티프레임 | wcr-core::anim | TODO | |
 | ANI-03 | 스파인 v2/v4 | wcr-core::anim | TODO | 런타임 직접 구현 |
 | ANI-04 | 애니메이션 컨트롤/캡처 | wcr-render::capture | TODO | |
-| APP-01 | 데스크톱 셸(도킹/트리/탭) | wcr-app | 부분 | **첫 수직 슬라이스(12-03)**: `Document`가 단일 WZ·폴더 레이아웃·`.ms`를 한 경로로 열고, `NodePath`(이름+부모 색인)로 선택·펼침을 관리해 중복 이름도 구분한다. 트리 접기/펼치기·이름 검색·패키지 경고·항목별 이미지 오류, 프로퍼티 표(값·중복 이름·img/MS 메타), 캔버스 RGBA8 미리보기(치수·포맷·배율), 사운드 메타 표시와 WAV/MP3 저장, UOL 해석(`Escaped`는 "트리 밖 참조"), 시스템 한글 폰트 폴백(ADR 0007). `egui_kittest` 17건 + `wcr-wz` `fixtures` 합성 픽스처. 남은 것: 파일 대화상자·최근 문서(APP-02), 거대 트리 가상화/이미지 내부 검색(SRCH-02), PNG 내보내기(EXP-02), 사운드 재생(MAP-11) |
-| APP-02 | 옵션/설정 저장 | wcr-app::settings | TODO | |
+| APP-01 | 데스크톱 셸(도킹/트리/탭) | wcr-app | 부분 | **첫 수직 슬라이스(12-03)**: `Document`가 단일 WZ·폴더 레이아웃·`.ms`를 한 경로로 열고, `NodePath`(이름+부모 색인)로 선택·펼침을 관리해 중복 이름도 구분한다. 트리 접기/펼치기·이름 검색·패키지 경고·항목별 이미지 오류, 프로퍼티 표(값·중복 이름·img/MS 메타), 캔버스 RGBA8 미리보기(치수·포맷·배율), 사운드 메타 표시와 WAV/MP3 저장, UOL 해석(`Escaped`는 "트리 밖 참조"), 시스템 한글 폰트 폴백(ADR 0007). 이어서 **2차 슬라이스(12-03)**: 앱 안 파일/폴더 대화상자·최근 문서·창/패널 상태 저장(APP-02, ADR 0008), 캔버스 PNG 내보내기(EXP-02, ADR 0009), 사운드 재생 엔진·백엔드 트레이트(MAP-11, ADR 0010). `egui_kittest` 26건 + 단위 42건 + `wcr-wz` `fixtures` 합성 픽스처. 남은 것: 거대 트리 가상화/이미지 내부 검색(SRCH-02), 실제 오디오 장치 백엔드(cpal), 툴팁·CharaSim 탭 |
+| APP-02 | 옵션/설정 저장 | wcr-app::settings | 완료 | **완료(12-03)**: `settings.txt`(`key=value`, `%`·줄바꿈만 이스케이프)에 최근 문서(최대 10, 중복 제거)·창 크기·패널 비율·볼륨·내보내기 폴더·"바뀐 항목만"을 저장한다. 읽기 실패·깨진 줄·범위 밖 값은 그 항목만 기본값(비율은 0.15~0.85 클램프), 쓰기는 임시 파일→rename. 파일/폴더 열기는 **앱 안 대화상자**(`dialog.rs`, `.wz`/`.ms` 필터·폴더 모드·경로 직접 입력·모든 파일 보기, 열기 실패는 창 안에 표시)로 하고 경로 칸은 유지한다(`rfd` 미도입, ADR 0008). 패널 비율은 `DockState`를 직렬화하지 않고 분할 노드의 `fraction`을 하위 탭 구성으로 식별해 읽고(`capture_layout`) 같은 비율로 재구성한다(왕복 테스트). 시작 화면·파일 메뉴에 최근 문서, 비우기, 종료 시 `App::on_exit` 저장. 단위 16건·`egui_kittest` 6건 |
 | APP-03 | 이미지 처리 옵션 | wcr-app | TODO | |
 | APP-04 | 플러그인 호스트 | wcr-app::plugin | TODO | WASM/dylib 결정 필요 |
 | APP-05 | Lua 콘솔 | wcr-app::lua | TODO | |
