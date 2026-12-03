@@ -67,7 +67,7 @@
 | ANI-02 | 멀티프레임 | wcr-core::anim | TODO | |
 | ANI-03 | 스파인 v2/v4 | wcr-core::anim | TODO | 런타임 직접 구현 |
 | ANI-04 | 애니메이션 컨트롤/캡처 | wcr-render::capture | TODO | |
-| APP-01 | 데스크톱 셸(도킹/트리/탭) | wcr-app | 부분 | 4패널 도킹·메뉴·상태줄. 트리는 전부 펼친 목록 |
+| APP-01 | 데스크톱 셸(도킹/트리/탭) | wcr-app | 부분 | **첫 수직 슬라이스(12-03)**: `Document`가 단일 WZ·폴더 레이아웃·`.ms`를 한 경로로 열고, `NodePath`(이름+부모 색인)로 선택·펼침을 관리해 중복 이름도 구분한다. 트리 접기/펼치기·이름 검색·패키지 경고·항목별 이미지 오류, 프로퍼티 표(값·중복 이름·img/MS 메타), 캔버스 RGBA8 미리보기(치수·포맷·배율), 사운드 메타 표시와 WAV/MP3 저장, UOL 해석(`Escaped`는 "트리 밖 참조"), 시스템 한글 폰트 폴백(ADR 0007). `egui_kittest` 17건 + `wcr-wz` `fixtures` 합성 픽스처. 남은 것: 파일 대화상자·최근 문서(APP-02), 거대 트리 가상화/이미지 내부 검색(SRCH-02), PNG 내보내기(EXP-02), 사운드 재생(MAP-11) |
 | APP-02 | 옵션/설정 저장 | wcr-app::settings | TODO | |
 | APP-03 | 이미지 처리 옵션 | wcr-app | TODO | |
 | APP-04 | 플러그인 호스트 | wcr-app::plugin | TODO | WASM/dylib 결정 필요 |

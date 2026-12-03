@@ -127,8 +127,10 @@ npx open-pstack --only claude,codex,agy
 | 씬 그래프 z 정렬 | 구현 + 단위 테스트 |
 | wgpu 헤드리스 디바이스 | 구현(어댑터 없으면 오류 반환) |
 | 도킹 UI(4패널) + 메뉴 + 상태줄 | 구현 |
+| **APP-01 1차**: 문서 열기(단일 WZ·폴더 레이아웃·`.ms`) · 경로 기반 트리(중복 이름 구분·검색·경고·항목별 오류) · 프로퍼티 · 캔버스 미리보기 · 사운드 저장 · UOL 해석 · 한글 폰트 폴백 | 구현 + `egui_kittest` 17건 + 실제 세트 확인 |
 | `egui_kittest` UI 스모크 테스트 | 구현 |
-| List.wz, 텍스트 img(WZ-06), 사운드(WZ-08)·비디오(WZ-09), 이미지 스캐너 폴백(WZ-12), 요약문, 툴팁 렌더, 맵/아바타 | **미구현** — `docs/progress.md`의 TODO |
+| List.wz(WZ-02 일부)·비디오(WZ-09), 이미지 스캐너 폴백(WZ-12), 요약문, 툴팁 렌더, 맵/아바타 | **미구현** — `docs/progress.md`의 TODO |
+| 앱의 PNG 내보내기, 사운드 재생, 네이티브 파일 대화상자, 거대 트리 가상화 | **미구현** — 의존성 결정 또는 `EXP-02`/`MAP-11`/`SRCH-02` |
 
 미구현 지점은 조용한 스텁 대신 `WzError::Unsupported`/`CoreError::Unsupported`를 돌려줍니다.
 "동작하는 것처럼 보이는 가짜 값"을 만들지 않는 것이 이 템플릿의 규칙입니다.
@@ -156,8 +158,12 @@ npx open-pstack --only claude,codex,agy
 ## 6. 알려진 제약 (스타터 기준)
 
 * **GPU 테스트**: `wcr-render::gpu::GpuContext::headless()`는 어댑터가 없으면 오류를 돌려준다. CI에는 GPU가 없으므로 "패닉하지 않음"만 검증한다.
-* **폰트**: 번들 폰트에는 한글·이모지 글리프가 없다. 실제 앱은 eframe의 `system_fonts` 기능으로 폴백을 얻고, `egui_kittest` 테스트는 `allow_missing_glyphs()`로 렌더를 건너뛰고 **라벨만** 검증한다. 폰트 번들 고정은 M3(CHR-10, feature-map P-06).
-* **WZ 읽기**: 헤더까지만. 실제 파일을 열어 노드를 읽는 경로는 WZ-01 이후다.
+* **폰트**: `egui` 번들 폰트에는 한글 글리프가 없다. 앱은 시작할 때 OS별 표준 경로에서 한글 폰트를
+  찾아 폴백으로 붙이고(`wcr-app::fonts`, 환경 변수 `WCR_KOREAN_FONT` 우선), 못 찾으면 상태 줄에
+  남기고 계속 뜬다(한글만 네모). 폰트 파일은 저장소에 넣지 않는다. `egui_kittest`는
+  `allow_missing_glyphs()`로 렌더를 건너뛰고 **라벨만** 검증한다.
+* **앱 열기 경로**: 네이티브 파일 대화상자 대신 도구 모음의 **경로 칸**으로 연다(의존성 목록을
+  늘리지 않으려는 결정 — ADR 0007). `.wz`·`.ms`·폴더 경로를 넣고 `열기`.
 * **수동 실행 확인**: 이 디스크립션을 만든 환경에는 디스플레이가 없어 창을 띄우는 것까지는 확인하지 못했다
   (`winit`: "neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set" — 링크·기동까지는 정상).
 
