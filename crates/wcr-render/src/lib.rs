@@ -21,7 +21,8 @@ pub mod scene;
 pub mod gpu;
 
 pub use audio::{
-    AudioClip, AudioEngine, AudioError, AudioFormat, ClipInfo, PlaybackState, decode_pcm_wav,
+    AudioClip, AudioEngine, AudioError, AudioFormat, ClipInfo, PlaybackState, decode_clip,
+    decode_pcm_wav, to_device_format,
 };
 pub use painter::{Painter, RasterImage, Rect};
 pub use scene::{Scene, SceneLayer};

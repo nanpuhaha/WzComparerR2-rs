@@ -780,6 +780,21 @@ impl AppState {
         self.audio.tick(delta);
     }
 
+    /// 실제 출력 장치가 있으면 cpal 백엔드로 바꾼다(MAP-11). 없으면 무음 모드를 유지한다.
+    ///
+    /// 테스트·헤드리스는 [`AppState::empty`]의 무음 엔진을 그대로 써서 결정적이고,
+    /// **앱 실행 경로만** 이 함수를 부른다. 볼륨은 유지한다.
+    ///
+    /// 장치가 열렸으면 백엔드 이름을, 아니면 `None`을 돌려준다.
+    pub fn enable_device_audio(&mut self) -> Option<String> {
+        let volume = self.audio.volume();
+        self.audio = AudioEngine::with_device(volume);
+        if !self.audio.device_available() {
+            return None;
+        }
+        Some(self.audio.backend_name().to_owned())
+    }
+
     /// 노드의 사운드를 재생 가능한 클립으로 만든다(`Sound_DX8` 추출 → 포맷 판정).
     fn sound_clip(&mut self, path: &NodePath) -> Result<AudioClip, String> {
         let sound = self

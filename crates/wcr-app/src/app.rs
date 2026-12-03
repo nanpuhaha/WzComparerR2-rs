@@ -71,6 +71,11 @@ impl WcrApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let installed = fonts::install_korean(&cc.egui_ctx);
         let mut app = Self::with_settings_path(&crate::settings::Settings::default_path());
+        // 실제 출력 장치가 있으면 여기서 cpal로 바꾼다(없으면 무음 모드 유지, MAP-11).
+        let audio = match app.state.enable_device_audio() {
+            Some(name) => format!("오디오 {name}"),
+            None => "오디오 장치 없음(무음 모드)".to_owned(),
+        };
         let settings = &app.state.settings;
         let restored = format!(
             "최근 문서 {}개 · 패널 비율 {:.2}/{:.2}/{:.2} 복원",
@@ -80,9 +85,11 @@ impl WcrApp {
             settings.layout.bottom
         );
         app.state.status = match installed {
-            Some(path) => format!("한글 폰트: {} · {restored}", path.display()),
+            Some(path) => format!("한글 폰트: {} · {restored} · {audio}", path.display()),
             None => {
-                format!("한글 폰트를 찾지 못했습니다 — 글자가 네모로 보일 수 있습니다 · {restored}")
+                format!(
+                    "한글 폰트를 찾지 못했습니다 — 글자가 네모로 보일 수 있습니다 · {restored} · {audio}"
+                )
             }
         };
         app

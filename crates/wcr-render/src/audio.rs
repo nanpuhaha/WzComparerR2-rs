@@ -2,22 +2,35 @@
 //!
 //! # 역할 분담
 //!
-//! * **디코드·메타데이터** — 여기서 한다: WAV(PCM)는 f32 샘플로 풀고, MP3는 프레임 헤더를
-//!   훑어 재생 시간을 센다([`decode_pcm_wav`], [`AudioClip`]).
+//! * **디코드** — [`decode`] 모듈: MP3는 `symphonia`(순수 Rust), WAV는 [`decode_pcm_wav`].
+//! * **장치 포맷 맞추기** — [`mix`] 모듈: 채널(모노↔스테레오)·샘플레이트(8kHz↔48kHz)를
+//!   선형 보간으로 맞춘다. 맞추지 않으면 효과음이 몇 배 빠르게 지나간다.
 //! * **재생 상태** — 여기서 한다: 재생/일시정지/정지, 볼륨, 재생 위치([`AudioEngine`]).
 //!   UI는 이 상태만 그리므로 `egui_kittest`로 클릭→상태 전환을 검증할 수 있다.
-//! * **장치 출력** — [`AudioBackend`] 뒤로 숨긴다. 지금 구현된 백엔드는 [`NullBackend`]
-//!   하나이고, 이것은 **소리를 내지 않는다**. 장치가 있는 환경에서 실제로 들리게 하려면
-//!   `cpal` 같은 출력 크레이트가 필요하다(ADR 0010).
+//! * **장치 출력** — [`AudioBackend`] 뒤로 숨긴다. 실제 출력은 [`CpalBackend`](cpal_backend::CpalBackend)
+//!   (`audio-cpal` 기능)이고, 장치가 없는 환경은 [`NullBackend`]로 폴백한다.
 //!
-//! # 왜 실제 출력이 아직 없는가
+//! # 실제로 소리가 나는 경로
 //!
-//! 워크스페이스 린트가 `unsafe_code = "forbid"`다(AGENTS.md §2). Windows WASAPI·macOS
-//! CoreAudio·Linux ALSA를 직접 부르려면 FFI가 필요하므로, 출력은 반드시 **크레이트**를
-//! 통해서만 가능하다. 후보 중 `cpal`(rodio의 하부)은 Linux에서 `libasound2-dev`와
-//! `pkg-config`를 빌드 시 요구하는데, 이 작업 환경에는 그 도구가 없어 **컴파일 검증을
-//! 할 수 없었다**. 검증하지 않은 의존성을 `main`에 넣지 않는다는 규칙에 따라, 이번
-//! 단계는 트레이트와 엔진까지 완성하고 실제 장치 백엔드는 다음 단계로 넘긴다.
+//! ```text
+//! WZ Sound_DX8 → AudioClip(바이트+메타) → decode(MP3/WAV→f32 PCM)
+//!              → mix(장치 샘플레이트·채널) → cpal 스트림 콜백 → 스피커
+//! ```
+//!
+//! 디코드·변환은 재생 직전 **한 번**이고, 재생 중에는 콜백이 변환된 버퍼를 읽기만 한다.
+//! 상태(재생/일시정지/정지·볼륨·위치)의 진실은 여전히 [`AudioEngine`]에 있다.
+//!
+//! # 왜 크레이트인가
+//!
+//! 워크스페이스 린트가 `unsafe_code = "forbid"`다(AGENTS.md §2). WASAPI·CoreAudio·ALSA를
+//! 직접 부르려면 FFI가 필요하므로 출력·디코드 모두 **크레이트**를 통해서만 가능하다.
+//! `cpal`(출력)과 `symphonia`(디코드)를 쓰는 이유와 경계 변경은 ADR 0011에 있다.
+//!
+//! # 무음 백엔드에서도 상태가 흐르는 이유
+//!
+//! 헤드리스(CI·`egui_kittest`)에는 오디오 장치가 없다. 그래도 재생/일시정지/정지·볼륨·
+//! 위치는 **실제 시간으로** 진행시킨다. 그래야 UI 테스트가 상태 전환을 검증할 수 있고,
+//! 사용자 화면에서도 "장치 없음"이 명확히 보인다(패닉도, 조용한 실패도 없다).
 //!
 //! # 무음 백엔드에서도 상태가 흐르는 이유
 //!
@@ -27,6 +40,15 @@
 
 use std::fmt;
 use std::time::Duration;
+
+pub mod decode;
+pub mod mix;
+
+#[cfg(feature = "audio-cpal")]
+pub mod cpal_backend;
+
+pub use decode::decode_clip;
+pub use mix::to_device_format;
 
 /// 기본 볼륨(0.0~1.0).
 pub const DEFAULT_VOLUME: f32 = 0.8;
@@ -204,6 +226,11 @@ pub trait AudioBackend: fmt::Debug + Send {
     /// 실제 출력 장치를 쓸 수 있는가.
     fn available(&self) -> bool;
 
+    /// 장치의 자세한 설명(장치 이름·샘플레이트 등). 상태 표시줄에 쓴다.
+    fn description(&self) -> Option<String> {
+        None
+    }
+
     /// 클립을 출력 장치에 올린다.
     ///
     /// # Errors
@@ -310,10 +337,23 @@ impl Default for AudioEngine {
 }
 
 impl AudioEngine {
-    /// 이 환경에서 쓸 수 있는 엔진(지금은 항상 [`NullBackend`]).
+    /// 무음 엔진([`NullBackend`]). 장치를 열지 않으므로 테스트·헤드리스에서 결정적이다.
     #[must_use]
     pub fn new() -> Self {
         Self::with_backend(Box::new(NullBackend::new()), DEFAULT_VOLUME)
+    }
+
+    /// 실제 출력 장치가 있으면 그것으로, 없으면 무음 엔진으로 만든다(앱 실행 경로).
+    ///
+    /// 장치 열기는 실패해도 패닉하지 않는다: 실패하면 [`NullBackend`]로 폴백하고 UI가
+    /// "오디오 출력 장치 없음 — 무음 모드"를 보여 준다.
+    #[must_use]
+    pub fn with_device(volume: f32) -> Self {
+        #[cfg(feature = "audio-cpal")]
+        if let Some(backend) = cpal_backend::CpalBackend::try_new() {
+            return Self::with_backend(Box::new(backend), volume);
+        }
+        Self::with_backend(Box::new(NullBackend::new()), volume)
     }
 
     /// 백엔드를 직접 넣어 엔진을 만든다(테스트·다음 단계의 장치 백엔드).
@@ -505,7 +545,10 @@ impl AudioEngine {
         let position = format_time(self.position_ms);
         let duration = format_time(self.duration_ms());
         let device = if self.device_available() {
-            self.backend_name().to_owned()
+            match self.backend.description() {
+                Some(description) => format!("{} ({description})", self.backend_name()),
+                None => self.backend_name().to_owned(),
+            }
         } else {
             format!("{} — 무음 모드", self.backend_name())
         };
