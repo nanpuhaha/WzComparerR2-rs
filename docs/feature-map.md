@@ -337,8 +337,8 @@ wcr-app/src/
 | CMP-02 | PNG 비교(크기/데이터길이/픽셀) | `WzPngComparison.cs` | `compare::png_diff` | M | 픽셀 비교 시 알파 처리 |
 | CMP-03 | HTML 리포트 | `EasyComparer.cs`(2,100+줄), `CreateStyleSheet` | `compare::report_html` | L | CSS·인덱스·파일명 해시 |
 | CMP-04 | 노드별 출력 옵션(신·구/추가/삭제) | `EasyComparer` 프로퍼티 | `compare` | S | 옵션 매트릭스 |
-| SRCH-01 | 문자열/노드 검색 | `GlobalFindNodeFunction.cs`, `MainForm` 검색, `SearchString`/`SearchWzNode` | `wcr-core::search` | M | 정규식, 대소문자, 전체 경로 복사 |
-| SRCH-02 | WzQuery 질의 UI(seotbeo) | `WzQueryControl.cs` | `search::query` + `app::query_ui` | L | 조건 트리, JSON 저장, 페이지네이션, TXT/JSON/XML |
+| SRCH-01 | 문자열/노드 검색 | `GlobalFindNodeFunction.cs`, `MainForm` 검색, `SearchString`/`SearchWzNode` | `wcr-core::query` | M | 정규식, 대소문자, 전체 경로 복사. **구현(12-04)**: 비교 6종(포함/시작/끝/같음/와일드카드/정규식)·대소문자·값 종류·숫자 범위·깊이. 정규식은 새 크레이트 없이 Pike VM(`query::regex`) — 역참조·룩어라운드 미지원(ADR 0012) |
+| SRCH-02 | WzQuery 질의 UI(seotbeo) | `WzQueryControl.cs` | `wcr-core::query` + `wcr-app::{search,tabs::search}` | L | 조건 트리, JSON 저장, 페이지네이션, TXT/JSON/XML. **구현(12-04)**: 백그라운드 이미지 내부 검색·진행률/취소/상한·점프·조건 `key=value` 저장·TXT/JSON/XML(골든). 원본의 조건 트리(필수/선택)·루트 선택 UI는 아직 없다(ADR 0012) |
 | EXP-01 | XML 덤프 | `MainForm` `DumpAsXml`, `WzQueryControl` | `export::xml` | S | 노드 순서/타입 표기 |
 | EXP-02 | PNG/사운드 출력 | `MainForm` "PNG, 오디오 파일 출력" | `wcr-core::export::png` | S | 새 크레이트 없이 직접 인코드(필터 0·zlib 저장 블록·CRC32 `const fn`, ADR 0009). 출력은 RGBA8뿐(인터레이스·16비트·팔레트 없음). 파일 이름은 노드 경로를 안전 글자로 바꾼 `<경로>.png`. 바이트 골든 `golden/export/rgba8_4x4.png` |
 | EXP-03 | GIF/APNG/MP4 인코더 | `Encoders/BuildInGifEncoder.cs`(GDI+ 저장 + `OctreeQuantizer`), `BuildInApngEncoder.cs`(`libapng.dll` P/Invoke), `IndexGifEncoder.cs`(`libgif.dll`), `FFmpegEncoder.cs`(외부 `ffmpeg` 프로세스) | `export::{gif,apng}` | L | GIF는 GDI+ GIF 인코더 + 옥트리 255색, APNG는 네이티브 — 결과 바이트가 아니라 **팔레트/프레임 지연/루프 플래그**를 기준으로 검증 |
@@ -382,7 +382,7 @@ wcr-app/src/
 
 | ID | 기능 | 근거 | Rust | 난이도 | 주의 |
 |---|---|---|---|---|---|
-| APP-01 | 데스크톱 셸(트리/탭/미리보기/상태바) | `MainForm*.cs`(수천 줄), `PictureBoxEx.cs`, `HistoryList.cs` | `wcr-app::{document,path,tabs,app}` | XL | DotNetBar → `egui_dock`. 1차 슬라이스(12-03): 문서 열기(WZ·폴더·MS)·경로 기반 트리·캔버스/사운드/UOL 미리보기(ADR 0007). 2차 슬라이스(12-03): 파일/폴더 대화상자·최근 문서·창/패널 상태 저장(ADR 0008), PNG 내보내기(ADR 0009), 사운드 재생 엔진(ADR 0010). 아직: 거대 트리 가상화·이미지 내부 검색(SRCH-02), 툴팁/CharaSim 탭 |
+| APP-01 | 데스크톱 셸(트리/탭/미리보기/상태바) | `MainForm*.cs`(수천 줄), `PictureBoxEx.cs`, `HistoryList.cs` | `wcr-app::{document,path,tabs,app}` | XL | DotNetBar → `egui_dock`. 1차 슬라이스(12-03): 문서 열기(WZ·폴더·MS)·경로 기반 트리·캔버스/사운드/UOL 미리보기(ADR 0007). 2차 슬라이스(12-03): 파일/폴더 대화상자·최근 문서·창/패널 상태 저장(ADR 0008), PNG 내보내기(ADR 0009), 사운드 재생 엔진(ADR 0010). 3차(12-04): 거대 트리 가상화(`tree::VisibleTree`+`show_rows`)·이미지 LRU·이미지 내부 검색 탭(SRCH-02). 아직: 툴팁/CharaSim 탭 |
 | APP-02 | 옵션/설정 저장 | `Config/*`(ConfigManager, 섹션 속성), `WcR2Config.cs` | `wcr-app::settings` + `dialog` | M | 원본 INI는 리플렉션 기반이라 1:1 대응 없음 → `key=value` 텍스트로 자체 구현(ADR 0008). `rfd` 대신 **앱 안 대화상자**(.wz/.ms 필터·폴더 모드·경로 입력)로 CI/헤드리스에서 클릭 검증. 패널 비율은 `DockState` 직렬화 대신 분할 `fraction`을 읽어 복원. 저장은 임시 파일→rename, 깨진 줄은 항목별 기본값 |
 | APP-03 | 이미지 처리 옵션(배경/알파/모자이크) | `Config/ImageHandlerConfig.cs`, `MosaicInfo.cs`, `FrmQuickViewSetting` | `render::paint` | M | |
 | APP-04 | 플러그인 호스트 | `PluginBase/*`, `PluginLoadContext.cs` | `app::plugin` | M | Rust에선 WASM/dylib |
