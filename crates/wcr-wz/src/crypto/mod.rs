@@ -1,21 +1,26 @@
-//! WZ 디렉터리 문자열 암호.
+//! WZ 디렉터리 문자열 암호와 스트림 암호.
 //!
 //! WZ(PKG1)는 디렉터리와 이미지의 **노드 이름 문자열**을 XOR 키 스트림으로 감춘다.
 //! 키 스트림은 AES-256 ECB로 IV를 연쇄 암호화해 만든 블록들이다(원본 `Wz_Crypto.cs`의
 //! `Wz_CryptoKey`). 이 모듈은 그 키 스트림과 문자열 마스크를 실제로 구현한다.
 //!
-//! # 이식 범위 (WZ-01)
+//! # 이식 범위
 //!
-//! * [`KeyKind`] — 원본 `Wz_CryptoKeyType` 대응. BMS/KMS/GMS의 PKG1 키 스트림.
+//! * [`KeyKind`] — 원본 `Wz_CryptoKeyType` 대응. BMS/KMS/GMS의 PKG1 키 스트림(WZ-01).
 //! * [`Aes256`] — 의존성 없는 AES-256 암/복호(키 스트림 생성용).
-//! * [`DirCipher`] — 문자열 XOR 복호 + 키 종류 판별([`detect_key_kind`]).
+//! * [`DirCipher`] — 문자열 XOR 복호 + 키 종류 판별([`detect_key_kind`]) (WZ-01).
+//! * [`snow2::Snow2`] — `.ms` v1이 쓰는 Snow 2.0 스트림 암호(WZ-03/WZ-10).
+//! * [`chacha20::ChaCha20`] — `.ms` v2가 쓰는 ChaCha20 스트림 암호(WZ-03/WZ-10).
 //!
 //! # 아직 아닌 것
 //!
-//! * `List.wz` XOR과파일 단위 키 탐지 전체(WZ-02).
-//! * PKG2의 Snow2/ChaCha20, 해시 기반 디렉터리 문자열 키(WZ-03/WZ-04).
+//! * `List.wz` XOR과 파일 단위 키 탐지 전체(WZ-02).
+//! * PKG2(KMST1201~1206)의 해시 기반 디렉터리 문자열 키(WZ-03/WZ-04).
 //!
 //! 키 상수(IV·AES 키)는 원본 소스(MIT, © 2015 Kagamia Studio)에서 그대로 옮겼다.
+
+pub mod chacha20;
+pub mod snow2;
 
 use crate::error::{Result, WzError};
 
