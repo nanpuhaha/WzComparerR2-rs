@@ -1,0 +1,330 @@
+//! 통합 테스트용 합성 컨테이너(feature `fixtures`).
+//!
+//! `wcr-app`의 `egui_kittest` 테스트는 **파일에서 열리는 실제 경로**를 검증해야 하므로
+//! 합성 WZ/MS 바이트가 필요하다. 게임 자산은 커밋할 수 없고(`AGENTS.md` §2.5),
+//! 테스트 전용 빌더(`fixture*`)는 크레이트 밖에서 보이지 않는다. 그래서 이 모듈이
+//! 그 빌더들을 감싸 **완성된 컨테이너 바이트**만 공개한다.
+//!
+//! ```text
+//! String.wz (PKG1, KMS)
+//!   Mob.img      이미지 — 중복 이름(dup), 한글 문자열, Canvas, Sound(PCM), UOL(내부/다른 이미지/트리 밖)
+//!   Item.img     이미지 — UOL이 가리키는 대상
+//!   Broken.img   이미지가 아닌 페이로드 — 항목 단위 오류 표시 검증용
+//!   dup          Int 1   ┐ 컨테이너 수준 중복 이름
+//!   dup          Int 2   ┘
+//!   Empty        빈 디렉터리
+//!
+//! Mob_00000.ms (MS v2)
+//!   Mob/0100000.img  Canvas, UOL(다른 이미지), 중복 이름
+//!   Mob/0100001.img  UOL 대상
+//! ```
+//!
+//! 이 바이트는 **합성 데이터**다(원본 게임 파일을 읽지 않는다). 각 함수는 호출마다
+//! 새 `Vec<u8>`을 만든다.
+
+use crate::crypto::KeyKind;
+use crate::fixture::{Spec, build_pkg1};
+use crate::fixture_img::{ImgBuilder, ImgValue};
+use crate::fixture_ms::{MsFixtureEntry, build_ms};
+use crate::ms::MsVersion;
+
+/// 합성 WZ의 파일 이름(루트 노드 이름이 된다).
+pub const WZ_FILE_NAME: &str = "String.wz";
+/// 합성 MS의 파일 이름(키 유도에 쓰이므로 `MsFile::open`의 파일 이름과 같아야 한다).
+pub const MS_FILE_NAME: &str = "Mob_00000.ms";
+/// 합성 WZ를 만들 때 쓰는 `copyright` 문자열.
+const WZ_COPYRIGHT: &str = "synthetic test fixture (not game data)";
+
+/// `Mob.img`의 픽셀(8x8 ARGB8888, 위→아래 그라데이션 + 알파 감소).
+const MOB_ICON_PIXELS: [u8; 8 * 8 * 4] = make_icon_pixels();
+/// `Item.img` 안 캔버스 픽셀(2x2).
+const ITEM_ICON_PIXELS: [u8; 2 * 2 * 4] = [
+    10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 0, 0, 0, 0, 255,
+];
+/// `Mob.img/sfx`의 PCM 샘플.
+const MOB_SAMPLES: [u8; 32] = make_samples();
+
+/// 컴파일 시점에 8x8 아이콘 픽셀을 만든다.
+const fn make_icon_pixels() -> [u8; 8 * 8 * 4] {
+    let mut pixels = [0_u8; 8 * 8 * 4];
+    let mut y = 0;
+    while y < 8 {
+        let mut x = 0;
+        while x < 8 {
+            let index = (y * 8 + x) * 4;
+            pixels[index] = (x as u8) * 30;
+            pixels[index + 1] = (y as u8) * 30;
+            pixels[index + 2] = 128;
+            pixels[index + 3] = 255 - (y as u8) * 20;
+            x += 1;
+        }
+        y += 1;
+    }
+    pixels
+}
+
+/// 컴파일 시점에 PCM 샘플을 만든다.
+const fn make_samples() -> [u8; 32] {
+    let mut samples = [0_u8; 32];
+    let mut index = 0;
+    while index < 32 {
+        samples[index] = (index as u8).wrapping_mul(7);
+        index += 1;
+    }
+    samples
+}
+
+/// UI 테스트용 합성 WZ(PKG1/KMS) 바이트.
+///
+/// 호출할 때마다 새로 만든다(빌더가 이미지 페이로드를 정적 슬라이스로 받으므로 내부에서
+/// `Box::leak`으로 고정한다 — 테스트 프로세스 한 번 사는 비용이다).
+#[must_use]
+pub fn sample_wz_bytes() -> Vec<u8> {
+    let mob = leak(build_mob_image());
+    let item = leak(build_item_image());
+    let broken: &'static [u8] = b"this is not an img";
+
+    let entries = vec![
+        Spec::Image {
+            name: "Mob.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: mob,
+        },
+        Spec::Image {
+            name: "Item.img",
+            utf16_name: false,
+            name_by_offset: true,
+            payload: item,
+        },
+        Spec::Image {
+            name: "Broken.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: broken,
+        },
+        Spec::Dir {
+            name: "Empty",
+            children: Vec::new(),
+        },
+    ];
+
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+/// UI 테스트용 합성 MS(v2) 바이트.
+#[must_use]
+pub fn sample_ms_bytes() -> Vec<u8> {
+    let entries = vec![
+        MsFixtureEntry {
+            name: "Mob/0100000.img",
+            payload: build_ms_mob_image(),
+        },
+        MsFixtureEntry {
+            name: "Mob/0100001.img",
+            payload: build_ms_target_image(),
+        },
+    ];
+    build_ms(MS_FILE_NAME, MsVersion::V2, &entries)
+}
+
+/// `Mob.img` 안의 캔버스 노드 이름.
+pub const WZ_CANVAS_NODE: &str = "icon";
+/// `Mob.img` 안의 UOL 노드 이름(이미지 안 중복 이름 `dup`을 가리킨다).
+pub const WZ_UOL_INNER: &str = "link";
+/// `Mob.img` 안의 UOL 노드 이름(다른 이미지 `Item.img`를 가리킨다).
+pub const WZ_UOL_CROSS_IMAGE: &str = "toItem";
+/// `Mob.img` 안의 UOL 노드 이름(트리 밖을 가리킨다).
+pub const WZ_UOL_ESCAPED: &str = "out";
+
+fn leak(bytes: Vec<u8>) -> &'static [u8] {
+    Box::leak(bytes.into_boxed_slice())
+}
+
+fn build_mob_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        ("dup", ImgValue::Int(1)),
+        ("name", ImgValue::String("달팽이")),
+        ("info", ImgValue::Object(vec![("level", ImgValue::Int(3))])),
+        ("dup", ImgValue::Int(2)),
+        (
+            WZ_CANVAS_NODE,
+            ImgValue::Canvas {
+                width: 8,
+                height: 8,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &MOB_ICON_PIXELS,
+            },
+        ),
+        (
+            "sfx",
+            ImgValue::Sound {
+                duration_ms: 120,
+                samples: &MOB_SAMPLES,
+            },
+        ),
+        (WZ_UOL_INNER, ImgValue::Uol("dup")),
+        (WZ_UOL_CROSS_IMAGE, ImgValue::Uol("../Item.img/dup")),
+        (WZ_UOL_ESCAPED, ImgValue::Uol("../../../outside")),
+    ]);
+    builder.finish()
+}
+
+fn build_item_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        ("dup", ImgValue::Int(9)),
+        (
+            "itemIcon",
+            ImgValue::Canvas {
+                width: 2,
+                height: 2,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &ITEM_ICON_PIXELS,
+            },
+        ),
+    ]);
+    builder.finish()
+}
+
+fn build_ms_mob_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Bms);
+    builder.property(&[
+        ("id", ImgValue::Int(1_000_000)),
+        ("name", ImgValue::String("합성 몹")),
+        ("dup", ImgValue::Int(1)),
+        ("dup", ImgValue::Int(2)),
+        (
+            "icon",
+            ImgValue::Canvas {
+                width: 4,
+                height: 4,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &[7_u8; 4 * 4 * 4],
+            },
+        ),
+        ("link", ImgValue::Uol("../0100001.img/id")),
+        ("out", ImgValue::Uol("../../outside")),
+    ]);
+    builder.finish()
+}
+
+fn build_ms_target_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Bms);
+    builder.property(&[
+        ("id", ImgValue::Int(1_000_001)),
+        ("level", ImgValue::Short(7)),
+    ]);
+    builder.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MS_FILE_NAME, WZ_FILE_NAME, sample_ms_bytes, sample_wz_bytes};
+    use crate::container::WzPackage;
+    use crate::ms::MsFile;
+    use crate::node::WzValue;
+
+    fn write_temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "wcr-testkit-{}-{sequence}-{name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("write fixture");
+        path
+    }
+
+    #[test]
+    fn sample_wz_opens_and_contains_expected_nodes() {
+        let path = write_temp(WZ_FILE_NAME, &sample_wz_bytes());
+        let package = WzPackage::open(&path).expect("합성 WZ 열기");
+
+        let mob = package.root.find_path("Mob.img").expect("Mob.img");
+        let image = package.open_image(mob).expect("Mob.img 열기");
+        assert_eq!(image.root.child_at(0).map(|n| n.name.as_str()), Some("dup"));
+        assert_eq!(image.root.indices_of("dup").len(), 2);
+        assert_eq!(
+            image.root.find_path("name").map(|n| n.value.clone()),
+            Some(WzValue::String("달팽이".to_owned()))
+        );
+        assert!(matches!(
+            image.root.find_path("icon").map(|n| n.value.clone()),
+            Some(WzValue::Canvas(_))
+        ));
+        assert!(matches!(
+            image.root.find_path("sfx").map(|n| n.value.clone()),
+            Some(WzValue::Sound(_))
+        ));
+
+        let broken = package.root.find_path("Broken.img").expect("Broken.img");
+        assert!(package.open_image(broken).is_err());
+
+        let duplicate_names: Vec<_> = package
+            .root
+            .children
+            .iter()
+            .filter(|node| node.name == "dup")
+            .collect();
+        assert!(
+            duplicate_names.is_empty(),
+            "컨테이너 중복은 이미지 안에서만 쓴다"
+        );
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn sample_wz_uols_resolve_inside_across_and_outside() {
+        let path = write_temp(WZ_FILE_NAME, &sample_wz_bytes());
+        let package = WzPackage::open(&path).expect("합성 WZ 열기");
+
+        let inside = package.resolve_uol("Mob.img/link", 16).expect("내부 UOL");
+        assert_eq!(
+            inside,
+            crate::node::UolResolution::Found("Mob.img/dup".to_owned())
+        );
+
+        let cross = package
+            .resolve_uol("Mob.img/toItem", 16)
+            .expect("다른 이미지 UOL");
+        assert!(
+            matches!(cross, crate::node::UolResolution::Found(ref target) if target.ends_with("Item.img/dup"))
+        );
+
+        let escaped = package.resolve_uol("Mob.img/out", 16).expect("트리 밖 UOL");
+        assert_eq!(escaped, crate::node::UolResolution::Escaped);
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn sample_ms_opens_and_contains_two_images() {
+        let path = write_temp(MS_FILE_NAME, &sample_ms_bytes());
+        let file = MsFile::open(&path).expect("합성 MS 열기");
+        assert_eq!(file.header.version, crate::ms::MsVersion::V2);
+
+        let first = file
+            .root
+            .find_path("Mob/0100000.img")
+            .expect("0100000.img 노드");
+        let image = file.open_image(first).expect("MS 이미지 열기");
+        assert!(matches!(
+            image.root.find_path("icon").map(|n| n.value.clone()),
+            Some(WzValue::Canvas(_))
+        ));
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+}

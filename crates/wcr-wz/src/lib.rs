@@ -42,15 +42,24 @@ pub mod node;
 pub mod pkg2;
 mod reader;
 pub mod sound;
+#[cfg(feature = "fixtures")]
+pub mod testkit;
 pub mod texture;
 
-#[cfg(test)]
+// 합성 픽스처 빌더. `feature = "fixtures"`로 바깥 크레이트의 통합 테스트에 노출될 때는
+// (a) 일부 빌더만 쓰이므로 dead_code를, (b) 테스트 데이터를 만드는 코드라 `expect`를 허용한다.
+// 라이브러리 경로(파서·디코더)에는 이 예외가 적용되지 않는다.
+#[cfg(any(test, feature = "fixtures"))]
+#[allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod fixture;
-#[cfg(test)]
+#[cfg(any(test, feature = "fixtures"))]
+#[allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod fixture_img;
-#[cfg(test)]
+#[cfg(any(test, feature = "fixtures"))]
+#[allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod fixture_ms;
-#[cfg(test)]
+#[cfg(any(test, feature = "fixtures"))]
+#[allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod fixture_tex;
 #[cfg(test)]
 mod golden_tests;

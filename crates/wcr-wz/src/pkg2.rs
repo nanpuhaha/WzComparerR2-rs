@@ -173,14 +173,14 @@ impl Kmst1208Keys {
     }
 
     /// [`Self::image_offset`]의 역: 목표 오프셋을 암호화된 필드 값으로 만든다(테스트 전용).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn encode_image_offset(&self, file_pos: u32, target: u32) -> u32 {
         let mask = self.image_offset_mask(file_pos);
         (target.wrapping_sub(self.header_len) ^ mask).rotate_left(11)
     }
 
     /// [`Self::decrypt_entry_count`]의 역(테스트 전용).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn encode_entry_count(&self, count: u64) -> i64 {
         let key = compute_directory_count_key(self.hash_version, self.hash1);
         (key ^ (count << 20)) as i64
@@ -217,7 +217,7 @@ pub fn parse_header(buffer: &[u8; HEADER_LEN], file_size: u64) -> Option<Kmst120
 }
 
 /// 합성 헤더 생성(테스트 픽스처 전용): `dataSize`·`hash1`을 심고 `hash2`를 계산해 넣는다.
-#[cfg(test)]
+#[cfg(any(test, feature = "fixtures"))]
 pub(crate) fn build_header(hash1: u64, data_size: u32) -> [u8; HEADER_LEN] {
     let hash2 = compute_hash2(hash1, hash_version_1208());
     let mut buffer = [0_u8; HEADER_LEN];

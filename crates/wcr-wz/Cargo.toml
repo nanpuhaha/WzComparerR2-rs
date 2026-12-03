@@ -12,5 +12,10 @@ repository.workspace = true
 # `cargo xtask verify-arch`가 실패한다. 텍스처는 "디코드된 픽셀 버퍼"까지만 다룬다.
 [dependencies]
 
+[features]
+# `wcr-app` 등 바깥 크레이트의 통합 테스트가 합성 WZ/MS 바이트를 만들 수 있게 한다.
+# 게임 자산 대신 테스트 픽스처만 공개하며, 배포 빌드에서는 꺼진다.
+fixtures = []
+
 [lints]
 workspace = true
