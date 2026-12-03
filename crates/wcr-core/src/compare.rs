@@ -126,6 +126,7 @@ pub fn summary(value: &WzValue) -> String {
         WzValue::Image(image) => {
             format!("<image {} bytes @ {}>", image.size, image.offset)
         }
+        WzValue::MsImage(image) => format!("<ms image {} bytes @ {}>", image.size, image.offset),
         WzValue::Canvas(canvas) => {
             format!(
                 "<canvas {}x{} format {}>",

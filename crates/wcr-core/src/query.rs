@@ -103,6 +103,7 @@ fn value_text(value: &WzValue) -> String {
         WzValue::Convex { points } => format!("<convex {} points>", points.len()),
         WzValue::Raw(bytes) => format!("<raw {} bytes>", bytes.len()),
         WzValue::Image(image) => format!("<image {} bytes>", image.size),
+        WzValue::MsImage(image) => format!("<ms image {} bytes>", image.size),
         WzValue::Canvas(canvas) => format!("{}x{}", canvas.width, canvas.height),
         WzValue::Sound(sound) => format!("<sound {}ms>", sound.duration_ms),
         WzValue::RawData(data) => format!("<rawdata {} bytes>", data.data_length),

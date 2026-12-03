@@ -339,15 +339,53 @@ fn unknown_tag_is_rejected() {
 }
 
 #[test]
-fn text_images_are_explicitly_unsupported() {
-    for (name, bytes) in [
-        ("A.img", b"#Property\r\nint=1\r\n".to_vec()),
-        ("B.img", b"Root\n\t<Property>\n".to_vec()),
-        ("C.txt", b"hello".to_vec()),
-    ] {
-        let err = WzImage::parse(name, 0, None, bytes, KeyKind::Bms).unwrap_err();
-        assert!(matches!(err, WzError::Unsupported(_)), "{name}");
-    }
+fn text_images_are_parsed_not_mistaken_for_binary() {
+    // WZ-06: 텍스트 이미지는 이제 실제로 파싱된다(바이너리로 오인하면 쓰레기 트리가 나온다).
+    let v1 = WzImage::parse(
+        "A.img",
+        0,
+        None,
+        b"#Property\r\nint=1\r\n".to_vec(),
+        KeyKind::Bms,
+    )
+    .expect("v1");
+    assert_eq!(
+        v1.root.find("int").map(|node| node.value.clone()),
+        Some(WzValue::Int(1))
+    );
+
+    let v2 = WzImage::parse(
+        "B.img",
+        0,
+        None,
+        b"Root <Property>\r\n\tvalue <I4>\t5\r\n".to_vec(),
+        KeyKind::Bms,
+    )
+    .expect("v2");
+    assert_eq!(
+        v2.root.find("value").map(|node| node.value.clone()),
+        Some(WzValue::Int(5))
+    );
+
+    let txt =
+        WzImage::parse("C.txt", 0, None, b"hello\r\nworld".to_vec(), KeyKind::Bms).expect("txt");
+    assert_eq!(
+        txt.root.value,
+        WzValue::Lua("hello\r\nworld\r\n".to_owned())
+    );
+}
+
+#[test]
+fn unsupported_text_node_types_are_errors() {
+    let err = WzImage::parse(
+        "D.img",
+        0,
+        None,
+        b"Root <Property>\r\n\ticon <Canvas>\t\r\n".to_vec(),
+        KeyKind::Bms,
+    )
+    .unwrap_err();
+    assert!(matches!(err, WzError::Unsupported(_)), "{err}");
 }
 
 #[test]
@@ -473,4 +511,57 @@ fn image_block_beyond_eof_is_rejected_before_allocating() {
     assert!(matches!(err, WzError::Format(_)), "{err}");
     assert!(format!("{err}").contains("파일 끝을 넘는다"), "{err}");
     std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn uol_resolution_crosses_image_boundary() {
+    use crate::fixture::{Spec, build_pkg1, write_temp};
+    use crate::fixture_img::{ImgBuilder, ImgValue};
+
+    // A.img: link → ../B.img/target (다른 이미지), local → target (같은 이미지 안)
+    let mut a = ImgBuilder::new(KeyKind::Kms);
+    a.property(&[
+        ("target", ImgValue::Int(11)),
+        ("local", ImgValue::Uol("target")),
+        ("cross", ImgValue::Uol("../B.img/target")),
+    ]);
+    // `Spec::Image`의 payload는 `&'static [u8]`이므로 테스트 동안 누출시켜 수명을 맞춘다.
+    let a_bytes: &'static [u8] = Box::leak(a.finish().into_boxed_slice());
+    let mut b = ImgBuilder::new(KeyKind::Kms);
+    b.property(&[("target", ImgValue::Int(22))]);
+    let b_bytes: &'static [u8] = Box::leak(b.finish().into_boxed_slice());
+
+    let spec = vec![
+        Spec::Image {
+            name: "A.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: a_bytes,
+        },
+        Spec::Image {
+            name: "B.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: b_bytes,
+        },
+    ];
+    let bytes = build_pkg1(Some(95), KeyKind::Kms, &spec, "uol fixture");
+    let path = write_temp("uol-cross", &bytes);
+    let package = crate::container::WzPackage::open(&path).expect("open fixture");
+
+    // 같은 이미지 안의 UOL.
+    assert_eq!(
+        package.resolve_uol("A.img/local", 8).expect("resolve"),
+        crate::node::UolResolution::Found("A.img/target".to_owned())
+    );
+    // 이미지 경계를 넘는 UOL.
+    assert_eq!(
+        package.resolve_uol("A.img/cross", 8).expect("resolve"),
+        crate::node::UolResolution::Found("B.img/target".to_owned())
+    );
+    // 없는 대상은 Missing.
+    assert!(matches!(
+        package.resolve_uol("A.img/missing", 8).expect("resolve"),
+        crate::node::UolResolution::Missing(_)
+    ));
 }

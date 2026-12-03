@@ -125,6 +125,15 @@ pub(crate) enum ImgValue<'a> {
         /// PCM 샘플.
         samples: &'a [u8],
     },
+    /// `Sound_DX8`(MP3 스트림: WAVEFORMATEX 없이 `MEDIASUBTYPE_MPEG1Audio`).
+    SoundMp3Stream {
+        /// 재생 시간(ms).
+        duration_ms: i32,
+        /// MP3 프레임 데이터.
+        data: &'a [u8],
+    },
+    /// `Sound_DX8`(바이너리 예외: PCM인데 `ms == 1000`이고 주파수 == 데이터 길이).
+    SoundBinary(&'a [u8]),
     /// `Sound_DX8`(WAVEFORMATEX 바이트를 직접 준다).
     SoundWave {
         /// 재생 시간(ms).
@@ -138,6 +147,18 @@ pub(crate) enum ImgValue<'a> {
     RawData(&'a [u8]),
     /// `UOL`.
     Uol(&'a str),
+}
+
+/// `Sound_DX8` 본문(테스트 전용).
+struct SoundBody<'a> {
+    /// 재생 시간(ms).
+    duration_ms: i32,
+    /// 형식 선언(2면 WAVEFORMATEX 뒤따름).
+    decl: u8,
+    /// WAVEFORMATEX(평문).
+    wave_format: Option<&'a [u8]>,
+    /// 오디오 데이터.
+    samples: &'a [u8],
 }
 
 /// 이미지 이름을 문자열 풀 오프셋으로 쓸지 여부.
@@ -367,6 +388,27 @@ impl ImgBuilder {
                 let wave = wave_format_pcm(1, 8000, 8);
                 self.sound(&wave, *duration_ms, samples);
             }
+            ImgValue::SoundMp3Stream { duration_ms, data } => {
+                let (major, _wave, format) = media_type_wave();
+                let sub = [
+                    0x87, 0xeb, 0x36, 0xe4, 0x4f, 0x52, 0xce, 0x11, 0x9f, 0x53, 0x00, 0x20, 0xaf,
+                    0x0b, 0xa7, 0x70,
+                ];
+                self.sound_raw(
+                    (&major, &sub, &format),
+                    SoundBody {
+                        duration_ms: *duration_ms,
+                        decl: 0,
+                        wave_format: None,
+                        samples: data,
+                    },
+                );
+            }
+            ImgValue::SoundBinary(data) => {
+                // PCM 8비트 모노인데 주파수를 데이터 길이와 같게 둬 원본의 바이너리 예외를 만든다.
+                let wave = wave_format_pcm(1, u32::try_from(data.len()).unwrap_or(0), 8);
+                self.sound(&wave, 1000, data);
+            }
             ImgValue::SoundWave {
                 duration_ms,
                 wave_format,
@@ -403,23 +445,45 @@ impl ImgBuilder {
 
     /// `Sound_DX8` 노드 하나를 쓴다(키로 감싼 WAVEFORMATEX 포함).
     fn sound(&mut self, wave_format: &[u8], duration_ms: i32, samples: &[u8]) {
+        let (major, sub, format_type) = media_type_wave();
+        self.sound_raw(
+            (&major, &sub, &format_type),
+            SoundBody {
+                duration_ms,
+                decl: 2,
+                wave_format: Some(wave_format),
+                samples,
+            },
+        );
+    }
+
+    /// `Sound_DX8` 노드를 미디어 타입까지 지정해 쓴다(`decl`이 2면 WAVEFORMATEX가 뒤따른다).
+    fn sound_raw(&mut self, meta: (&[u8; 16], &[u8; 16], &[u8; 16]), sound: SoundBody<'_>) {
+        let (major, sub, format_type) = meta;
+        let SoundBody {
+            duration_ms,
+            decl,
+            wave_format,
+            samples,
+        } = sound;
         let length_position = self.begin_object();
         self.object_tag("Sound_DX8");
         self.out.push(0x01);
         self.out.push(0x00);
         write_compressed_i32(&mut self.out, i32::try_from(samples.len()).unwrap_or(0));
         write_compressed_i32(&mut self.out, duration_ms);
-        self.out.push(2);
-        let (major, sub, format_type) = media_type_wave();
-        self.out.extend_from_slice(&major);
-        self.out.extend_from_slice(&sub);
+        self.out.push(decl);
+        self.out.extend_from_slice(major);
+        self.out.extend_from_slice(sub);
         self.out.push(1);
         self.out.push(0);
-        self.out.extend_from_slice(&format_type);
-        let mut wave = wave_format.to_vec();
-        self.cipher().decrypt(&mut wave).unwrap_or(());
-        write_compressed_i32(&mut self.out, i32::try_from(wave.len()).unwrap_or(0));
-        self.out.extend_from_slice(&wave);
+        self.out.extend_from_slice(format_type);
+        if let Some(wave_format) = wave_format {
+            let mut wave = wave_format.to_vec();
+            self.cipher().decrypt(&mut wave).unwrap_or(());
+            write_compressed_i32(&mut self.out, i32::try_from(wave.len()).unwrap_or(0));
+            self.out.extend_from_slice(&wave);
+        }
         self.out.extend_from_slice(samples);
         self.end_object(length_position);
     }

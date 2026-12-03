@@ -28,6 +28,22 @@ pub struct WzImageRef {
     pub file_index: u16,
 }
 
+/// `.ms` 컨테이너 안 이미지 엔트리를 가리키는 참조(원본 `Ms_Image`).
+///
+/// `.ms`는 WZ와 달리 이미지마다 16바이트 키가 따로 있고 위치가 1024바이트 정렬 단위다.
+/// 그래서 [`WzImageRef`]와 따로 둔다(위치가 `u64`이고, 파일 색인 대신 엔트리 색인을 쓴다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MsImageRef {
+    /// [`crate::ms::MsFile::entries`] 안의 색인.
+    pub entry: u32,
+    /// 복호 전 데이터의 파일 위치.
+    pub offset: u64,
+    /// 데이터 길이(바이트).
+    pub size: u32,
+    /// 엔트리에 기록된 체크섬.
+    pub checksum: i32,
+}
+
 /// `Canvas`(그림) 노드의 메타데이터.
 ///
 /// 픽셀 자체는 여기 넣지 않는다(원본도 `Wz_Png`가 오프셋만 들고 있다가 필요할 때 zlib을 푼다).
@@ -279,6 +295,8 @@ pub enum WzValue {
     Image(WzImageRef),
     /// 그림(`Canvas`). 픽셀은 지연 해제.
     Canvas(WzCanvas),
+    /// `.ms` 이미지 엔트리(내용은 [`crate::ms::MsFile::open_image`]로 연다).
+    MsImage(MsImageRef),
     /// 소리(`Sound_DX8`). 데이터는 지연 추출.
     Sound(WzSound),
     /// 원시 데이터(`RawData`).
@@ -321,6 +339,7 @@ impl WzValue {
             Self::Uol(_) => "uol",
             Self::Raw(_) => "raw",
             Self::Image(_) => "image",
+            Self::MsImage(_) => "ms_image",
             Self::Canvas(_) => "canvas",
             Self::Sound(_) => "sound",
             Self::RawData(_) => "rawdata",
@@ -420,6 +439,74 @@ impl WzNode {
         }
     }
 
+    /// 이름이 일치하는 **모든** 자식(삽입 순서).
+    ///
+    /// WZ에는 같은 이름의 자식이 실제로 여럿 있을 수 있다(중복 노드). 원본 C#의
+    /// `Nodes[name]`은 마지막 것을 돌려주지만, 비교·덤프에는 전부 필요하다.
+    pub fn find_all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Self> + 'a {
+        self.children.iter().filter(move |child| child.name == name)
+    }
+
+    /// 이름이 일치하는 마지막 자식(원본 `WzNodeCollection` 인덱서와 같은 규칙).
+    ///
+    /// 원본은 이름 사전이 있으면 마지막 삽입값을, 없으면 목록을 뒤에서부터 훑어 돌려준다.
+    /// 그래서 [`Self::find`](첫 번째)와 결과가 다를 수 있다.
+    #[must_use]
+    pub fn find_last(&self, name: &str) -> Option<&Self> {
+        self.children.iter().rev().find(|child| child.name == name)
+    }
+
+    /// 자식 인덱스로 접근한다(원본 `Nodes[int]`).
+    #[must_use]
+    pub fn child_at(&self, index: usize) -> Option<&Self> {
+        self.children.get(index)
+    }
+
+    /// 이름이 같은 자식들의 인덱스 목록.
+    #[must_use]
+    pub fn indices_of(&self, name: &str) -> Vec<usize> {
+        self.children
+            .iter()
+            .enumerate()
+            .filter_map(|(index, child)| (child.name == name).then_some(index))
+            .collect()
+    }
+
+    /// 부모 기준 상대경로를 정규화한다(`.`/`..` 처리).
+    ///
+    /// `base_dir`는 기준 디렉터리(예: `Mob/0100000`), `relative`는 UOL 문자열(예: `../0100001`).
+    /// 루트 위로 올라가면 `None`(트리를 벗어남)이다. 선행 `/`는 루트 기준 절대경로로 본다.
+    #[must_use]
+    pub fn normalize_path(base_dir: &str, relative: &str) -> Option<String> {
+        let mut parts: Vec<&str> = if relative.starts_with('/') {
+            Vec::new()
+        } else {
+            base_dir
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .collect()
+        };
+        for segment in relative.split('/') {
+            match segment {
+                "" | "." => {}
+                ".." => {
+                    parts.pop()?;
+                }
+                other => parts.push(other),
+            }
+        }
+        Some(parts.join("/"))
+    }
+
+    /// 이 트리 안에서 UOL을 따라간다.
+    ///
+    /// `from`은 UOL 노드 자신의 경로(예: `info/link`)다. 원본 `Wz_Uol.HandleUol`처럼
+    /// **부모 노드**를 기준으로 상대경로를 푼다.
+    #[must_use]
+    pub fn resolve_uol(&self, from: &str, max_hops: usize) -> UolResolution {
+        resolve_uol_in(self, from, max_hops)
+    }
+
     /// 자식 수.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -451,9 +538,67 @@ impl WzNode {
     }
 }
 
+/// UOL 해석 결과.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UolResolution {
+    /// 해석된 노드의 경로(루트 기준).
+    Found(String),
+    /// 경로는 계산됐지만 그 노드가 없다.
+    Missing(String),
+    /// 상대경로가 트리 루트 위로 올라간다(이미지 밖으로 나가는 UOL — 패키지 수준에서 이어 푼다).
+    Escaped,
+    /// UOL이 서로를 가리키는 순환이다.
+    Cycle(String),
+    /// UOL이 아닌 노드를 따라가려 했다(경로가 값 노드를 가리킴).
+    NotAUol(String),
+}
+
+impl UolResolution {
+    /// 해석된 경로(실패해도 계산된 경로가 있으면 돌려준다).
+    #[must_use]
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::Found(path) | Self::Missing(path) | Self::Cycle(path) | Self::NotAUol(path) => {
+                Some(path)
+            }
+            Self::Escaped => None,
+        }
+    }
+}
+
+/// 한 트리 안에서 UOL 사슬을 따라간다(순환·상한 방어 포함).
+fn resolve_uol_in(root: &WzNode, from: &str, max_hops: usize) -> UolResolution {
+    let mut current = from.trim_matches('/').to_owned();
+    let mut visited: Vec<String> = Vec::new();
+    for _ in 0..max_hops.max(1) {
+        if visited.iter().any(|seen| seen == &current) {
+            return UolResolution::Cycle(current);
+        }
+        let Some(node) = root.find_path(&current) else {
+            return UolResolution::Missing(current);
+        };
+        let WzValue::Uol(target) = &node.value else {
+            return UolResolution::Found(current);
+        };
+        visited.push(current.clone());
+        let parent = match current.rfind('/') {
+            Some(index) => &current[..index],
+            None => "",
+        };
+        let Some(next) = WzNode::normalize_path(parent, target) else {
+            return UolResolution::Escaped;
+        };
+        if next.is_empty() {
+            return UolResolution::Found(String::new());
+        }
+        current = next;
+    }
+    UolResolution::Cycle(current)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{WzCanvas, WzImageRef, WzNode, WzValue};
+    use super::{UolResolution, WzCanvas, WzImageRef, WzNode, WzValue};
 
     fn fixture() -> WzNode {
         let mut root = WzNode::directory("String.wz");
@@ -528,6 +673,94 @@ mod tests {
             };
             assert_eq!(canvas.actual_scale(), expected, "scale={scale}");
         }
+    }
+
+    #[test]
+    fn duplicate_names_can_be_reached_several_ways() {
+        let mut root = WzNode::directory("Root");
+        root.push(WzNode::int("dup", 1));
+        root.push(WzNode::string("other", "x"));
+        root.push(WzNode::int("dup", 2));
+        root.push(WzNode::int("dup", 3));
+
+        assert_eq!(
+            root.find("dup").map(|n| n.value.clone()),
+            Some(WzValue::Int(1))
+        );
+        assert_eq!(
+            root.find_last("dup").map(|n| n.value.clone()),
+            Some(WzValue::Int(3))
+        );
+        assert_eq!(root.indices_of("dup"), vec![0, 2, 3]);
+        let values: Vec<WzValue> = root.find_all("dup").map(|n| n.value.clone()).collect();
+        assert_eq!(
+            values,
+            vec![WzValue::Int(1), WzValue::Int(2), WzValue::Int(3)]
+        );
+        assert_eq!(root.child_at(1).map(|n| n.name.as_str()), Some("other"));
+        assert!(root.child_at(9).is_none());
+    }
+
+    #[test]
+    fn normalize_path_handles_dots_and_escapes() {
+        assert_eq!(
+            WzNode::normalize_path("a/b", "../c"),
+            Some("a/c".to_owned())
+        );
+        assert_eq!(
+            WzNode::normalize_path("a/b", "./c"),
+            Some("a/b/c".to_owned())
+        );
+        assert_eq!(WzNode::normalize_path("a/b", "c"), Some("a/b/c".to_owned()));
+        assert_eq!(WzNode::normalize_path("a", ".."), Some(String::new()));
+        assert_eq!(WzNode::normalize_path("", ".."), None);
+        assert_eq!(
+            WzNode::normalize_path("a/b", "/abs"),
+            Some("abs".to_owned())
+        );
+        assert_eq!(WzNode::normalize_path("a/b", "../../../x"), None);
+    }
+
+    #[test]
+    fn resolve_uol_follows_chain_and_detects_cycle() {
+        let mut root = WzNode::directory("Img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::int("target", 7));
+        info.push(WzNode::new("link", WzValue::Uol("target".to_owned())));
+        info.push(WzNode::new("chain", WzValue::Uol("link".to_owned())));
+        info.push(WzNode::new(
+            "outside",
+            WzValue::Uol("../../Nope".to_owned()),
+        ));
+        info.push(WzNode::new("broken", WzValue::Uol("nope".to_owned())));
+        let mut loop_a = WzNode::directory("a");
+        loop_a.push(WzNode::new("x", WzValue::Uol("y".to_owned())));
+        loop_a.push(WzNode::new("y", WzValue::Uol("x".to_owned())));
+        info.push(loop_a);
+        root.push(info);
+
+        assert_eq!(
+            root.resolve_uol("info/link", 8),
+            UolResolution::Found("info/target".to_owned())
+        );
+        assert_eq!(
+            root.resolve_uol("info/chain", 8),
+            UolResolution::Found("info/target".to_owned())
+        );
+        assert_eq!(root.resolve_uol("info/outside", 8), UolResolution::Escaped);
+        assert_eq!(
+            root.resolve_uol("info/broken", 8),
+            UolResolution::Missing("info/nope".to_owned())
+        );
+        assert!(matches!(
+            root.resolve_uol("info/a/x", 8),
+            UolResolution::Cycle(_)
+        ));
+        // UOL이 아닌 노드는 자기 자신이다.
+        assert_eq!(
+            root.resolve_uol("info/target", 8),
+            UolResolution::Found("info/target".to_owned())
+        );
     }
 
     #[test]

@@ -19,11 +19,12 @@
 //! * **체크섬**(바이트 합) 검증과 무시 옵션.
 //! * **zlib 해제**: `Canvas` 픽셀 블록과 청크 암호화 폴백(`ChunkedEncryptedInputStream`).
 //! * **`.lua` 이미지** 본문.
+//! * **텍스트 이미지**(WZ-06, [`text`]): V1(`#Property`), V2(`Root`), `.txt` 원문.
 //!
 //! # 아직 아닌 것
 //!
-//! * 텍스트 img(`#Property` V1, `Root` V2, `.txt`) — WZ-06. 만나면 [`WzError::Unsupported`]로
-//!   명시적으로 실패한다(바이너리로 오인해 쓰레기 트리를 만들지 않는다).
+//! * 텍스트 이미지의 `<Canvas>`/`<Sound>`/`<UOL>`/`<Convex>`/`<RawData>` 노드 타입 — 원본도
+//!   지원하지 않아 [`WzError::Unsupported`]로 알린다.
 //! * 픽셀 **포맷 해석**은 여기서 하지 않고 [`crate::texture::decode`]가 맡는다(WZ-07).
 //!   여기서는 zlib을 푼 원시 바이트와, 포맷·페이지 단위로 RGBA8을 돌려주는 얇은 다리만 둔다.
 
@@ -37,8 +38,10 @@ use crate::crypto::{DirCipher, KeyKind, StringEncoding, decode_ascii_mask, decod
 use crate::error::{Result, WzError};
 use crate::inflate::{decompress_zlib_partial, is_zlib_header};
 use crate::node::{
-    WzCanvas, WzImageRef, WzNode, WzRawData, WzSound, WzValue, WzVideo, WzWaveFormat,
+    UolResolution, WzCanvas, WzImageRef, WzNode, WzRawData, WzSound, WzValue, WzVideo, WzWaveFormat,
 };
+
+pub(crate) mod text;
 
 /// 노드 중첩 상한(손상 파일의 재귀 폭주 방어).
 const MAX_DEPTH: usize = 64;
@@ -50,6 +53,17 @@ const MAX_STRING_BYTES: usize = 4 * 1024 * 1024;
 const MAX_IMAGE_BYTES: u64 = 1 << 30;
 /// zlib 픽셀 해제 상한.
 const MAX_PIXEL_BYTES: usize = 256 * 1024 * 1024;
+
+/// 텍스트 이미지 종류(`Wz_Image.TryExtract`가 고르는 판독기).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextKind {
+    /// `.txt` — 본문 전체를 한 값으로.
+    Raw,
+    /// V1 — `#Property`.
+    V1,
+    /// V2 — `Root <Property>`.
+    V2,
+}
 
 /// 파싱된 `.img`.
 #[derive(Debug, Clone)]
@@ -95,33 +109,38 @@ impl WzImage {
             )));
         }
 
-        if name.to_ascii_lowercase().ends_with(".txt") {
-            return Err(WzError::Unsupported(format!(
-                "{name}: 텍스트(.txt) 이미지는 WZ-06에서 구현한다"
-            )));
-        }
-        if data.starts_with(b"#Property") {
-            return Err(WzError::Unsupported(format!(
-                "{name}: 텍스트 이미지 V1(#Property)은 WZ-06에서 구현한다"
-            )));
-        }
-        if data.starts_with(b"Root") {
-            return Err(WzError::Unsupported(format!(
-                "{name}: 텍스트 이미지 V2(Root)는 WZ-06에서 구현한다"
-            )));
-        }
+        // 판별 순서는 원본 `Wz_Image.TryExtract`와 같다: `.txt` → V1 → V2 → 바이너리.
+        let is_txt = name.to_ascii_lowercase().ends_with(".txt");
+        let text_kind = if is_txt {
+            Some(TextKind::Raw)
+        } else if text::is_v1(&data) {
+            Some(TextKind::V1)
+        } else if text::is_v2(&data) {
+            Some(TextKind::V2)
+        } else {
+            None
+        };
 
         let compressed_size = u32::try_from(data.len())
             .map_err(|_| WzError::Format(format!("{name}: img 크기가 4GB를 넘는다")))?;
 
-        let is_lua = name.to_ascii_lowercase().ends_with(".lua");
-        let mut parser = ImageParser::new(&name, &data, key_kind);
-        let mut root = WzNode::directory(name.clone());
-        if is_lua {
-            parser.parse_lua(&mut root)?;
+        let root = if let Some(kind) = text_kind {
+            match kind {
+                TextKind::Raw => text::parse_txt(&name, &data),
+                TextKind::V1 => text::parse_v1(&name, &data)?,
+                TextKind::V2 => text::parse_v2(&name, &data)?,
+            }
         } else {
-            parser.parse_object(&mut root, 0)?;
-        }
+            let is_lua = name.to_ascii_lowercase().ends_with(".lua");
+            let mut parser = ImageParser::new(&name, &data, key_kind);
+            let mut root = WzNode::directory(name.clone());
+            if is_lua {
+                parser.parse_lua(&mut root)?;
+            } else {
+                parser.parse_object(&mut root, 0)?;
+            }
+            root
+        };
 
         Ok(Self {
             name,
@@ -256,8 +275,24 @@ impl WzImage {
     ///
     /// # Errors
     ///
-    /// 데이터 위치가 img 범위를 벗어나면 실패한다.
+    /// 데이터 위치가 img 범위를 벗어나거나, 길이가 상한
+    /// ([`crate::sound::MAX_SOUND_BYTES`])을 넘으면 실패한다.
     pub fn sound_bytes(&self, sound: &WzSound) -> Result<Vec<u8>> {
+        if sound.data_length < 0 {
+            return Err(WzError::Format(format!(
+                "{}: 소리 길이가 음수다({})",
+                self.name, sound.data_length
+            )));
+        }
+        let length = usize::try_from(sound.data_length)
+            .map_err(|_| WzError::Format(format!("{}: 소리 길이가 범위를 벗어났다", self.name)))?;
+        if length > crate::sound::MAX_SOUND_BYTES {
+            return Err(WzError::Format(format!(
+                "{}: 소리가 상한({}바이트)을 넘는다: {length}",
+                self.name,
+                crate::sound::MAX_SOUND_BYTES
+            )));
+        }
         Ok(self
             .block(sound.data_offset, sound.data_length, &self.name)?
             .to_vec())
@@ -352,6 +387,103 @@ impl WzPackage {
         self.open_image_ref(&node.name, image)
     }
 
+    /// 컨테이너 좌표의 UOL을 해석한다(이미지 경계를 넘는 참조 포함, WZ-11).
+    ///
+    /// `from`은 패키지 루트 기준 경로다. 이미지 안 노드는 `String/Consume.img/2000/name`처럼
+    /// 이미지 노드를 디렉터리처럼 지나서 쓴다(원본 C#도 이미지 내용을 이미지 노드 아래에 붙여
+    /// 한 트리로 본다).
+    ///
+    /// 원본 `Wz_Uol.HandleUol`처럼 **부모 노드**를 기준으로 상대경로를 풀고, `..`로 이미지 밖으로
+    /// 나가면 컨테이너 트리로 이어 간다. 다음 조각이 이미지(`*.img`)면 그 이미지를 열어 안쪽으로
+    /// 들어간다. 순환·상한은 [`crate::node::UolResolution`]으로 알린다.
+    ///
+    /// # Errors
+    ///
+    /// 지나가는 이미지를 열지 못하면 오류(경로가 없으면 [`UolResolution::Missing`]).
+    pub fn resolve_uol(&self, from: &str, max_hops: usize) -> Result<UolResolution> {
+        let mut current = from.trim_matches('/').to_owned();
+        let mut visited: Vec<String> = Vec::new();
+        // 이미지 하나를 열어 둔 상태(패키지 트리에서 이미지 노드 아래로 들어간 경우).
+        let mut open: Option<(String, WzImage)> = None;
+
+        for _ in 0..max_hops.max(1) {
+            if visited.iter().any(|seen| seen == &current) {
+                return Ok(UolResolution::Cycle(current));
+            }
+            // 현재 위치를 (이미지 경로, 이미지 안쪽 경로)로 가른다. 이미지 밖으로 나왔으면 닫는다.
+            let (image_path, inner) = match &open {
+                Some((image_path, _)) if current == *image_path => {
+                    (image_path.clone(), String::new())
+                }
+                Some((image_path, _)) if current.starts_with(&format!("{image_path}/")) => {
+                    let inner = current[image_path.len() + 1..].to_owned();
+                    (image_path.clone(), inner)
+                }
+                _ => {
+                    open = None;
+                    match split_image_path(self, &current) {
+                        Some((image_path, inner)) => (image_path, inner),
+                        None => (String::new(), current.clone()),
+                    }
+                }
+            };
+
+            // 노드를 빌려 값만 꺼낸다(하위 트리를 통째로 복제하지 않는다).
+            let uol_target: Option<String> = if image_path.is_empty() {
+                match self.root.find_path(&inner) {
+                    Some(node) => match &node.value {
+                        WzValue::Uol(target) => Some(target.clone()),
+                        _ => None,
+                    },
+                    None => return Ok(UolResolution::Missing(current)),
+                }
+            } else {
+                if open
+                    .as_ref()
+                    .map(|(path, _)| path != &image_path)
+                    .unwrap_or(true)
+                {
+                    let image_node = match self.root.find_path(&image_path) {
+                        Some(node) => node,
+                        None => return Ok(UolResolution::Missing(current)),
+                    };
+                    open = Some((image_path.clone(), self.open_image(image_node)?));
+                }
+                let image = &open
+                    .as_ref()
+                    .ok_or_else(|| WzError::Format("이미지를 열지 못했다".to_owned()))?
+                    .1;
+                match image.root.find_path(&inner) {
+                    Some(node) => match &node.value {
+                        WzValue::Uol(target) => Some(target.clone()),
+                        _ => None,
+                    },
+                    None => return Ok(UolResolution::Missing(current)),
+                }
+            };
+
+            let Some(target) = uol_target else {
+                return Ok(UolResolution::Found(current));
+            };
+
+            visited.push(current.clone());
+
+            let parent = match current.rfind('/') {
+                Some(index) => &current[..index],
+                None => "",
+            };
+            match crate::node::WzNode::normalize_path(parent, &target) {
+                Some(next) if !next.is_empty() => current = next,
+                Some(_) => return Ok(UolResolution::Found(String::new())),
+                None => {
+                    // 루트 위로 나가는 UOL은 이 트리 밖을 가리킨다(이미지 경계 처리 대상).
+                    return Ok(UolResolution::Escaped);
+                }
+            }
+        }
+        Ok(UolResolution::Cycle(current))
+    }
+
     /// 이미지 참조로 `.img`를 연다.
     ///
     /// # Errors
@@ -395,6 +527,26 @@ impl WzPackage {
             source.key_kind,
         )
     }
+}
+
+/// 컨테이너 경로에서 이미지 노드 경로와 그 안쪽 경로를 가른다.
+///
+/// 예: `String/Consume.img/2000/name` → (`String/Consume.img`, `2000/name`).
+/// 이미지 안쪽 경로가 없으면 그 노드 자체가 이미지다.
+fn split_image_path(package: &WzPackage, path: &str) -> Option<(String, String)> {
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    for (index, part) in parts.iter().enumerate() {
+        if part.to_ascii_lowercase().ends_with(".img") {
+            let image_path = parts[..=index].join("/");
+            if let Some(node) = package.root.find_path(&image_path)
+                && matches!(node.value, WzValue::Image(_))
+            {
+                let inner = parts[index + 1..].join("/");
+                return Some((image_path, inner));
+            }
+        }
+    }
+    None
 }
 
 fn read_image_block(path: &Path, image: &WzImageRef) -> Result<Vec<u8>> {

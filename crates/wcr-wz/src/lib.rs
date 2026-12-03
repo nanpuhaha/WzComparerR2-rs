@@ -41,12 +41,15 @@ pub mod ms;
 pub mod node;
 pub mod pkg2;
 mod reader;
+pub mod sound;
 pub mod texture;
 
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]
 mod fixture_img;
+#[cfg(test)]
+mod fixture_ms;
 #[cfg(test)]
 mod fixture_tex;
 #[cfg(test)]
@@ -57,6 +60,8 @@ pub use crypto::{DirCipher, KeyKind};
 pub use error::{Result, WzError};
 pub use folder::FolderOptions;
 pub use image::{WzImage, checksum_of};
+pub use ms::{MsEntry, MsFile, MsHeader, MsVersion};
 pub use node::{
-    WzCanvas, WzImageRef, WzNode, WzRawData, WzSound, WzSoundType, WzValue, WzVideo, WzWaveFormat,
+    MsImageRef, WzCanvas, WzImageRef, WzNode, WzRawData, WzSound, WzSoundType, WzValue, WzVideo,
+    WzWaveFormat,
 };
