@@ -33,7 +33,7 @@
 //!
 //! # 범위
 //!
-//! 이미지 참조는 파일마다 [`WzImageRef::file_index`]로 구분되므로, 폴더로 합친 뒤에도
+//! 이미지 참조는 파일마다 [`crate::node::WzImageRef::file_index`]로 구분되므로, 폴더로 합친 뒤에도
 //! [`WzPackage::open_image_ref`]가 원래 파일에서 바이트를 읽는다.
 
 use std::path::{Path, PathBuf};

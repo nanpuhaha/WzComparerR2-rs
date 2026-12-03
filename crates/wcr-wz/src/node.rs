@@ -276,7 +276,10 @@ pub enum WzValue {
     Video(WzVideo),
     /// `.lua` 이미지의 본문.
     Lua(String),
-    /// 디코드된 픽셀(비압축, RGBA8). 포맷 해석은 WZ-07에서 채운다.
+    /// 디코드된 픽셀(비압축, RGBA8).
+    ///
+    /// 지금은 `texture::decode`가 만든 RGBA8을 담는 자리다([`crate::WzImage::decode_canvas`], WZ-07).
+    /// 노드 값에 픽셀을 미리 넣어 두지는 않는다 — 원본도 필요할 때 푼다.
     Pixels {
         /// 폭.
         width: u32,
