@@ -241,9 +241,21 @@ fn open_sub_folder(folder: &Path, options: FolderOptions, depth: usize) -> Resul
 ///
 /// 옮기는 이미지 참조의 파일 색인을 부모 색인 공간으로 옮기고, 파일 목록을 이어 붙인다.
 fn attach_sub_package(package: &mut WzPackage, index: usize, mut sub: WzPackage) -> Result<()> {
+    // 파일 색인은 `u16`이다. 합친 뒤에도 모든 색인이 표현 범위에 있어야 하며,
+    // 넘치면 조용히 감싸지 말고 실패한다(`WzImageRef::file_index`).
+    let total = package
+        .files
+        .len()
+        .checked_add(sub.files.len())
+        .ok_or_else(|| WzError::Format("폴더 세트에서 연 파일 수가 넘친다".to_owned()))?;
+    if total > usize::from(u16::MAX) + 1 {
+        return Err(WzError::Format(format!(
+            "폴더 세트에서 연 파일이 65536개를 넘어 이미지 파일 색인을 표현할 수 없다({total}개)"
+        )));
+    }
     let offset = u16::try_from(package.files.len())
         .map_err(|_| WzError::Format("폴더 세트에서 연 파일이 65535개를 넘는다".to_owned()))?;
-    rebase_file_indices(&mut sub.root, offset);
+    rebase_file_indices(&mut sub.root, offset)?;
     package.image_count += sub.image_count;
     package.files.append(&mut sub.files);
     package.warnings.append(&mut sub.warnings);
@@ -258,13 +270,19 @@ fn attach_sub_package(package: &mut WzPackage, index: usize, mut sub: WzPackage)
 }
 
 /// 옮겨 온 트리의 이미지 파일 색인을 `offset`만큼 민다.
-fn rebase_file_indices(node: &mut WzNode, offset: u16) {
+fn rebase_file_indices(node: &mut WzNode, offset: u16) -> Result<()> {
     if let WzValue::Image(image) = &mut node.value {
-        image.file_index = image.file_index.wrapping_add(offset);
+        image.file_index = image.file_index.checked_add(offset).ok_or_else(|| {
+            WzError::Format(format!(
+                "이미지 파일 색인이 u16 범위를 넘는다({} + {offset})",
+                image.file_index
+            ))
+        })?;
     }
     for child in &mut node.children {
-        rebase_file_indices(child, offset);
+        rebase_file_indices(child, offset)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -275,7 +293,7 @@ mod tests {
     use crate::container::LoadOptions;
     use crate::crypto::KeyKind;
     use crate::fixture::{Spec, build_pkg1};
-    use crate::node::{WzNode, WzValue};
+    use crate::node::{WzImageRef, WzNode, WzValue};
 
     const COPYRIGHT: &str = "WzComparer2-rs synthetic folder fixture (no game assets)";
 
@@ -487,6 +505,40 @@ mod tests {
         assert!(directory(&package.root, "String").children.is_empty());
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn rebase_file_indices_rejects_u16_overflow() {
+        let mut node = WzNode::new(
+            "x",
+            WzValue::Image(WzImageRef {
+                offset: 0,
+                size: 1,
+                checksum: 0,
+                hashed_offset: 0,
+                hashed_offset_position: 0,
+                file_index: u16::MAX,
+            }),
+        );
+        let err = super::rebase_file_indices(&mut node, 1).unwrap_err();
+        assert!(matches!(err, crate::WzError::Format(_)), "{err}");
+
+        let mut node = WzNode::new(
+            "x",
+            WzValue::Image(WzImageRef {
+                offset: 0,
+                size: 1,
+                checksum: 0,
+                hashed_offset: 0,
+                hashed_offset_position: 0,
+                file_index: 2,
+            }),
+        );
+        super::rebase_file_indices(&mut node, 3).expect("rebase");
+        let WzValue::Image(image) = &node.value else {
+            panic!("이미지가 아니다")
+        };
+        assert_eq!(image.file_index, 5);
     }
 
     #[test]

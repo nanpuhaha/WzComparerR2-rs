@@ -505,7 +505,8 @@ impl WzPackage {
 
         // KMST1125+ 분할 WZ: 엔트리 파일의 트리에 이미지가 없고 `<이름>.ini`가 있으면
         // `<이름>_000.wz`부터 `LastWzIndex`까지를 이어 붙인다(`Wz_Structure.LoadWzFolder`).
-        if options.use_split_wz || options.auto_detect_ext_files {
+        // `auto_detect_ext_files`는 `base.wz`의 확장 WZ(`Map2.wz` 등)용이므로 여기서는 보지 않는다.
+        if options.use_split_wz {
             package.merge_split_wz(path, &name)?;
         }
 
@@ -1401,8 +1402,8 @@ mod tests {
     use std::io::Cursor;
 
     use super::{
-        IDENT_PKG1, IDENT_PKG2, PackageKind, Pkg1OffsetCalc, PreNode, WzHeader, WzPackage,
-        compute_pkg1_hash_version, encrypted_version_byte, validate_offsets,
+        IDENT_PKG1, IDENT_PKG2, LoadOptions, PackageKind, Pkg1OffsetCalc, PreNode, WzHeader,
+        WzPackage, compute_pkg1_hash_version, encrypted_version_byte, validate_offsets,
     };
     use crate::crypto::KeyKind;
     use crate::error::WzError;
@@ -1634,6 +1635,44 @@ mod tests {
         // 정상: 이미지 두 개가 떨어져 있다.
         let valid = vec![node(0x200, 0x20, 0x04), node(0x220, 0x08, 0x04)];
         assert!(validate_offsets(&valid, &header, 0x100, calc));
+    }
+
+    #[test]
+    fn split_merge_respects_use_split_wz() {
+        let dir = std::env::temp_dir().join(format!("wcr-wz-split-opt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let entry = build_pkg1(
+            Some(95),
+            KeyKind::Kms,
+            &[Spec::Dir {
+                name: "Entry",
+                children: Vec::new(),
+            }],
+            "split-entry",
+        );
+        let part = build_pkg1(Some(95), KeyKind::Kms, &one_image(), "split-part");
+        std::fs::write(dir.join("String.wz"), entry).expect("entry");
+        std::fs::write(dir.join("String_000.wz"), part).expect("part");
+        std::fs::write(dir.join("String.ini"), "LastWzIndex|0\r\n").expect("ini");
+
+        // `auto_detect_ext_files`는 `base.wz` 확장용이다. 분할 병합을 끄면 조각을 읽지 않는다.
+        let package = WzPackage::open_with(
+            &dir.join("String.wz"),
+            LoadOptions {
+                use_split_wz: false,
+                auto_detect_ext_files: true,
+                ..LoadOptions::default()
+            },
+        )
+        .expect("open");
+        assert_eq!(package.files.len(), 1);
+        assert_eq!(package.image_count, 0);
+
+        let package = WzPackage::open(&dir.join("String.wz")).expect("open default");
+        assert_eq!(package.files.len(), 2);
+        assert_eq!(package.image_count, 1);
+
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

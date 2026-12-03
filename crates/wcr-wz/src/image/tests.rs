@@ -386,3 +386,91 @@ fn checksum_sums_bytes_with_wrapping() {
     assert_eq!(checksum_of(&[1, 2, 3]), 6);
     assert_eq!(checksum_of(&[255, 255, 255, 255, 255]), 1275);
 }
+
+#[test]
+fn absurd_canvas_scale_is_an_error_not_a_panic() {
+    // scale은 파일의 1바이트라 0~255 어느 값이든 들어올 수 있다. 40이면 `1 << 40`이라
+    // 예전에는 디버그 빌드에서 시프트 오버플로로 패닉했다.
+    let pixels = [0_u8; 16];
+    for scale in [32_i32, 40, 200, 255] {
+        let bytes = build(KeyKind::Kms, |builder| {
+            builder.property(&[(
+                "icon",
+                ImgValue::Canvas {
+                    width: 2,
+                    height: 2,
+                    format: 2,
+                    scale,
+                    pages: 0,
+                    pixels: &pixels,
+                },
+            )]);
+        });
+        let image = parse("Scale.img", bytes, KeyKind::Kms).expect("parse");
+        let WzValue::Canvas(canvas) = &image.root.find("icon").expect("icon").value else {
+            panic!("캔버스가 아니다");
+        };
+        // 원본 C#처럼 시프트 횟수를 5비트로 마스킹한 값을 돌려준다(패닉 없음).
+        assert_eq!(canvas.actual_scale(), 1_i32.wrapping_shl(scale as u32));
+        // 배율이 1이 아니면 이 포맷에서는 디코드할 수 없으므로 오류다
+        // (32는 C#처럼 마스킹되어 배율 1이 되므로 정상 디코드된다).
+        if scale != 32 {
+            assert!(image.decode_canvas(canvas).is_err(), "scale={scale}");
+        }
+    }
+}
+
+#[test]
+fn sound_short_mpeg_header_is_mp3() {
+    // KMST1185 우회: 18바이트 WAVEFORMATEX인데 `cbSize`도 18이고 태그가 MPEGLAYER3.
+    // 원본은 이 경우도 `MPEGLAYER3WAVEFORMAT`으로 보고 MP3로 판정한다.
+    let mut wave = Vec::new();
+    wave.extend_from_slice(&0x0055_u16.to_le_bytes()); // WAVE_FORMAT_MPEGLAYER3
+    wave.extend_from_slice(&2_u16.to_le_bytes()); // channels
+    wave.extend_from_slice(&44_100_u32.to_le_bytes()); // samples/sec
+    wave.extend_from_slice(&16_000_u32.to_le_bytes()); // avg bytes/sec
+    wave.extend_from_slice(&4_u16.to_le_bytes()); // block align
+    wave.extend_from_slice(&16_u16.to_le_bytes()); // bits/sample
+    wave.extend_from_slice(&18_u16.to_le_bytes()); // cbSize
+    assert_eq!(wave.len(), 18);
+
+    let samples = [0_u8; 8];
+    let bytes = build(KeyKind::Kms, |builder| {
+        builder.property(&[(
+            "bgm",
+            ImgValue::SoundWave {
+                duration_ms: 1000,
+                wave_format: &wave,
+                samples: &samples,
+            },
+        )]);
+    });
+    let image = parse("Sound.img", bytes, KeyKind::Kms).expect("parse");
+    let WzValue::Sound(sound) = &image.root.find("bgm").expect("bgm").value else {
+        panic!("소리가 아니다")
+    };
+    let format = sound.wave_format.expect("WAVEFORMATEX");
+    assert_eq!(format.format_tag, crate::node::WzWaveFormat::MPEGLAYER3);
+    assert!(sound.mpeg_layer3);
+    assert_eq!(sound.sound_type(), WzSoundType::Mp3);
+}
+
+#[test]
+fn image_block_beyond_eof_is_rejected_before_allocating() {
+    // 손상된 디렉터리가 1GB 크기를 주장해도 실제 파일이 작으면 바로 오류여야 한다
+    // (할당 폭주 방어).
+    let path = std::env::temp_dir().join(format!("wcr-wz-image-block-{}.bin", std::process::id()));
+    std::fs::write(&path, [0_u8; 4]).expect("write");
+    let reference = crate::node::WzImageRef {
+        offset: 0,
+        size: 1 << 30,
+        checksum: 0,
+        hashed_offset: 0,
+        hashed_offset_position: 0,
+        file_index: 0,
+    };
+    let err = super::read_image_block(&path, &reference).unwrap_err();
+    assert!(matches!(err, WzError::Format(_)), "{err}");
+    assert!(format!("{err}").contains("파일 끝을 넘는다"), "{err}");
+    std::fs::remove_file(path).ok();
+}

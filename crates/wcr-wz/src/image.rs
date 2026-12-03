@@ -414,6 +414,19 @@ fn read_image_block(path: &Path, image: &WzImageRef) -> Result<Vec<u8>> {
         )));
     }
     let mut file = File::open(path)?;
+    // 읽기 전에 파일 길이로 범위를 확인한다. 손상된 디렉터리가 거대한 `size`를 주장해도
+    // 실제로 그 바이트가 없으면 버퍼를 할당하지 않고 실패한다(메모리 폭탄 방어).
+    let file_len = file.metadata()?.len();
+    let end = u64::from(image.offset)
+        .checked_add(size)
+        .ok_or_else(|| WzError::Format("이미지 범위가 넘친다".to_owned()))?;
+    if end > file_len {
+        return Err(WzError::Format(format!(
+            "{}: 이미지 범위가 파일 끝을 넘는다(offset {:#x}, size {size}, 파일 {file_len}바이트)",
+            path.display(),
+            image.offset
+        )));
+    }
     file.seek(SeekFrom::Start(u64::from(image.offset)))?;
     let mut data = vec![
         0_u8;
@@ -1012,14 +1025,16 @@ impl<'a> ImageParser<'a> {
                 continue;
             };
             let length = candidate.len();
-            let mpeg_size = 18 + 12; // MPEGLAYER3WAVEFORMAT(30바이트)
             let is_full = usize::from(format.extra_size) + 18 == length;
             // KMST1185 우회: cbSize가 18인데 길이도 18인 MP3 헤더.
             let is_mpeg_short = length == usize::from(format.extra_size)
                 && format.format_tag == WzWaveFormat::MPEGLAYER3;
             if is_full || is_mpeg_short {
                 data.copy_from_slice(&candidate);
-                return Ok((format, length == mpeg_size));
+                // 원본은 `FormatTag`로 `PbFormat` 타입을 고른다: PCM은 `WAVEFORMATEX`,
+                // MPEGLAYER3은 18바이트(KMST1185 우회)든 30바이트 전체든
+                // `MPEGLAYER3WAVEFORMAT`이 된다. 그래서 길이가 아니라 태그로 판정한다.
+                return Ok((format, format.format_tag == WzWaveFormat::MPEGLAYER3));
             }
         }
         Err(self.error("WAVEFORMATEX를 어떤 키로도 해독하지 못했다(BMS/KMS/GMS 모두 실패)"))

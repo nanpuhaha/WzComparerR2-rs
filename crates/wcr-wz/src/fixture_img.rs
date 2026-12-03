@@ -125,6 +125,15 @@ pub(crate) enum ImgValue<'a> {
         /// PCM 샘플.
         samples: &'a [u8],
     },
+    /// `Sound_DX8`(WAVEFORMATEX 바이트를 직접 준다).
+    SoundWave {
+        /// 재생 시간(ms).
+        duration_ms: i32,
+        /// WAVEFORMATEX(복호 전 평문 바이트).
+        wave_format: &'a [u8],
+        /// 오디오 샘플.
+        samples: &'a [u8],
+    },
     /// `RawData`.
     RawData(&'a [u8]),
     /// `UOL`.
@@ -355,25 +364,15 @@ impl ImgBuilder {
                 duration_ms,
                 samples,
             } => {
-                let length_position = self.begin_object();
-                self.object_tag("Sound_DX8");
-                self.out.push(0x01);
-                self.out.push(0x00);
-                write_compressed_i32(&mut self.out, i32::try_from(samples.len()).unwrap_or(0));
-                write_compressed_i32(&mut self.out, *duration_ms);
-                self.out.push(2);
-                let (major, sub, format_type) = media_type_wave();
-                self.out.extend_from_slice(&major);
-                self.out.extend_from_slice(&sub);
-                self.out.push(1);
-                self.out.push(0);
-                self.out.extend_from_slice(&format_type);
-                let mut wave = wave_format_pcm(1, 8000, 8);
-                self.cipher().decrypt(&mut wave).unwrap_or(());
-                write_compressed_i32(&mut self.out, i32::try_from(wave.len()).unwrap_or(0));
-                self.out.extend_from_slice(&wave);
-                self.out.extend_from_slice(samples);
-                self.end_object(length_position);
+                let wave = wave_format_pcm(1, 8000, 8);
+                self.sound(&wave, *duration_ms, samples);
+            }
+            ImgValue::SoundWave {
+                duration_ms,
+                wave_format,
+                samples,
+            } => {
+                self.sound(wave_format, *duration_ms, samples);
             }
             ImgValue::RawData(bytes) => {
                 let length_position = self.begin_object();
@@ -400,6 +399,29 @@ impl ImgBuilder {
     fn object_tag(&mut self, tag: &str) {
         self.out.push(0x73);
         self.write_string(tag, false);
+    }
+
+    /// `Sound_DX8` 노드 하나를 쓴다(키로 감싼 WAVEFORMATEX 포함).
+    fn sound(&mut self, wave_format: &[u8], duration_ms: i32, samples: &[u8]) {
+        let length_position = self.begin_object();
+        self.object_tag("Sound_DX8");
+        self.out.push(0x01);
+        self.out.push(0x00);
+        write_compressed_i32(&mut self.out, i32::try_from(samples.len()).unwrap_or(0));
+        write_compressed_i32(&mut self.out, duration_ms);
+        self.out.push(2);
+        let (major, sub, format_type) = media_type_wave();
+        self.out.extend_from_slice(&major);
+        self.out.extend_from_slice(&sub);
+        self.out.push(1);
+        self.out.push(0);
+        self.out.extend_from_slice(&format_type);
+        let mut wave = wave_format.to_vec();
+        self.cipher().decrypt(&mut wave).unwrap_or(());
+        write_compressed_i32(&mut self.out, i32::try_from(wave.len()).unwrap_or(0));
+        self.out.extend_from_slice(&wave);
+        self.out.extend_from_slice(samples);
+        self.end_object(length_position);
     }
 
     /// 최상위 태그를 오프셋 참조(`0x1B`)로 쓰기 시작한다.

@@ -8,13 +8,13 @@
 
 | ID | 기능 | 크레이트 | 상태 | 메모 |
 |---|---|---|---|---|
-| WZ-01 | WZ 트리 열기(PKG1/PKG2), base.wz 병합 | wcr-wz::container + folder | 완료 | PKG1 트리·base.wz 병합·확장 WZ 자동탐지·KMST1125 분할 WZ 병합(키 판별·버전/오프셋 검증·파일별 이미지 색인·합성 골든). 분할 조각은 PKG1/PKG2 어느 쪽이든 병합하고, `.ini`의 `LastWzIndex`보다 뒤 조각이 있으면 경고를 남긴다. **폴더 레이아웃(`loadWzAsFolder`)** 도 완료: 최상위 빈 디렉터리를 같은 이름 하위 폴더 세트로 채우고(폴더마다 재귀), `Base.wz`는 부모 폴더의 형제 세트를 본다. 폴더 이름과 `.wz` 이름이 달라도 `.ini` 짝이 하나면 연다(ADR 0005). 실제 세트 7종 + `Quest`/`Morph`의 `_Canvas` 연결 검증 |
+| WZ-01 | WZ 트리 열기(PKG1/PKG2), base.wz 병합 | wcr-wz::container + folder | 완료 | PKG1 트리·base.wz 병합·확장 WZ 자동탐지·KMST1125 분할 WZ 병합(키 판별·버전/오프셋 검증·파일별 이미지 색인·합성 골든). 분할 조각은 PKG1/PKG2 어느 쪽이든 병합하고, `.ini`의 `LastWzIndex`보다 뒤 조각이 있으면 경고를 남긴다. **폴더 레이아웃(`loadWzAsFolder`)** 도 완료: 최상위 빈 디렉터리를 같은 이름 하위 폴더 세트로 채우고(폴더마다 재귀), `Base.wz`는 부모 폴더의 형제 세트를 본다. 폴더 이름과 `.wz` 이름이 달라도 `.ini` 짝이 하나면 연다(ADR 0005). 실제 세트 7종 + `Quest`/`Morph`의 `_Canvas` 연결 검증. 교차 리뷰 보완(12-03): 분할 병합이 `use_split_wz` 대신 `auto_detect_ext_files`에 가려지던 옵션 처리 수정, 폴더 세트 파일 색인 u16 넘침 검사 |
 | WZ-02 | 암호 해제(AES/BMS·KMS·GMS, List.wz) | wcr-wz::crypto | 부분 | AES-256 키 스트림·KMS/GMS IV·문자열 마스크·키 판별 구현. `List.wz` XOR 미구현 |
 | WZ-03 | 신형 암호(Snow2, ChaCha20) | wcr-wz::crypto | TODO | |
 | WZ-04 | PKG2 헤더 해시·버전 프로파일 | wcr-wz::pkg2 + container | 완료 | **KMST1208 완료**: 383바이트 난수 헤더(위치별 마스크·Gather), 버전 문자열 이중 HMAC-SHA256(`hash_version` 0x62D35AC48C7A7391)·`ComputeHash2` 검증, 위치 의존 키로 엔트리 수/노드 타입/이름(UTF-16)/길이·체크섬/이미지 오프셋 복호, 오프셋 역순 짝맞춤. 실제 `String`·`Morph`·`_Canvas`(15파일) 세트 검증. KMST1201~1206은 `Unsupported`(진단만) |
 | WZ-05 | img 해제(zlib), 체크섬, hashed offset | wcr-wz::image | 완료 | 태그 8종·값 타입 10종·문자열 참조(0x73/0x1B, 0x00/0x01/0x04)·체크섬·zlib(직접 인플레이터, 부분 해제)·청크 암호 폴백·소리/다각형/UOL/RawData/동영상 메타·`.lua` 본문. 실제 이미지 19,084개 파싱. 텍스트 img는 WZ-06 |
 | WZ-06 | 텍스트 포맷 img(V1/V2) | wcr-wz::image | TODO | `#Property`(V1)·`Root`(V2)·`.txt`를 만나면 `Unsupported`로 명시 실패(바이너리 오인 방지) |
-| WZ-07 | 텍스처 디코드(12포맷 + scale/form, 517) | wcr-wz::texture | 완료 | `Wz_TextureFormat` 코드표(1~4100)·비압축 크기 + **픽셀 디코드 → RGBA8**: ARGB4444/8888/1555, RGB565(+scale 16), DXT1/3/5, BC7(`BC7Decomp` 스칼라 이식, 4배수 폭 보폭 규칙), RGBA1010102, R16(상위 바이트), A8·DXT1·RGBA32Float(원본에 변환 분기가 없어 우리 정의 — ADR 0004), 다중 페이지. 골든 `golden/texture/decoded_report.txt`. 실제 세트 전량 디코드 34,482캔버스/2억 47만 픽셀 오류 0건(BC7 2,910·DXT3 56·ARGB4444 31,021·ARGB8888 495), BC7은 외부 디코더와 바이트 일치 |
+| WZ-07 | 텍스처 디코드(12포맷 + scale/form, 517) | wcr-wz::texture | 완료 | `Wz_TextureFormat` 코드표(1~4100)·비압축 크기 + **픽셀 디코드 → RGBA8**: ARGB4444/8888/1555, RGB565(+scale 16), DXT1/3/5, BC7(`BC7Decomp` 스칼라 이식, 4배수 폭 보폭 규칙), RGBA1010102, R16(상위 바이트), A8·DXT1·RGBA32Float(원본에 변환 분기가 없어 우리 정의 — ADR 0004), 다중 페이지. 골든 `golden/texture/decoded_report.txt`. 실제 세트 전량 디코드 34,482캔버스/2억 47만 픽셀 오류 0건(BC7 2,910·DXT3 56·ARGB4444 31,021·ARGB8888 495), BC7은 외부 디코더와 바이트 일치. 교차 리뷰 보완(12-03): 캔버스 `scale` 32 이상에서 `1 << scale` 시프트 패닉 제거, KMST1185 18바이트 MP3 헤더를 `Mp3`로 판정, 파일 끝을 넘는 이미지 크기를 할당 전에 거부 |
 | WZ-08 | 사운드(MP3/PCM/Binary) | wcr-wz::sound | TODO | 모듈 없음 |
 | WZ-09 | MCV 비디오 파싱 | wcr-wz::video | TODO | 모듈 없음 |
 | WZ-10 | MS v1/v2 컨테이너 | wcr-wz::ms | TODO | `read_entry_table` Unsupported |

@@ -54,9 +54,17 @@ pub struct WzCanvas {
 
 impl WzCanvas {
     /// 실제 배율(원본 `Wz_Png.ActualScale`).
+    ///
+    /// `scale`은 파일의 1바이트에서 오므로 0~255 아무 값이나 들어올 수 있다. 원본 C#의
+    /// `1 << scale`은 시프트 횟수를 5비트로 마스킹하므로, 여기서도 [`i32::wrapping_shl`]로
+    /// 같은 값을 낸다(디버그 빌드에서 시프트 오버플로 패닉을 내지 않는다).
     #[must_use]
     pub const fn actual_scale(&self) -> i32 {
-        if self.scale > 0 { 1 << self.scale } else { 1 }
+        if self.scale > 0 {
+            1_i32.wrapping_shl(self.scale as u32)
+        } else {
+            1
+        }
     }
 
     /// 실제 페이지 수(원본 `Wz_Png.ActualPages`).
@@ -126,7 +134,10 @@ pub struct WzSound {
     pub media_format: [u8; 16],
     /// 해독된 WAVEFORMATEX(없으면 `None`).
     pub wave_format: Option<WzWaveFormat>,
-    /// WAVEFORMATEX 뒤에 MPEGLAYER3WAVEFORMAT(30바이트)가 붙어 있었는가.
+    /// `WAVEFORMATEX`가 `MPEGLAYER3WAVEFORMAT`로 해석됐는가.
+    ///
+    /// 원본은 `FormatTag == MPEGLAYER3`이면 18바이트 KMST1185 우회든 30바이트 전체든
+    /// `MPEGLAYER3WAVEFORMAT`으로 취급한다(`Wz_Image.ExtractImg`).
     pub mpeg_layer3: bool,
 }
 
@@ -442,7 +453,7 @@ impl WzNode {
 
 #[cfg(test)]
 mod tests {
-    use super::{WzImageRef, WzNode, WzValue};
+    use super::{WzCanvas, WzImageRef, WzNode, WzValue};
 
     fn fixture() -> WzNode {
         let mut root = WzNode::directory("String.wz");
@@ -493,6 +504,30 @@ mod tests {
         let node = WzNode::directory("b");
         assert_eq!(node.path(""), "b");
         assert_eq!(node.path("a"), "a/b");
+    }
+
+    #[test]
+    fn actual_scale_never_panics_on_wire_values() {
+        // `scale`은 1바이트에서 오므로 0~255가 모두 올 수 있다. 원본 C#처럼
+        // 시프트 횟수를 5비트로 마스킹한 값이 나와야 한다.
+        for scale in 0..=255_i32 {
+            let canvas = WzCanvas {
+                width: 1,
+                height: 1,
+                format: 2,
+                scale,
+                pages: 0,
+                unknown1: 0,
+                data_offset: 0,
+                data_length: 0,
+            };
+            let expected = if scale > 0 {
+                1_i32.wrapping_shl(scale as u32)
+            } else {
+                1
+            };
+            assert_eq!(canvas.actual_scale(), expected, "scale={scale}");
+        }
     }
 
     #[test]
