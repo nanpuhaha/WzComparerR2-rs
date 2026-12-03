@@ -3,7 +3,10 @@
 //! # 구조
 //!
 //! * [`WcrApp`] — `egui_dock` 레이아웃(좌: WZ 트리, 중앙: 뷰어, 우: 프로퍼티, 우하: 비교)과 상태.
+//! * [`document::Document`] — WZ 패키지·폴더 레이아웃·`.ms`를 한 화면에서 다루는 문서 모델.
+//! * [`path::NodePath`] — 중복 이름을 구분하는 경로. 선택·펼침 상태의 키다.
 //! * [`state::AppState`] — 화면이 읽고 쓰는 데이터. UI와 분리되어 있어 테스트에서 직접 검사한다.
+//! * [`fonts`] — 시스템 한글 폰트 폴백(없으면 기본 폰트로 계속 동작).
 //! * [`access`] — **모든 인터랙티브 요소에 AccessKit 라벨을 강제**하는 헬퍼. 아이콘 전용 버튼은
 //!   반드시 [`access::icon_button`]을 쓴다.
 //!
@@ -17,9 +20,14 @@
 
 pub mod access;
 pub mod app;
+pub mod document;
 pub mod fixture;
+pub mod fonts;
+pub mod path;
 pub mod state;
 pub mod tabs;
 
 pub use app::WcrApp;
-pub use state::AppState;
+pub use document::{Document, DocumentKind, UolInfo};
+pub use path::{NodePath, PathStep};
+pub use state::{AppState, CanvasPreview, SelectionInfo};

@@ -25,6 +25,8 @@ eframe.workspace = true
 egui_dock.workspace = true
 
 [dev-dependencies]
+# 통합 테스트는 합성 WZ/MS를 파일로 써서 실제 열기 경로를 검증한다.
+wcr-wz = { workspace = true, features = ["fixtures"] }
 egui_kittest.workspace = true
 kittest = "0.5"
 

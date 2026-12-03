@@ -1,33 +1,99 @@
-//! `egui_kittest` UI 스모크 테스트.
+//! `egui_kittest` UI 테스트.
 //!
-//! 이 파일이 `cargo xtask verify-ui`의 본체다. 실제 위젯 트리를 만들고,
-//! 접근성 이름으로 찾아 클릭한 뒤, 상태가 바뀌었는지 확인한다.
+//! 이 파일이 `cargo xtask verify-ui`의 본체다. 합성 WZ/MS(`wcr_wz::testkit`, feature `fixtures`)를
+//! 임시 폴더에 쓰고, **실제 열기 경로**(`WzPackage::open`/`MsFile::open`)로 앱 상태를 채운 뒤
+//! 사용자가 하는 그대로 — 트리를 펼치고, 노드를 클릭하고 — 검증한다.
+//!
+//! 게임 자산은 쓰지 않는다. 모든 픽스처는 `wcr-wz`의 합성 빌더가 만든 바이트다.
 //!
 //! `Harness`는 기본값이 "입력 위젯에 접근성 이름이 없으면 패닉"이다.
-//! 즉 라벨 없는 버튼을 추가하면 이 테스트가 먼저 깨진다 — 그게 목적이다.
+//! egui_dock 내부 위젯(탭 핸들·분할 바)은 우리 코드가 아니므로 앱 전체 테스트에서만 접근성 검사를
+//! 끄고, 우리 패널만 띄우는 테스트에서는 켜 둔 채로 `unnamed_widgets()`가 비었는지 확인한다.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui_kittest::Harness;
 use kittest::Queryable as _;
 use wcr_app::{AppState, WcrApp};
+use wcr_wz::testkit;
 
-/// 앱 전체(메뉴 + 도킹 + 상태 표시줄)를 띄우는 하네스.
-fn app_harness() -> Harness<'static, WcrApp> {
-    Harness::builder()
-        .with_size(egui::vec2(1280.0, 800.0))
-        // 테스트 환경에는 시스템 폰트가 없다(한글·이모지 글리프 없음). 실제 앱은 eframe의
-        // `system_fonts` 기능으로 폴백 폰트를 얻는다. 폰트 번들 고정은 M3(P-06)에서 한다.
-        .allow_missing_glyphs()
-        // egui_dock의 내부 위젯(탭 드래그 핸들, 분할 바)은 우리 코드가 아니므로
-        // 이 테스트에서는 접근성 검사를 끈다. 우리 위젯만 검사하는 테스트는 아래에 따로 있다.
-        .with_accessibility_check(false)
-        .build_ui_state(|ui, app: &mut WcrApp| app.ui_all(ui), WcrApp::demo())
+// ---------------------------------------------------------------------------
+// 합성 픽스처(임시 폴더)
+// ---------------------------------------------------------------------------
+
+/// 임시 폴더 하나. 테스트가 끝나면 지운다.
+struct Fixture {
+    dir: PathBuf,
 }
+
+impl Fixture {
+    fn new(name: &str, bytes: &[u8]) -> (Self, PathBuf) {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wcr-ui-{}-{sequence}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("임시 폴더");
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("픽스처 쓰기");
+        (Self { dir }, path)
+    }
+
+    fn wz() -> (Self, PathBuf) {
+        Self::new(testkit::WZ_FILE_NAME, &testkit::sample_wz_bytes())
+    }
+
+    fn ms() -> (Self, PathBuf) {
+        Self::new(testkit::MS_FILE_NAME, &testkit::sample_ms_bytes())
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 하네스
+// ---------------------------------------------------------------------------
+
+/// 앱 전체(메뉴 + 도구 모음 + 도킹 + 상태 표시줄)를 띄우는 하네스.
+fn app_harness(path: Option<&std::path::Path>) -> Harness<'static, WcrApp> {
+    let mut app = WcrApp::demo();
+    if let Some(path) = path {
+        app.open_path(path).expect("픽스처 열기");
+    }
+    app_harness_with(app)
+}
+
+fn app_harness_with(app: WcrApp) -> Harness<'static, WcrApp> {
+    Harness::builder()
+        .with_size(egui::vec2(1400.0, 1200.0))
+        // 테스트 환경에는 시스템 폰트가 없다(한글·이모지 글리프 없음).
+        .allow_missing_glyphs()
+        // egui_dock의 내부 위젯(탭 드래그 핸들, 분할 바)은 우리 코드가 아니다.
+        .with_accessibility_check(false)
+        .build_ui_state(|ui, app: &mut WcrApp| app.ui_all(ui), app)
+}
+
+/// 상태만 들고 앱 상태를 미리 채운다(클릭 전 준비).
+fn state_with(path: Option<&std::path::Path>) -> AppState {
+    let mut state = AppState::empty();
+    if let Some(path) = path {
+        state.open_path(path).expect("픽스처 열기");
+    }
+    state
+}
+
+// ---------------------------------------------------------------------------
+// 셸: 레이아웃·도구 모음
+// ---------------------------------------------------------------------------
 
 #[test]
 fn dock_layout_exposes_named_panels() {
-    let mut harness = app_harness();
+    let mut harness = app_harness(None);
     harness.run();
 
     // 네 패널의 제목이 접근성 트리에 있다(탭 버튼과 패널 제목이 같은 문자열이라 중복을 허용한다).
@@ -41,63 +107,402 @@ fn dock_layout_exposes_named_panels() {
 }
 
 #[test]
-fn icon_only_buttons_are_reachable_by_korean_labels() {
-    let mut harness = app_harness();
+fn opening_document_from_path_field_replaces_start_screen() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(None);
     harness.run();
 
-    // 이모지가 아니라 라벨로 찾힌다.
-    let folder = harness.get_by_label("폴더 열기");
-    folder.click();
+    assert!(harness.query_by_label("문서를 열지 않았습니다.").is_some());
+
+    harness.state_mut().state_mut().open_path_input = path.display().to_string();
+    harness.get_by_label("열기").click();
     harness.run();
 
-    assert!(harness.state().status().contains("WZ 열기"));
+    assert!(
+        harness.state().status().contains("열림"),
+        "{}",
+        harness.state().status()
+    );
+    assert!(harness.state().state().document().is_some());
+    // 루트가 선택되고 루트 이름이 트리/프로퍼티에 보인다.
+    assert!(
+        harness
+            .query_all_by_label(testkit::WZ_FILE_NAME)
+            .next()
+            .is_some(),
+        "루트 이름이 화면에 없다"
+    );
+}
+
+#[test]
+fn folder_open_shows_package_warnings() {
+    let (_fixture, wz_path) = Fixture::wz();
+    let folder = wz_path.parent().expect("픽스처 폴더").to_path_buf();
+    // 엔트리 WZ의 빈 디렉터리(`Empty`)에 깨진 하위 세트를 두면 폴더 로더가 경고를 남긴다.
+    let broken = folder.join("Empty");
+    std::fs::create_dir_all(&broken).expect("하위 폴더");
+    std::fs::write(broken.join("Empty.wz"), b"not a wz").expect("깨진 하위 세트");
+
+    let mut app = WcrApp::demo();
+    app.open_path(&folder).expect("폴더 열기");
+    assert!(!app.state().warnings().is_empty(), "경고가 있어야 한다");
+
+    let mut harness = app_harness_with(app);
+    harness.run();
+
+    assert!(
+        harness
+            .query_all_by_label_contains("패키지 경고")
+            .next()
+            .is_some(),
+        "경고 접이식 항목이 트리에 없다"
+    );
+}
+
+#[test]
+fn compare_button_still_fills_demo_differences() {
+    let mut harness = app_harness(None);
+    harness.run();
+    assert!(harness.state().differences().is_empty());
 
     harness.get_by_label("비교 실행").click();
     harness.run();
     assert!(!harness.state().differences().is_empty());
 }
 
+// ---------------------------------------------------------------------------
+// 트리: 펼치기·선택·중복 이름·검색
+// ---------------------------------------------------------------------------
+
 #[test]
-fn clicking_tree_leaf_selects_it() {
-    let mut harness = app_harness();
+fn expanding_image_node_reveals_inner_nodes() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(Some(&path));
     harness.run();
 
-    harness.get_by_label("100100").click();
+    // 펼치기 전: 이미지 안쪽은 트리에 없다.
+    assert!(harness.query_by_label("name").is_none());
+
+    harness.get_by_label("Mob.img 펼치기").click();
     harness.run();
 
-    assert_eq!(
-        harness.state().selected(),
-        Some("KMS 1.2.403/String.wz/Mob.img/100100")
+    assert!(harness.query_by_label("name").is_some());
+    assert!(
+        harness
+            .state()
+            .state()
+            .expanded
+            .iter()
+            .any(|node| { node.display() == "Mob.img" })
     );
 }
 
 #[test]
-fn compare_button_fills_difference_list() {
-    let mut harness = app_harness();
-    harness.run();
-    assert!(harness.state().differences().is_empty());
-
-    harness.get_by_label("차이 계산").click();
+fn clicking_leaf_selects_that_path_and_properties_show_it() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(Some(&path));
+    harness.state_mut().state_mut().expand_all();
     harness.run();
 
-    assert!(!harness.state().differences().is_empty());
-    assert!(harness.state().status().contains("비교 완료"));
+    harness.get_by_label("link").click();
+    harness.run();
+
+    let selected = harness.state().selected_path().expect("선택된 경로");
+    assert!(selected.starts_with("Mob.img/"), "{selected}");
+    assert!(selected.ends_with("/link"), "{selected}");
+    assert!(harness.state().status().contains("선택:"));
 }
 
-/// 우리 위젯만(도킹 없이) 띄워 접근성 검사를 **켠 상태**로 돌린다.
-/// 이름 없는 입력 위젯이 하나라도 있으면 이 테스트가 패닉한다.
 #[test]
-fn wz_tree_has_no_unnamed_inputs() {
+fn duplicate_names_are_selectable_separately() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(Some(&path));
+    harness.state_mut().state_mut().expand_all();
+    harness.run();
+
+    harness.get_by_label("dup [0]").click();
+    harness.run();
+    let first = harness
+        .state_mut()
+        .state_mut()
+        .selection_info()
+        .expect("첫 dup");
+    let first_key = harness.state().selected().expect("선택").key();
+
+    harness.get_by_label("dup [3]").click();
+    harness.run();
+    let second = harness
+        .state_mut()
+        .state_mut()
+        .selection_info()
+        .expect("둘째 dup");
+    let second_key = harness.state().selected().expect("선택").key();
+
+    assert_ne!(first_key, second_key);
+    assert_ne!(first.summary, second.summary);
+    assert!(second.rows.iter().any(|(key, _)| key == "중복 이름"));
+}
+
+#[test]
+fn filter_hides_nodes_that_do_not_match() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(Some(&path));
+    harness.run();
+    assert!(harness.query_by_label("Broken.img").is_some());
+
+    harness.state_mut().state_mut().filter = "mob".to_owned();
+    harness.run();
+
+    // 이름이 일치하는 Mob.img만 남고, 나머지 최상위 행은 사라진다.
+    assert!(harness.query_by_label("Mob.img").is_some());
+    assert!(harness.query_by_label("Broken.img").is_none());
+    assert!(harness.query_by_label("Empty").is_none());
+
+    // 검색어를 지우면 다시 보인다.
+    harness.state_mut().state_mut().filter.clear();
+    harness.run();
+    assert!(harness.query_by_label("Broken.img").is_some());
+}
+
+// ---------------------------------------------------------------------------
+// 미리보기: 캔버스·UOL·사운드·이미지 오류
+// ---------------------------------------------------------------------------
+
+#[test]
+fn canvas_selection_builds_texture_and_shows_dimensions() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(Some(&path));
+    harness.state_mut().state_mut().expand_all();
+    harness.run();
+
+    harness.get_by_label("icon").click();
+    harness.run();
+
+    let preview = harness
+        .state()
+        .state()
+        .preview
+        .as_ref()
+        .expect("미리보기 텍스처가 만들어져야 한다");
+    assert_eq!((preview.width, preview.height), (8, 8));
+    assert!(harness.state().state().preview_error.is_none());
+    // 뷰어에 치수 메타데이터가 보인다.
+    assert!(
+        harness
+            .query_all_by_label("캔버스 8 × 8 · 표시 ×8")
+            .next()
+            .is_some(),
+        "뷰어에 캔버스 치수 라벨이 없다"
+    );
+}
+
+#[test]
+fn uol_node_shows_target_and_value_in_viewer() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(Some(&path));
+    harness.state_mut().state_mut().expand_all();
+    harness.run();
+
+    harness.get_by_label("toItem").click();
+    harness.run();
+
+    let info = harness
+        .state_mut()
+        .state_mut()
+        .selection_info()
+        .expect("UOL 정보");
+    let uol = info.uol.clone().expect("UOL 해석");
+    assert!(!uol.escaped);
+    assert!(
+        uol.target
+            .as_deref()
+            .is_some_and(|target| target.contains("Item.img/dup")),
+        "{uol:?}"
+    );
+    assert!(
+        harness.query_all_by_label("대상 값: 9").next().is_some(),
+        "뷰어에 대상 값이 보이지 않는다"
+    );
+}
+
+#[test]
+fn escaped_uol_is_reported_as_outside_tree() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(Some(&path));
+    harness.state_mut().state_mut().expand_all();
+    harness.run();
+
+    harness.get_by_label("out").click();
+    harness.run();
+
+    let info = harness
+        .state_mut()
+        .state_mut()
+        .selection_info()
+        .expect("UOL 정보");
+    assert!(info.uol.expect("UOL").escaped);
+    assert!(
+        harness
+            .query_all_by_label(
+                "트리 밖 참조 — 이미지·패키지 경계를 벗어나 이 문서에서는 더 따라가지 않는다"
+            )
+            .next()
+            .is_some(),
+        "트리 밖 참조 안내가 보이지 않는다"
+    );
+}
+
+#[test]
+fn sound_node_exports_file_from_viewer() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(Some(&path));
+    {
+        let state = harness.state_mut().state_mut();
+        state.export_dir = path.parent().expect("parent").join("export");
+        state.expand_all();
+    }
+    harness.run();
+
+    harness.get_by_label("sfx").click();
+    harness.run();
+    assert!(harness.query_by_label("사운드 내보내기").is_some());
+
+    harness.get_by_label("사운드 내보내기").click();
+    harness.run();
+
+    let written = harness
+        .state()
+        .state()
+        .last_export
+        .clone()
+        .expect("내보낸 파일");
+    assert!(written.is_file(), "{}", written.display());
+    assert!(written.extension().is_some_and(|ext| ext == "wav"));
+}
+
+#[test]
+fn broken_image_shows_error_only_for_that_node() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(Some(&path));
+    harness.run();
+
+    harness.get_by_label("Broken.img 펼치기").click();
+    harness.run();
+
+    let info = harness.state_mut().state_mut().selection_info();
+    assert!(
+        info.is_none_or(|info| info.image_error.is_none()),
+        "클릭 전에는 선택 노드가 루트다"
+    );
+    assert!(
+        harness
+            .query_by_label_contains("이미지를 열지 못했다")
+            .is_some(),
+        "깨진 이미지 행에 오류 안내가 없다"
+    );
+
+    // 다른 이미지는 여전히 정상으로 열린다.
+    harness.get_by_label("Mob.img 펼치기").click();
+    harness.run();
+    assert!(harness.query_by_label("name").is_some());
+}
+
+// ---------------------------------------------------------------------------
+// MS 문서
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ms_document_expands_images_and_previews_canvas() {
+    let (_fixture, path) = Fixture::ms();
+    let mut harness = app_harness(Some(&path));
+    harness.run();
+
+    assert!(harness.state().status().contains("MS"));
+
+    harness.get_by_label("Mob 펼치기").click();
+    harness.run();
+    harness.get_by_label("0100000.img 펼치기").click();
+    harness.run();
+    harness.get_by_label("icon").click();
+    harness.run();
+
+    let preview = harness
+        .state()
+        .state()
+        .preview
+        .as_ref()
+        .expect("MS 캔버스 미리보기");
+    assert_eq!((preview.width, preview.height), (4, 4));
+
+    // MS 이미지 안 UOL도 풀린다.
+    harness.get_by_label("link").click();
+    harness.run();
+    let info = harness
+        .state_mut()
+        .state_mut()
+        .selection_info()
+        .expect("MS UOL");
+    let target = info
+        .uol
+        .as_ref()
+        .and_then(|uol| uol.target.as_deref())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(target.contains("0100001.img/id"), "{info:?}");
+}
+
+// ---------------------------------------------------------------------------
+// 우리 위젯만(도킹 없이) 접근성 검사를 켠 상태
+// ---------------------------------------------------------------------------
+
+#[test]
+fn wz_tree_panel_has_no_unnamed_inputs() {
+    let (_fixture, path) = Fixture::wz();
+    let mut state = state_with(Some(&path));
+    state.expand_all();
+
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(900.0, 700.0))
+        .with_size(egui::vec2(900.0, 900.0))
         .allow_missing_glyphs()
         .build_ui_state(
             |ui, state: &mut AppState| wcr_app::tabs::wz_tree::show(ui, state),
-            AppState::demo(),
+            state,
         );
 
     harness.run();
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "{:?}",
+        harness.unnamed_widgets()
+    );
+}
+
+#[test]
+fn properties_and_viewer_panels_have_no_unnamed_inputs() {
+    let (_fixture, path) = Fixture::wz();
+    let state = state_with(Some(&path));
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 900.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| {
+                wcr_app::tabs::wz_tree::show(ui, state);
+                wcr_app::tabs::properties::show(ui, state);
+                wcr_app::tabs::viewer::show(ui, state);
+            },
+            state,
+        );
+    harness.run();
     assert!(harness.unnamed_widgets().is_empty());
+
+    // 캔버스를 선택한 상태에서도 이름 없는 입력이 없다.
+    harness.get_by_label("Mob.img 펼치기").click();
+    harness.run();
+    harness.get_by_label("icon").click();
+    harness.run();
+    assert!(harness.unnamed_widgets().is_empty());
+    assert!(harness.state().preview.is_some());
 }
 
 #[test]

@@ -1,53 +1,158 @@
-//! 뷰어 탭: 선택 노드 요약 + 미리보기 캔버스 자리.
+//! 뷰어 탭: 선택 노드의 요약 + 캔버스 미리보기 · 사운드 정보/내보내기 · UOL 해석.
+//!
+//! 캔버스는 `WzImage::decode_canvas`(WZ-07)가 만든 RGBA8을 `egui::TextureHandle`로 올려 그대로
+//! 그린다. 픽셀을 흐리지 않도록 `NEAREST` 샘플링을 쓰고, 정수 배율로만 확대한다(픽셀 아트).
+//! 사운드는 `WzImage::extract_sound`(WZ-08)의 바이트를 WAV/MP3 파일로 저장한다.
 
-use egui::{Align2, FontId, Sense, Ui};
+use egui::{Align2, Color32, FontId, Sense, Ui};
 
 use crate::{access, state::AppState};
+
+/// 미리보기를 확대할 때 허용하는 최대 배율(픽셀 아트가 흐려지지 않는 선).
+const MAX_ZOOM: f32 = 8.0;
+/// 미리보기 영역의 최대 높이.
+const MAX_PREVIEW_HEIGHT: f32 = 360.0;
 
 /// 뷰어 탭 내용.
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     ui.heading("뷰어");
     ui.add_space(4.0);
 
-    match state.selected.clone() {
-        Some(path) => {
-            ui.label(format!("경로: {path}"));
-            if let Some(node) = state.selected_node() {
-                ui.label(format!("값: {}", wcr_core::compare::summary(&node.value)));
-                ui.label(format!("자식: {}개", node.len()));
-            }
+    state.sync_preview(ui.ctx());
+
+    let Some(info) = state.selection_info() else {
+        ui.label("왼쪽 트리에서 노드를 선택하세요.");
+        return;
+    };
+
+    ui.label(format!("경로: {}", info.path));
+    ui.label(format!("값: {}", info.summary));
+    if let Some(count) = info.children {
+        ui.label(format!("자식: {count}개"));
+    }
+    ui.separator();
+
+    if state.preview.is_some() {
+        canvas_preview(ui, state);
+    } else if let Some(error) = state.preview_error.clone() {
+        ui.colored_label(
+            Color32::RED,
+            format!("이 캔버스만 미리보기에 실패했다: {error}"),
+        );
+    }
+
+    if let Some(sound) = &info.sound {
+        ui.add_space(6.0);
+        ui.label(format!(
+            "사운드: {} · {}바이트 · {}ms",
+            sound_type_label(sound.sound_type()),
+            sound.data_length,
+            sound.duration_ms
+        ));
+        if let Some(format) = sound.wave_format {
+            ui.weak(format!(
+                "{}ch · {}Hz · {}bit",
+                format.channels, format.samples_per_sec, format.bits_per_sample
+            ));
         }
-        None => {
-            ui.label("왼쪽 트리에서 노드를 선택하세요.");
+        ui.horizontal(|ui| {
+            if ui.button("사운드 내보내기").clicked()
+                && let Err(error) = state.export_selected_sound()
+            {
+                state.status = format!("사운드 내보내기 실패: {error}");
+            }
+            ui.weak(format!("저장 폴더: {}", state.export_dir.display()));
+        });
+        if let Some(last) = &state.last_export {
+            ui.weak(format!("마지막 저장: {}", last.display()));
         }
     }
 
-    ui.add_space(8.0);
+    if let Some(uol) = &info.uol {
+        ui.add_space(6.0);
+        ui.label(format!("UOL: \"{}\"", uol.source));
+        if uol.escaped {
+            ui.colored_label(
+                Color32::from_rgb(200, 170, 60),
+                "트리 밖 참조 — 이미지·패키지 경계를 벗어나 이 문서에서는 더 따라가지 않는다",
+            );
+        } else {
+            ui.label(format!("해석: {}", uol.status));
+            if let Some(target) = &uol.target {
+                ui.label(format!("대상: {target}"));
+            }
+            if let Some(summary) = &uol.target_summary {
+                ui.label(format!("대상 값: {summary}"));
+            }
+        }
+    }
 
-    // 렌더 계층(`wcr-render`)의 씬 그래프를 그대로 읽어 표시한다. M3에서 이 자리에
-    // 실제 wgpu 텍스처(툴팁·아바타·맵)가 들어간다.
+    if let Some(error) = &info.image_error {
+        ui.add_space(6.0);
+        ui.colored_label(Color32::RED, format!("이미지 오류: {error}"));
+    }
+
+    ui.add_space(8.0);
+    // 렌더 계층(`wcr-render`)의 씬 그래프를 그대로 읽어 표시한다. 실제 wgpu 텍스처
+    // (툴팁·아바타·맵)는 MAP-03에서 이 자리에 들어온다.
     let layers: Vec<&str> = state
         .scene
         .draw_order()
         .iter()
-        .map(|l| l.name.as_str())
+        .map(|layer| layer.name.as_str())
         .collect();
-    ui.label(format!("씬 레이어: {}", layers.join(" → ")));
+    ui.weak(format!("씬 레이어: {}", layers.join(" → ")));
+}
 
-    // M3에서 여기에 wgpu 텍스처(툴팁·아바타·맵)를 그린다. 지금은 자리만 잡아 두어
-    // 레이아웃과 접근성 이름이 미리 고정되게 한다.
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().max(1.0), 200.0),
-        Sense::hover(),
-    );
+/// 캔버스 미리보기(체커 배경 위에 정수 배율로 그린다).
+fn canvas_preview(ui: &mut Ui, state: &AppState) {
+    let Some(preview) = state.preview.as_ref() else {
+        return;
+    };
+    let width = preview.width as f32;
+    let height = preview.height as f32;
+    let max_width = (ui.available_width() - 8.0).max(16.0);
+    let zoom = (max_width / width)
+        .min(MAX_PREVIEW_HEIGHT / height)
+        .clamp(1.0, MAX_ZOOM)
+        .floor()
+        .max(1.0);
+    let size = egui::vec2((width * zoom).max(1.0), (height * zoom).max(1.0));
+
+    ui.label(format!(
+        "캔버스 {} × {} · 표시 ×{zoom:.0}",
+        preview.width, preview.height
+    ));
+
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        "미리보기 캔버스 (M3)",
-        FontId::proportional(14.0),
-        ui.visuals().weak_text_color(),
+    painter.rect_filled(rect, 2.0, Color32::from_gray(40));
+    painter.image(
+        preview.handle.id(),
+        rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        Color32::WHITE,
     );
-    let _ = access::label_a11y(response, egui::Role::Image, "미리보기 캔버스");
+    painter.text(
+        rect.left_bottom() + egui::vec2(4.0, -4.0),
+        Align2::LEFT_BOTTOM,
+        format!("{}×{} RGBA8", preview.width, preview.height),
+        FontId::monospace(10.0),
+        Color32::from_gray(200),
+    );
+    let _ = access::label_a11y(
+        response,
+        egui::Role::Image,
+        format!("캔버스 미리보기 {}×{}", preview.width, preview.height),
+    );
+}
+
+/// 사운드 종류 라벨(상태 표시·뷰어 공용).
+fn sound_type_label(kind: wcr_wz::WzSoundType) -> &'static str {
+    match kind {
+        wcr_wz::WzSoundType::Mp3 => "MP3",
+        wcr_wz::WzSoundType::Pcm => "PCM (WAV)",
+        wcr_wz::WzSoundType::Binary => "바이너리",
+        wcr_wz::WzSoundType::Unknown => "알 수 없음",
+    }
 }
