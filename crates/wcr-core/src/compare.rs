@@ -113,16 +113,31 @@ pub fn summary(value: &WzValue) -> String {
         WzValue::Null => "<null>".to_owned(),
         WzValue::Short(v) => v.to_string(),
         WzValue::Int(v) => v.to_string(),
+        WzValue::UInt(v) => v.to_string(),
         WzValue::Long(v) => v.to_string(),
+        WzValue::Bool(v) => v.to_string(),
         WzValue::Float(v) => v.to_string(),
         WzValue::Double(v) => v.to_string(),
         WzValue::String(v) => format!("\"{v}\""),
         WzValue::Vector { x, y } => format!("({x}, {y})"),
+        WzValue::Convex { points } => format!("<convex {} points>", points.len()),
         WzValue::Uol(v) => format!("uol:{v}"),
         WzValue::Raw(bytes) => format!("<raw {} bytes>", bytes.len()),
         WzValue::Image(image) => {
             format!("<image {} bytes @ {}>", image.size, image.offset)
         }
+        WzValue::Canvas(canvas) => {
+            format!(
+                "<canvas {}x{} format {}>",
+                canvas.width, canvas.height, canvas.format
+            )
+        }
+        WzValue::Sound(sound) => {
+            format!("<sound {}ms {:?}>", sound.duration_ms, sound.sound_type())
+        }
+        WzValue::RawData(data) => format!("<rawdata {} bytes>", data.data_length),
+        WzValue::Video(video) => format!("<video {} bytes>", video.data_length),
+        WzValue::Lua(code) => format!("<lua {} bytes>", code.len()),
         WzValue::Pixels { width, height, .. } => format!("<pixels {width}x{height}>"),
     }
 }

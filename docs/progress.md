@@ -8,13 +8,13 @@
 
 | ID | 기능 | 크레이트 | 상태 | 메모 |
 |---|---|---|---|---|
-| WZ-01 | WZ 트리 열기(PKG1/PKG2), base.wz 병합 | wcr-wz::container | 부분 | **PKG1 트리·base.wz 병합·확장 WZ 자동탐지 완료**(키 판별·버전/오프셋 검증·합성 골든). PKG2 디렉터리는 WZ-04 |
+| WZ-01 | WZ 트리 열기(PKG1/PKG2), base.wz 병합 | wcr-wz::container | 부분 | **PKG1 트리·base.wz 병합·확장 WZ 자동탐지·KMST1125 분할 WZ 병합 완료**(키 판별·버전/오프셋 검증·파일별 이미지 색인·합성 골든, 실제 KMS 779 세트 4종 검증). PKG2 디렉터리는 WZ-04 |
 | WZ-02 | 암호 해제(AES/BMS·KMS·GMS, List.wz) | wcr-wz::crypto | 부분 | AES-256 키 스트림·KMS/GMS IV·문자열 마스크·키 판별 구현. `List.wz` XOR 미구현 |
 | WZ-03 | 신형 암호(Snow2, ChaCha20) | wcr-wz::crypto | TODO | |
 | WZ-04 | PKG2 헤더 해시·버전 프로파일 | wcr-wz::container | TODO | PKG2 기본 머리말(hash1/hash2)만 파싱. 디렉터리 트리는 `Unsupported`, 64비트 랜덤 헤더 미지원 |
-| WZ-05 | img 해제(zlib), 체크섬, hashed offset | wcr-wz::image | TODO | |
-| WZ-06 | 텍스트 포맷 img(V1/V2) | wcr-wz::image | TODO | |
-| WZ-07 | 텍스처 디코드(9포맷 + scale/form, 517) | wcr-wz::texture | 부분 | 비압축 크기·블록 올림만 구현. 포맷 번호↔enum 표는 원본 확인 후 |
+| WZ-05 | img 해제(zlib), 체크섬, hashed offset | wcr-wz::image | 완료 | 태그 8종·값 타입 10종·문자열 참조(0x73/0x1B, 0x00/0x01/0x04)·체크섬·zlib(직접 인플레이터, 부분 해제)·청크 암호 폴백·소리/다각형/UOL/RawData/동영상 메타·`.lua` 본문. 실제 이미지 19,084개 파싱. 텍스트 img는 WZ-06 |
+| WZ-06 | 텍스트 포맷 img(V1/V2) | wcr-wz::image | TODO | `#Property`(V1)·`Root`(V2)·`.txt`를 만나면 `Unsupported`로 명시 실패(바이너리 오인 방지) |
+| WZ-07 | 텍스처 디코드(9포맷 + scale/form, 517) | wcr-wz::texture | 부분 | `Wz_TextureFormat` 코드표(1~4100)·비압축 크기(scale 나눗셈, 블록 올림, BC7 꼬리 행 마스킹) 확정. 픽셀 변환(ARGB1555/4444/565·DXT·BC7·R16) 미구현 |
 | WZ-08 | 사운드(MP3/PCM/Binary) | wcr-wz::sound | TODO | 모듈 없음 |
 | WZ-09 | MCV 비디오 파싱 | wcr-wz::video | TODO | 모듈 없음 |
 | WZ-10 | MS v1/v2 컨테이너 | wcr-wz::ms | TODO | `read_entry_table` Unsupported |

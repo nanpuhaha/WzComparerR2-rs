@@ -35,6 +35,13 @@ cargo xtask gate
 | `wz/base_synthetic.bin` + `wz/map2_synthetic.bin` | `base.wz` + `Map2.wz` 병합 기준선 |
 | `wz/base_merged.tree.txt` | 병합 후 덤프 |
 
+## WZ-05 합성 `.img` 픽스처 (`img/`)
+
+| 파일 | 내용 |
+|---|---|
+| `img/synthetic.bin` | 태그 8종·값 타입 10종·문자열 풀 참조·Canvas(저장 블록 zlib)·Sound(PCM)을 담은 합성 `.img` |
+| `img/synthetic.tree.txt` | 파서가 만든 결정적 덤프(캔버스 해제 바이트 수·사운드 판정 포함) |
+
 `.bin` 확장자를 쓰는 이유는 `.gitignore`의 `*.wz`(게임 자산 금지) 규칙과 충돌하지 않게 하기 위해서입니다.
 다시 만들 때는 `WCR_UPDATE_GOLDEN=1 cargo test -p wcr-wz regenerate_golden` 후
 `cargo xtask verify-golden --update`를 실행하고 diff를 리뷰에 붙입니다.

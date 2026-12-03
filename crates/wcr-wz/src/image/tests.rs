@@ -1,0 +1,388 @@
+//! WZ-05 단위 테스트: 합성 `.img` 바이트로 태그·값·해제 경로를 고정한다.
+
+use crate::crypto::{DirCipher, KeyKind};
+use crate::error::WzError;
+use crate::fixture_img::{ImgBuilder, ImgValue, NameMode, zlib_stored};
+use crate::image::{WzImage, checksum_of};
+use crate::node::{WzSoundType, WzValue};
+
+fn build(key: KeyKind, fill: impl FnOnce(&mut ImgBuilder)) -> Vec<u8> {
+    let mut builder = ImgBuilder::new(key);
+    fill(&mut builder);
+    builder.finish()
+}
+
+fn parse(name: &str, bytes: Vec<u8>, key: KeyKind) -> crate::Result<WzImage> {
+    WzImage::parse(name, 0, None, bytes, key)
+}
+
+#[test]
+fn parses_scalar_property_values() {
+    let bytes = build(KeyKind::Kms, |builder| {
+        builder.property(&[
+            ("int", ImgValue::Int(-7)),
+            ("short", ImgValue::Short(300)),
+            ("bool", ImgValue::Bool(true)),
+            ("float", ImgValue::Float(1.5)),
+            ("double", ImgValue::Double(-2.25)),
+            ("string", ImgValue::String("달팽이")),
+            ("uint", ImgValue::UInt(4_000_000_000)),
+            ("long", ImgValue::Long(i64::from(i32::MAX) + 5)),
+            ("null", ImgValue::Null),
+        ]);
+    });
+    let image = parse("Etc.img", bytes, KeyKind::Kms).expect("parse");
+
+    assert_eq!(
+        image.root.find("int").map(|node| &node.value),
+        Some(&WzValue::Int(-7))
+    );
+    assert_eq!(
+        image.root.find("short").map(|node| &node.value),
+        Some(&WzValue::Short(300))
+    );
+    assert_eq!(
+        image.root.find("bool").map(|node| &node.value),
+        Some(&WzValue::Bool(true))
+    );
+    assert_eq!(
+        image.root.find("float").map(|node| &node.value),
+        Some(&WzValue::Float(1.5))
+    );
+    assert_eq!(
+        image.root.find("double").map(|node| &node.value),
+        Some(&WzValue::Double(-2.25))
+    );
+    assert_eq!(
+        image.root.find("string").map(|node| &node.value),
+        Some(&WzValue::String("달팽이".to_owned()))
+    );
+    assert_eq!(
+        image.root.find("uint").map(|node| &node.value),
+        Some(&WzValue::UInt(4_000_000_000))
+    );
+    assert_eq!(
+        image.root.find("long").map(|node| &node.value),
+        Some(&WzValue::Long(i64::from(i32::MAX) + 5))
+    );
+    assert_eq!(
+        image.root.find("null").map(|node| &node.value),
+        Some(&WzValue::Null)
+    );
+    assert_eq!(image.node_count(), 10);
+}
+
+#[test]
+fn parses_nested_object_with_vector() {
+    let bytes = build(KeyKind::Kms, |builder| {
+        builder.property(&[
+            ("origin", ImgValue::Vector(12, -3)),
+            (
+                "info",
+                ImgValue::Object(vec![
+                    ("z", ImgValue::Int(5)),
+                    ("name", ImgValue::String("a")),
+                ]),
+            ),
+        ]);
+    });
+    let image = parse("Obj.img", bytes, KeyKind::Kms).expect("parse");
+
+    assert_eq!(
+        image.root.find("origin").map(|node| &node.value),
+        Some(&WzValue::Vector { x: 12, y: -3 })
+    );
+    let info = image.root.find("info").expect("info");
+    assert_eq!(
+        info.find("z").map(|node| &node.value),
+        Some(&WzValue::Int(5))
+    );
+    assert_eq!(
+        info.find("name").map(|node| &node.value),
+        Some(&WzValue::String("a".to_owned()))
+    );
+}
+
+#[test]
+fn canvas_pixels_are_inflated() {
+    let pixels: Vec<u8> = (0..32).collect();
+    let bytes = build(KeyKind::Gms, |builder| {
+        builder.property(&[(
+            "icon",
+            ImgValue::Canvas {
+                width: 4,
+                height: 2,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &pixels,
+            },
+        )]);
+    });
+    let image = parse("Item.img", bytes, KeyKind::Gms).expect("parse");
+    let WzValue::Canvas(canvas) = &image.root.find("icon").expect("icon").value else {
+        panic!("캔버스가 아니다")
+    };
+    assert_eq!(canvas.actual_scale(), 1);
+    assert_eq!(canvas.actual_pages(), 1);
+    assert_eq!(canvas.width, 4);
+    assert_eq!(canvas.height, 2);
+
+    let raw = image.canvas_pixels(canvas).expect("inflate");
+    assert_eq!(raw, pixels);
+}
+
+#[test]
+fn canvas_pixel_size_mismatch_is_rejected() {
+    // 4x2x4 = 32바이트가 필요한데 8바이트만 넣는다.
+    let pixels = [0_u8; 8];
+    let bytes = build(KeyKind::Kms, |builder| {
+        builder.property(&[(
+            "icon",
+            ImgValue::Canvas {
+                width: 4,
+                height: 2,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &pixels,
+            },
+        )]);
+    });
+    let image = parse("Item.img", bytes, KeyKind::Kms).expect("parse");
+    let WzValue::Canvas(canvas) = &image.root.find("icon").expect("icon").value else {
+        panic!("캔버스가 아니다")
+    };
+    let err = image.canvas_pixels(canvas).unwrap_err();
+    assert!(matches!(err, WzError::Format(_)));
+    assert!(format!("{err}").contains("크기가 다르다"));
+}
+
+#[test]
+fn canvas_block_outside_image_is_rejected() {
+    let pixels = [0_u8; 4];
+    let bytes = build(KeyKind::Kms, |builder| {
+        builder.property(&[(
+            "icon",
+            ImgValue::Canvas {
+                width: 1,
+                height: 1,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &pixels,
+            },
+        )]);
+    });
+    let image = parse("Item.img", bytes, KeyKind::Kms).expect("parse");
+    let mut canvas = match &image.root.find("icon").expect("icon").value {
+        WzValue::Canvas(canvas) => canvas.clone(),
+        other => panic!("캔버스가 아니다: {}", other.type_name()),
+    };
+    canvas.data_length = 1_000_000;
+    let err = image.canvas_pixels(&canvas).unwrap_err();
+    assert!(format!("{err}").contains("벗어났다"));
+}
+
+#[test]
+fn convex_and_uol_are_parsed() {
+    let bytes = build(KeyKind::Kms, |builder| {
+        builder.property(&[
+            ("points", ImgValue::Convex(vec![(0, 0), (10, 0), (0, 10)])),
+            ("link", ImgValue::Uol("../origin")),
+        ]);
+    });
+    let image = parse("Map.img", bytes, KeyKind::Kms).expect("parse");
+
+    assert_eq!(
+        image.root.find("points").map(|node| &node.value),
+        Some(&WzValue::Convex {
+            points: vec![(0, 0), (10, 0), (0, 10)]
+        })
+    );
+    assert_eq!(
+        image.root.find("link").map(|node| &node.value),
+        Some(&WzValue::Uol("../origin".to_owned()))
+    );
+}
+
+#[test]
+fn sound_metadata_and_pcm_type() {
+    let samples: Vec<u8> = (0..16).collect();
+    let bytes = build(KeyKind::Kms, |builder| {
+        builder.property(&[(
+            "sfx",
+            ImgValue::Sound {
+                duration_ms: 120,
+                samples: &samples,
+            },
+        )]);
+    });
+    let image = parse("Sound.img", bytes, KeyKind::Kms).expect("parse");
+    let WzValue::Sound(sound) = &image.root.find("sfx").expect("sfx").value else {
+        panic!("소리가 아니다")
+    };
+    assert_eq!(sound.duration_ms, 120);
+    assert_eq!(sound.sound_decl, 2);
+    assert_eq!(sound.channels(), 1);
+    assert_eq!(sound.frequency(), 8000);
+    assert_eq!(sound.sound_type(), WzSoundType::Pcm);
+    assert_eq!(image.sound_bytes(sound).expect("bytes"), samples);
+}
+
+#[test]
+fn raw_data_bytes_are_sliced() {
+    let data = b"raw payload";
+    let bytes = build(KeyKind::Kms, |builder| {
+        builder.property(&[("blob", ImgValue::RawData(data))]);
+    });
+    let image = parse("Etc.img", bytes, KeyKind::Kms).expect("parse");
+    let WzValue::RawData(raw) = &image.root.find("blob").expect("blob").value else {
+        panic!("RawData가 아니다")
+    };
+    assert_eq!(image.raw_data_bytes(raw).expect("bytes"), data);
+}
+
+#[test]
+fn checksum_is_verified_when_expected() {
+    let bytes = build(KeyKind::Kms, |builder| {
+        builder.property(&[("a", ImgValue::Int(1))]);
+    });
+    let checksum = checksum_of(&bytes);
+    assert!(WzImage::parse("A.img", 0, Some(checksum), bytes.clone(), KeyKind::Kms).is_ok());
+
+    let err = WzImage::parse(
+        "A.img",
+        0,
+        Some(checksum.wrapping_add(1)),
+        bytes,
+        KeyKind::Kms,
+    )
+    .unwrap_err();
+    assert!(format!("{err}").contains("체크섬"));
+}
+
+#[test]
+fn tag_and_name_by_offset_resolve() {
+    // 최상위 태그는 0x1B(오프셋), 노드 이름도 0x01(오프셋)을 쓴다.
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.tag_by_offset("Property");
+    builder.out_bytes_for_test(&[0, 0, 1]);
+    builder.value("origin", NameMode::Ref, &ImgValue::Vector(1, 2));
+    let image = WzImage::parse("Map.img", 0, None, builder.finish(), KeyKind::Kms).expect("parse");
+
+    assert_eq!(
+        image.root.find("origin").map(|node| &node.value),
+        Some(&WzValue::Vector { x: 1, y: 2 })
+    );
+}
+
+#[test]
+fn empty_name_flag_is_tolerated() {
+    // 이름 플래그 `0x04`(오프셋 없는 빈 이름)를 만나면 이름을 빈 문자열로 둔다.
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property_with(&[
+        ("", NameMode::Empty, ImgValue::Int(3)),
+        ("after", NameMode::Direct, ImgValue::Int(4)),
+    ]);
+    let image = WzImage::parse("Map.img", 0, None, builder.finish(), KeyKind::Kms).expect("parse");
+    assert_eq!(image.root.children[0].name, "");
+    assert_eq!(image.root.children[0].value, WzValue::Int(3));
+    assert_eq!(image.root.children[1].name, "after");
+    assert_eq!(image.root.children[1].value, WzValue::Int(4));
+}
+
+#[test]
+fn chunked_encrypted_canvas_is_decrypted() {
+    // 원본 `ChunkedEncryptedInputStream` 폴백: [청크 길이][청크 데이터]... (청크마다 키 스트림 0부터).
+    let pixels = [9_u8, 8, 7, 6];
+    let mut stream = zlib_stored(&pixels);
+    let mut cipher = DirCipher::for_kind(KeyKind::Kms).expect("cipher");
+    cipher.decrypt(&mut stream).expect("encrypt");
+
+    let mut block = Vec::new();
+    block.push(0x00); // 캔버스 블록 첫 바이트
+    block.extend_from_slice(&i32::try_from(stream.len()).expect("len").to_le_bytes());
+    block.extend_from_slice(&stream);
+    block.extend_from_slice(&0_i32.to_le_bytes());
+
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.canvas_block_for_test(1, 1, 2, &block);
+    let image = WzImage::parse("Item.img", 0, None, builder.finish(), KeyKind::Kms).expect("parse");
+    let WzValue::Canvas(canvas) = &image.root.value else {
+        panic!("캔버스가 아니다")
+    };
+    assert_eq!(image.canvas_pixels(canvas).expect("pixels"), pixels);
+}
+
+#[test]
+fn truncated_data_is_an_error_not_a_panic() {
+    let bytes = build(KeyKind::Kms, |builder| {
+        builder.property(&[
+            ("a", ImgValue::Int(1)),
+            ("b", ImgValue::String("hello")),
+            ("c", ImgValue::Vector(3, 4)),
+        ]);
+    });
+    for cut in 1..bytes.len() {
+        let result = WzImage::parse("A.img", 0, None, bytes[..cut].to_vec(), KeyKind::Kms);
+        assert!(result.is_err(), "cut={cut}에서 오류가 나야 한다");
+    }
+}
+
+#[test]
+fn unknown_tag_is_rejected() {
+    let mut builder = ImgBuilder::new(KeyKind::Bms);
+    builder.raw_tag_for_test("NotATag");
+    let err = WzImage::parse("A.img", 0, None, builder.finish(), KeyKind::Bms).unwrap_err();
+    assert!(format!("{err}").contains("알 수 없는 img 태그"));
+}
+
+#[test]
+fn text_images_are_explicitly_unsupported() {
+    for (name, bytes) in [
+        ("A.img", b"#Property\r\nint=1\r\n".to_vec()),
+        ("B.img", b"Root\n\t<Property>\n".to_vec()),
+        ("C.txt", b"hello".to_vec()),
+    ] {
+        let err = WzImage::parse(name, 0, None, bytes, KeyKind::Bms).unwrap_err();
+        assert!(matches!(err, WzError::Unsupported(_)), "{name}");
+    }
+}
+
+#[test]
+fn lua_image_body_is_decrypted() {
+    let code = "print('hi')";
+    let mut body = code.as_bytes().to_vec();
+    let mut cipher = DirCipher::for_kind(KeyKind::Kms).expect("cipher");
+    cipher.decrypt(&mut body).expect("encrypt");
+
+    let mut bytes = Vec::new();
+    bytes.push(0x01);
+    bytes.push(i8::try_from(body.len()).expect("len") as u8);
+    bytes.extend_from_slice(&body);
+
+    let image = WzImage::parse("Script.lua", 0, None, bytes, KeyKind::Kms).expect("parse");
+    assert_eq!(image.root.value, WzValue::Lua(code.to_owned()));
+}
+
+#[test]
+fn absurd_child_count_is_rejected() {
+    let mut bytes = Vec::new();
+    bytes.push(0x73);
+    // "Property"를 BMS(마스크만)로 쓴다.
+    let mut cipher = DirCipher::for_kind(KeyKind::Bms).expect("cipher");
+    crate::fixture_img::write_wz_string(&mut bytes, "Property", false, &mut cipher);
+    bytes.extend_from_slice(&[0, 0]);
+    bytes.extend_from_slice(&[0x80, 0x00, 0x00, 0x40, 0x00]); // 0x400000개
+
+    let err = WzImage::parse("A.img", 0, None, bytes, KeyKind::Bms).unwrap_err();
+    assert!(format!("{err}").contains("자식 수가 남은 데이터와 맞지 않는다"));
+}
+
+#[test]
+fn checksum_sums_bytes_with_wrapping() {
+    assert_eq!(checksum_of(&[]), 0);
+    assert_eq!(checksum_of(&[1, 2, 3]), 6);
+    assert_eq!(checksum_of(&[255, 255, 255, 255, 255]), 1275);
+}

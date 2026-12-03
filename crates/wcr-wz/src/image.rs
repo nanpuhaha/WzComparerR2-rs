@@ -1,38 +1,142 @@
-//! `.img` 단위(Wz_Image) 스켈레톤.
+//! `.img` 단위 파싱(WZ-05): 태그별 노드 트리, zlib 픽셀 해제, 메타데이터.
 //!
-//! WZ 안의 `*.img`는 zlib으로 압축된 노드 묶음이고, 일부는 암호화되어 있고,
-//! 드물게 XML 유사 텍스트 이미지(`TextImageReaderV1/V2`)도 있다.
+//! WZ 안의 `*.img`는 컨테이너의 이미지 오프셋에서 시작하는 **독립 바이트 블록**이다.
+//! 블록 안의 위치(오프셋)는 모두 img 시작 기준 상대값이다(원본 `Wz_Image.OpenRead`의
+//! `PartialStream(FileStream, Offset, Size)`).
 //!
-//! # 이식 지점
+//! # 원본 대조
 //!
-//! * WZ-05: zlib 해제, 체크섬, hashed offset, 손상 img 처리.
-//! * WZ-06: `<imgdir>`, `<vector>`, `<canvas>`, `<R4>` 등 텍스트 이미지 태그 파서.
+//! `Wz_Image.cs`의 `TryExtract`/`ExtractImg`/`ExtractValue`/`ExtractLua`, `WzBinaryReader.cs`의
+//! `ReadImageObjectTypeName`/`ReadImageString`, `Wz_Png.cs`(`UnsafeOpenRead`, `GetUncompressedDataSize`),
+//! `Wz_Sound.cs`, `Wz_Uol.cs`, `Wz_Convex.cs`, `Wz_RawData.cs`, `Wz_Video.cs`를 기준으로 옮겼다.
+//!
+//! # 이식 범위
+//!
+//! * **바이너리 img**: 태그 `Property`, `Shape2D#Vector2D`, `Canvas`, `Shape2D#Convex2D`,
+//!   `Sound_DX8`, `UOL`, `RawData`, `Canvas#Video`.
+//! * **노드 값 타입**: `0x00/0x02/0x03/0x04/0x05/0x08/0x09/0x0B/0x13/0x14`.
+//! * **문자열 참조**: 타입 이름 `0x73`(직접) / `0x1B`(오프셋), 노드 이름 `0x00`/`0x01`/`0x04`.
+//! * **체크섬**(바이트 합) 검증과 무시 옵션.
+//! * **zlib 해제**: `Canvas` 픽셀 블록과 청크 암호화 폴백(`ChunkedEncryptedInputStream`).
+//! * **`.lua` 이미지** 본문.
+//!
+//! # 아직 아닌 것
+//!
+//! * 텍스트 img(`#Property` V1, `Root` V2, `.txt`) — WZ-06. 만나면 [`WzError::Unsupported`]로
+//!   명시적으로 실패한다(바이너리로 오인해 쓰레기 트리를 만들지 않는다).
+//! * 픽셀 **포맷 해석**(ARGB1555/4444/565, DXT, BC7) — WZ-07. 여기서는 zlib을 푼 원시 바이트까지만 준다.
 
-use crate::node::WzNode;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
-/// 파싱된 img.
+use crate::container::WzPackage;
+use crate::crypto::{DirCipher, KeyKind, StringEncoding, decode_ascii_mask, decode_utf16_mask};
+use crate::error::{Result, WzError};
+use crate::inflate::{decompress_zlib_partial, is_zlib_header};
+use crate::node::{
+    WzCanvas, WzImageRef, WzNode, WzRawData, WzSound, WzValue, WzVideo, WzWaveFormat,
+};
+
+/// 노드 중첩 상한(손상 파일의 재귀 폭주 방어).
+const MAX_DEPTH: usize = 64;
+/// 이미지 하나에서 만들 수 있는 노드 수 상한.
+const MAX_NODES: usize = 4_000_000;
+/// 문자열 길이 상한(손상된 길이 필드 방어).
+const MAX_STRING_BYTES: usize = 4 * 1024 * 1024;
+/// img 하나의 크기 상한(2GB 초과 파일은 `u32` 오프셋 전제와 맞지 않는다).
+const MAX_IMAGE_BYTES: u64 = 1 << 30;
+/// zlib 픽셀 해제 상한.
+const MAX_PIXEL_BYTES: usize = 256 * 1024 * 1024;
+
+/// 파싱된 `.img`.
 #[derive(Debug, Clone)]
 pub struct WzImage {
     /// img 이름(`Mob.img` 등).
     pub name: String,
-    /// 원본 컨테이너 안에서의 오프셋.
-    pub offset: u64,
+    /// 컨테이너 안에서의 오프셋.
+    pub offset: u32,
     /// 압축된 상태의 크기(바이트).
     pub compressed_size: u32,
+    /// 머리말에 기록된 체크섬(검사했으면 실제 값과 같다).
+    pub checksum: i32,
+    /// 문자열 복호에 쓴 키 종류.
+    pub key_kind: KeyKind,
     /// 압축을 푼 노드 루트.
     pub root: WzNode,
+    data: Vec<u8>,
 }
 
 impl WzImage {
-    /// 메타데이터와 루트 노드로 img를 만든다.
-    #[must_use]
-    pub fn new(name: impl Into<String>, offset: u64, compressed_size: u32, root: WzNode) -> Self {
-        Self {
-            name: name.into(),
+    /// img 블록 바이트로 노드 트리를 만든다.
+    ///
+    /// `expected_checksum`이 `Some`이면 바이트 합 체크섬을 검증한다(원본은
+    /// `ImgCheckDisabled`가 아니면 검증하고, 실패하면 추출을 거부한다).
+    ///
+    /// # Errors
+    ///
+    /// 체크섬 불일치, 알 수 없는 태그·값 타입, 잘린 데이터, 텍스트 이미지(WZ-06)에서 실패한다.
+    pub fn parse(
+        name: impl Into<String>,
+        offset: u32,
+        expected_checksum: Option<i32>,
+        data: Vec<u8>,
+        key_kind: KeyKind,
+    ) -> Result<Self> {
+        let name = name.into();
+        let checksum = checksum_of(&data);
+        if let Some(expected) = expected_checksum
+            && expected != checksum
+        {
+            return Err(WzError::Format(format!(
+                "{name}: img 체크섬이 맞지 않는다(기록 {expected}, 실제 {checksum}, offset {offset:#x})"
+            )));
+        }
+
+        if name.to_ascii_lowercase().ends_with(".txt") {
+            return Err(WzError::Unsupported(format!(
+                "{name}: 텍스트(.txt) 이미지는 WZ-06에서 구현한다"
+            )));
+        }
+        if data.starts_with(b"#Property") {
+            return Err(WzError::Unsupported(format!(
+                "{name}: 텍스트 이미지 V1(#Property)은 WZ-06에서 구현한다"
+            )));
+        }
+        if data.starts_with(b"Root") {
+            return Err(WzError::Unsupported(format!(
+                "{name}: 텍스트 이미지 V2(Root)는 WZ-06에서 구현한다"
+            )));
+        }
+
+        let compressed_size = u32::try_from(data.len())
+            .map_err(|_| WzError::Format(format!("{name}: img 크기가 4GB를 넘는다")))?;
+
+        let is_lua = name.to_ascii_lowercase().ends_with(".lua");
+        let mut parser = ImageParser::new(&name, &data, key_kind);
+        let mut root = WzNode::directory(name.clone());
+        if is_lua {
+            parser.parse_lua(&mut root)?;
+        } else {
+            parser.parse_object(&mut root, 0)?;
+        }
+
+        Ok(Self {
+            name,
             offset,
             compressed_size,
+            checksum,
+            key_kind,
             root,
-        }
+            data,
+        })
+    }
+
+    /// img 원본 바이트(컨테이너에서 읽은 그대로).
+    #[must_use]
+    pub fn raw(&self) -> &[u8] {
+        &self.data
     }
 
     /// 루트의 노드 수.
@@ -40,21 +144,846 @@ impl WzImage {
     pub fn node_count(&self) -> usize {
         self.root.node_count()
     }
+
+    /// `Canvas` 픽셀 블록을 zlib 해제해 돌려준다(원본 `Wz_Png.GetRawData`).
+    ///
+    /// 반환값은 **포맷 해석 전** 원시 픽셀 바이트다(페이지가 여러 개면 이어 붙인다).
+    /// 포맷별 변환은 WZ-07(`wcr-wz::texture`)이 한다.
+    ///
+    /// # Errors
+    ///
+    /// 픽셀 블록 위치·길이가 img 범위를 벗어나거나, zlib 스트림이 손상됐거나,
+    /// 해제 크기가 포맷 기대값과 다르면 실패한다.
+    pub fn canvas_pixels(&self, canvas: &WzCanvas) -> Result<Vec<u8>> {
+        let block = self.block(canvas.data_offset, canvas.data_length, &self.name)?;
+        let payload = block.get(1..).ok_or_else(|| {
+            WzError::Format(format!(
+                "{}: 캔버스 블록이 비어 있다(offset {:#x})",
+                self.name, canvas.data_offset
+            ))
+        })?;
+
+        // 실제 WZ 캔버스에는 마지막 블록·트레일러가 생략된 zlib 스트림이 있다(1x1 투명 캔버스가
+        // 그렇다). .NET `DeflateStream`은 그 경우 지금까지 만든 바이트를 그대로 돌려주므로,
+        // 원본과 같게 **부분 해제**를 허용하고 기대 픽셀 크기로 검증한다.
+        let raw = if is_zlib_header(payload) {
+            decompress_zlib_partial(payload, MAX_PIXEL_BYTES)?.0
+        } else {
+            // 원본 `ChunkedEncryptedInputStream` 폴백: 청크 단위 XOR 복호 뒤 zlib.
+            let decrypted = self.decrypt_chunks(payload)?;
+            decompress_zlib_partial(&decrypted, MAX_PIXEL_BYTES)?.0
+        };
+
+        if let Some(expected) = expected_pixel_bytes(canvas)
+            && raw.len() != expected
+        {
+            return Err(WzError::Format(format!(
+                "{}: 캔버스 픽셀 크기가 다르다(기대 {expected}, 실제 {}) — format={}, scale={}, pages={}, {}x{}",
+                self.name,
+                raw.len(),
+                canvas.format,
+                canvas.scale,
+                canvas.pages,
+                canvas.width,
+                canvas.height
+            )));
+        }
+        Ok(raw)
+    }
+
+    /// `RawData` 노드의 원시 바이트(원본 `Wz_RawData.CopyTo`).
+    ///
+    /// # Errors
+    ///
+    /// 데이터 위치가 img 범위를 벗어나면 실패한다.
+    pub fn raw_data_bytes(&self, data: &WzRawData) -> Result<Vec<u8>> {
+        Ok(self
+            .block(data.data_offset, data.data_length, &self.name)?
+            .to_vec())
+    }
+
+    /// `Sound_DX8` 노드의 오디오 바이트(원본 `Wz_Sound.CopyTo`).
+    ///
+    /// # Errors
+    ///
+    /// 데이터 위치가 img 범위를 벗어나면 실패한다.
+    pub fn sound_bytes(&self, sound: &WzSound) -> Result<Vec<u8>> {
+        Ok(self
+            .block(sound.data_offset, sound.data_length, &self.name)?
+            .to_vec())
+    }
+
+    /// `Canvas#Video` 노드의 MCV 바이트.
+    ///
+    /// # Errors
+    ///
+    /// 데이터 위치가 img 범위를 벗어나면 실패한다.
+    pub fn video_bytes(&self, video: &WzVideo) -> Result<Vec<u8>> {
+        Ok(self
+            .block(video.data_offset, video.data_length, &self.name)?
+            .to_vec())
+    }
+
+    fn block(&self, offset: u32, length: i32, name: &str) -> Result<&[u8]> {
+        if length < 0 {
+            return Err(WzError::Format(format!(
+                "{name}: 데이터 길이가 음수다({length})"
+            )));
+        }
+        let start = usize::try_from(offset)
+            .map_err(|_| WzError::Format(format!("{name}: 오프셋이 범위를 벗어났다")))?;
+        let end =
+            start
+                .checked_add(usize::try_from(length).map_err(|_| {
+                    WzError::Format(format!("{name}: 데이터 길이가 범위를 벗어났다"))
+                })?)
+                .ok_or_else(|| WzError::Format(format!("{name}: 데이터 범위가 넘친다")))?;
+        self.data.get(start..end).ok_or_else(|| {
+            WzError::Format(format!(
+                "{name}: 데이터 범위가 img를 벗어났다({start:#x}..{end:#x}, img {}바이트)",
+                self.data.len()
+            ))
+        })
+    }
+
+    /// 청크 단위 암호화 스트림을 복호한다(원본 `ChunkedEncryptedInputStream`).
+    fn decrypt_chunks(&self, data: &[u8]) -> Result<Vec<u8>> {
+        let mut cipher = cipher_for(self.key_kind)?;
+        let mut out = Vec::new();
+        let mut pos = 0_usize;
+        loop {
+            let header = data.get(pos..pos + 4).ok_or_else(|| {
+                WzError::Format(format!(
+                    "{}: 청크 암호화 스트림의 길이 필드가 잘렸다(offset {pos})",
+                    self.name
+                ))
+            })?;
+            let length = i32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+            pos += 4;
+            if length <= 0 {
+                break;
+            }
+            let length = usize::try_from(length)
+                .map_err(|_| WzError::Format("청크 길이가 범위를 벗어났다".to_owned()))?;
+            let mut chunk = data
+                .get(pos..pos + length)
+                .ok_or_else(|| {
+                    WzError::Format(format!(
+                        "{}: 청크 데이터가 잘렸다(offset {pos}, 길이 {length})",
+                        self.name
+                    ))
+                })?
+                .to_vec();
+            cipher.decrypt(&mut chunk)?;
+            out.extend_from_slice(&chunk);
+            pos += length;
+        }
+        Ok(out)
+    }
+}
+
+impl WzPackage {
+    /// 패키지 안 이미지 노드의 `.img`를 연다.
+    ///
+    /// 이미지가 속한 **원본 파일**은 [`WzImageRef::file_index`]로 찾는다(분할 WZ·확장 WZ 병합 때문에
+    /// 노드가 루트에 있어도 파일은 다를 수 있다).
+    ///
+    /// # Errors
+    ///
+    /// 노드가 이미지가 아니거나, 파일을 읽지 못하거나, 파싱·체크섬이 실패하면 오류.
+    pub fn open_image(&self, node: &WzNode) -> Result<WzImage> {
+        let WzValue::Image(image) = &node.value else {
+            return Err(WzError::Format(format!(
+                "{}: 이미지 노드가 아니다({})",
+                node.name,
+                node.value.type_name()
+            )));
+        };
+        self.open_image_ref(&node.name, image)
+    }
+
+    /// 이미지 참조로 `.img`를 연다.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::open_image`]와 같다.
+    pub fn open_image_ref(&self, name: &str, image: &WzImageRef) -> Result<WzImage> {
+        let source = self
+            .files
+            .get(usize::from(image.file_index))
+            .ok_or_else(|| {
+                WzError::Format(format!(
+                    "{name}: 이미지가 가리키는 파일 색인 {}이 없다",
+                    image.file_index
+                ))
+            })?;
+        let data = read_image_block(&source.path, image)?;
+        WzImage::parse(
+            name,
+            image.offset,
+            Some(image.checksum),
+            data,
+            source.key_kind,
+        )
+    }
+}
+
+fn read_image_block(path: &Path, image: &WzImageRef) -> Result<Vec<u8>> {
+    if image.size < 0 {
+        return Err(WzError::Format(format!(
+            "{}: 이미지 크기가 음수다({})",
+            path.display(),
+            image.size
+        )));
+    }
+    let size = u64::try_from(image.size)
+        .map_err(|_| WzError::Format("이미지 크기가 범위를 벗어났다".to_owned()))?;
+    if size > MAX_IMAGE_BYTES {
+        return Err(WzError::Format(format!(
+            "{}: 이미지가 상한({MAX_IMAGE_BYTES}바이트)을 넘는다: {size}",
+            path.display()
+        )));
+    }
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(u64::from(image.offset)))?;
+    let mut data = vec![
+        0_u8;
+        usize::try_from(size).map_err(|_| {
+            WzError::Format("이미지 크기가 usize 범위를 벗어났다".to_owned())
+        })?
+    ];
+    file.read_exact(&mut data)?;
+    Ok(data)
+}
+
+/// 원본 `Wz_Image.CalcCheckSum`: 바이트 합(32비트 래핑).
+#[must_use]
+pub fn checksum_of(data: &[u8]) -> i32 {
+    let mut sum = 0_i32;
+    for byte in data {
+        sum = sum.wrapping_add(i32::from(*byte));
+    }
+    sum
+}
+
+/// 포맷별 기대 픽셀 바이트 수. 알 수 없는 포맷이면 `None`(검증 생략).
+fn expected_pixel_bytes(canvas: &WzCanvas) -> Option<usize> {
+    let format = crate::texture::TextureFormat::from_code(canvas.format)?;
+    let pages = usize::try_from(canvas.actual_pages()).ok()?;
+    let per_page = format.uncompressed_data_size(
+        canvas.actual_scale(),
+        u32::try_from(canvas.width).ok()?,
+        u32::try_from(canvas.height).ok()?,
+    )?;
+    per_page.checked_mul(pages)
+}
+
+fn cipher_for(kind: KeyKind) -> Result<DirCipher> {
+    DirCipher::for_kind(kind)
+}
+
+/// 이미지 안 문자열·구조를 읽는 커서.
+struct ImageParser<'a> {
+    name: &'a str,
+    data: &'a [u8],
+    pos: usize,
+    key: KeyKind,
+    ciphers: Vec<(KeyKind, DirCipher)>,
+    strings: HashMap<usize, String>,
+    nodes: usize,
+}
+
+impl<'a> ImageParser<'a> {
+    fn new(name: &'a str, data: &'a [u8], key: KeyKind) -> Self {
+        Self {
+            name,
+            data,
+            pos: 0,
+            key,
+            ciphers: Vec::new(),
+            strings: HashMap::new(),
+            nodes: 0,
+        }
+    }
+
+    fn error(&self, message: impl std::fmt::Display) -> WzError {
+        WzError::Format(format!("{}: {message} (offset {:#x})", self.name, self.pos))
+    }
+
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
+    }
+
+    fn read(&mut self, count: usize) -> Result<&'a [u8]> {
+        let end = self
+            .pos
+            .checked_add(count)
+            .ok_or_else(|| self.error("길이가 넘친다"))?;
+        let slice = self
+            .data
+            .get(self.pos..end)
+            .ok_or_else(|| self.error(format!("데이터가 잘렸다({count}바이트 필요)")))?;
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn skip(&mut self, count: usize) -> Result<()> {
+        let _ = self.read(count)?;
+        Ok(())
+    }
+
+    fn read_u8(&mut self) -> Result<u8> {
+        Ok(self.read(1)?[0])
+    }
+
+    fn read_i16(&mut self) -> Result<i16> {
+        let bytes = self.read(2)?;
+        Ok(i16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn read_i32(&mut self) -> Result<i32> {
+        let bytes = self.read(4)?;
+        Ok(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    fn read_f64(&mut self) -> Result<f64> {
+        let bytes = self.read(8)?;
+        let mut array = [0_u8; 8];
+        array.copy_from_slice(bytes);
+        Ok(f64::from_le_bytes(array))
+    }
+
+    /// 원본 `ReadCompressedInt32`.
+    fn read_compressed_i32(&mut self) -> Result<i32> {
+        let first = self.read_u8()? as i8;
+        if first == -128 {
+            self.read_i32()
+        } else {
+            Ok(i32::from(first))
+        }
+    }
+
+    /// 원본 `ReadCompressedInt64`.
+    fn read_compressed_i64(&mut self) -> Result<i64> {
+        let first = self.read_u8()? as i8;
+        if first == -128 {
+            let bytes = self.read(8)?;
+            let mut array = [0_u8; 8];
+            array.copy_from_slice(bytes);
+            Ok(i64::from_le_bytes(array))
+        } else {
+            Ok(i64::from(first))
+        }
+    }
+
+    /// 원본 `ReadCompressedSingle`(비트 패턴을 그대로 float로).
+    fn read_compressed_f32(&mut self) -> Result<f32> {
+        Ok(f32::from_bits(self.read_compressed_i32()? as u32))
+    }
+
+    fn cipher(&mut self, kind: KeyKind) -> Result<&mut DirCipher> {
+        let index = match self.ciphers.iter().position(|(cached, _)| *cached == kind) {
+            Some(index) => index,
+            None => {
+                let cipher = match cipher_for(kind) {
+                    Ok(cipher) => cipher,
+                    Err(err) => return Err(self.error(err)),
+                };
+                self.ciphers.push((kind, cipher));
+                self.ciphers.len() - 1
+            }
+        };
+        Ok(&mut self.ciphers[index].1)
+    }
+
+    /// 길이 접두사 + 원시 바이트(복호 전).
+    fn read_string_raw(&mut self) -> Result<(Vec<u8>, StringEncoding)> {
+        let prefix = self.read_u8()? as i8;
+        if prefix < 0 {
+            let length = if prefix == -128 {
+                i64::from(self.read_i32()?)
+            } else {
+                -i64::from(prefix)
+            };
+            if length < 0 {
+                return Err(self.error(format!("음수 문자열 길이({length})")));
+            }
+            let length =
+                usize::try_from(length).map_err(|_| self.error("문자열 길이가 범위를 벗어났다"))?;
+            Ok((self.read(length)?.to_vec(), StringEncoding::Ascii))
+        } else if prefix > 0 {
+            let count = if prefix == 127 {
+                i64::from(self.read_i32()?)
+            } else {
+                i64::from(prefix)
+            };
+            if count < 0 {
+                return Err(self.error(format!("음수 문자열 길이({count})")));
+            }
+            let bytes = usize::try_from(count)
+                .ok()
+                .and_then(|count| count.checked_mul(2))
+                .ok_or_else(|| self.error("문자열 길이가 넘친다"))?;
+            Ok((self.read(bytes)?.to_vec(), StringEncoding::Utf16))
+        } else {
+            Ok((Vec::new(), StringEncoding::Unknown))
+        }
+    }
+
+    /// 현재 위치의 문자열을 주어진 키로 복호해 읽는다.
+    fn read_string_with(&mut self, kind: KeyKind) -> Result<String> {
+        let (mut bytes, encoding) = self.read_string_raw()?;
+        if bytes.is_empty() {
+            return Ok(String::new());
+        }
+        if bytes.len() > MAX_STRING_BYTES {
+            return Err(self.error(format!("문자열이 상한을 넘는다({}바이트)", bytes.len())));
+        }
+        self.cipher(kind)?.decrypt(&mut bytes)?;
+        Ok(match encoding {
+            StringEncoding::Ascii => decode_ascii_mask(&bytes),
+            StringEncoding::Utf16 => decode_utf16_mask(&bytes),
+            StringEncoding::Unknown => String::new(),
+        })
+    }
+
+    /// img 안 절대 오프셋의 문자열(원본 `ReadStringAt`).
+    fn read_string_at(&mut self, offset: i32) -> Result<String> {
+        let target = usize::try_from(offset)
+            .map_err(|_| self.error(format!("문자열 오프셋이 음수다({offset})")))?;
+        if target >= self.data.len() {
+            return Err(self.error(format!(
+                "문자열 오프셋이 img 범위를 넘는다({target:#x}/{}바이트)",
+                self.data.len()
+            )));
+        }
+        if let Some(cached) = self.strings.get(&target) {
+            return Ok(cached.clone());
+        }
+        let saved = self.pos;
+        self.pos = target;
+        let kind = self.key;
+        let result = self.read_string_with(kind);
+        self.pos = saved;
+        let text = result?;
+        self.strings.insert(target, text.clone());
+        Ok(text)
+    }
+
+    /// 원본 `ReadImageObjectTypeName`: 태그 플래그 `0x73`/`0x1B`.
+    fn read_object_type(&mut self) -> Result<String> {
+        let flag = self.read_u8()?;
+        match flag {
+            0x73 => {
+                let kind = self.key;
+                self.read_string_with(kind)
+            }
+            0x1B => {
+                let offset = self.read_i32()?;
+                self.read_string_at(offset)
+            }
+            other => Err(self.error(format!("태그 플래그가 잘못됐다({other:#04x})"))),
+        }
+    }
+
+    /// 원본 `ReadImageString`: 플래그 `0x00`/`0x01`/`0x04`.
+    fn read_image_string(&mut self) -> Result<Option<String>> {
+        let flag = self.read_u8()?;
+        match flag {
+            0x00 => {
+                let kind = self.key;
+                Ok(Some(self.read_string_with(kind)?))
+            }
+            0x01 => {
+                let offset = self.read_i32()?;
+                Ok(Some(self.read_string_at(offset)?))
+            }
+            0x04 => {
+                self.skip(8)?;
+                Ok(None)
+            }
+            other => Err(self.error(format!("문자열 플래그가 잘못됐다({other:#04x})"))),
+        }
+    }
+
+    fn count_node(&mut self) -> Result<()> {
+        self.nodes = self
+            .nodes
+            .checked_add(1)
+            .ok_or_else(|| self.error("노드 수가 넘친다"))?;
+        if self.nodes > MAX_NODES {
+            return Err(self.error(format!("노드 수가 상한({MAX_NODES})을 넘는다")));
+        }
+        Ok(())
+    }
+
+    /// 원본 `ExtractImg`: 태그를 읽고 `node`의 값·자식을 채운다.
+    fn parse_object(&mut self, node: &mut WzNode, depth: usize) -> Result<()> {
+        if depth > MAX_DEPTH {
+            return Err(self.error(format!("중첩이 상한({MAX_DEPTH})을 넘는다")));
+        }
+        self.count_node()?;
+
+        let tag = self.read_object_type()?;
+        match tag.as_str() {
+            "Property" => {
+                self.skip(2)?;
+                let entries = self.read_compressed_i32()?;
+                if entries < 0 {
+                    return Err(self.error(format!("속성 수가 음수다({entries})")));
+                }
+                let entries = usize::try_from(entries)
+                    .map_err(|_| self.error("속성 수가 범위를 벗어났다"))?;
+                self.check_entry_budget(entries)?;
+                for _ in 0..entries {
+                    self.parse_value(node, depth + 1)?;
+                }
+                Ok(())
+            }
+            "Shape2D#Vector2D" => {
+                let x = self.read_compressed_i32()?;
+                let y = self.read_compressed_i32()?;
+                node.value = WzValue::Vector { x, y };
+                Ok(())
+            }
+            "Canvas" => {
+                self.skip(1)?;
+                if self.read_u8()? == 0x01 {
+                    self.skip(2)?;
+                    let entries = self.read_compressed_i32()?;
+                    if entries < 0 {
+                        return Err(self.error(format!("캔버스 속성 수가 음수다({entries})")));
+                    }
+                    let entries = usize::try_from(entries)
+                        .map_err(|_| self.error("캔버스 속성 수가 범위를 벗어났다"))?;
+                    self.check_entry_budget(entries)?;
+                    for _ in 0..entries {
+                        self.parse_value(node, depth + 1)?;
+                    }
+                }
+                let width = self.read_compressed_i32()?;
+                let height = self.read_compressed_i32()?;
+                let format = self.read_compressed_i32()?;
+                let scale = i32::from(self.read_u8()?);
+                let pages = self.read_compressed_i32()?;
+                let unknown1 = self.read_compressed_i32()?;
+                self.skip(2)?;
+                let data_length = self.read_i32()?;
+                if data_length < 0 {
+                    return Err(self.error(format!("캔버스 데이터 길이가 음수다({data_length})")));
+                }
+                let data_offset = u32::try_from(self.pos)
+                    .map_err(|_| self.error("캔버스 오프셋이 4GB를 넘는다"))?;
+                node.value = WzValue::Canvas(WzCanvas {
+                    width,
+                    height,
+                    format,
+                    scale,
+                    pages,
+                    unknown1,
+                    data_offset,
+                    data_length,
+                });
+                self.skip(
+                    usize::try_from(data_length)
+                        .map_err(|_| self.error("캔버스 데이터 길이가 범위를 벗어났다"))?,
+                )?;
+                Ok(())
+            }
+            "Shape2D#Convex2D" => {
+                let entries = self.read_compressed_i32()?;
+                if entries < 0 {
+                    return Err(self.error(format!("다각형 꼭짓점 수가 음수다({entries})")));
+                }
+                let entries = usize::try_from(entries)
+                    .map_err(|_| self.error("다각형 꼭짓점 수가 범위를 벗어났다"))?;
+                self.check_entry_budget(entries)?;
+                let mut points = Vec::with_capacity(entries.min(4096));
+                for _ in 0..entries {
+                    let mut point_node = WzNode::directory(String::new());
+                    self.parse_object(&mut point_node, depth + 1)?;
+                    match point_node.value {
+                        WzValue::Vector { x, y } => points.push((x, y)),
+                        other => {
+                            return Err(self.error(format!(
+                                "다각형에 벡터가 아닌 값이 있다({})",
+                                other.type_name()
+                            )));
+                        }
+                    }
+                }
+                node.value = WzValue::Convex { points };
+                Ok(())
+            }
+            "Sound_DX8" => self.parse_sound(node, depth),
+            "UOL" => {
+                self.skip(1)?;
+                let target = self.read_image_string()?.unwrap_or_default();
+                node.value = WzValue::Uol(target);
+                Ok(())
+            }
+            "RawData" => {
+                let version = self.read_u8()?;
+                if version == 1 && self.read_u8()? == 0x01 {
+                    self.skip(2)?;
+                    let entries = self.read_compressed_i32()?;
+                    if entries < 0 {
+                        return Err(self.error(format!("RawData 속성 수가 음수다({entries})")));
+                    }
+                    let entries = usize::try_from(entries)
+                        .map_err(|_| self.error("RawData 속성 수가 범위를 벗어났다"))?;
+                    self.check_entry_budget(entries)?;
+                    for _ in 0..entries {
+                        self.parse_value(node, depth + 1)?;
+                    }
+                }
+                let data_length = self.read_compressed_i32()?;
+                if data_length < 0 {
+                    return Err(self.error(format!("RawData 길이가 음수다({data_length})")));
+                }
+                let data_offset = u32::try_from(self.pos)
+                    .map_err(|_| self.error("RawData 오프셋이 4GB를 넘는다"))?;
+                node.value = WzValue::RawData(WzRawData {
+                    data_offset,
+                    data_length,
+                });
+                self.skip(
+                    usize::try_from(data_length)
+                        .map_err(|_| self.error("RawData 길이가 범위를 벗어났다"))?,
+                )?;
+                Ok(())
+            }
+            "Canvas#Video" => {
+                self.skip(1)?;
+                if self.read_u8()? == 0x01 {
+                    self.skip(2)?;
+                    let entries = self.read_compressed_i32()?;
+                    if entries < 0 {
+                        return Err(self.error(format!("동영상 속성 수가 음수다({entries})")));
+                    }
+                    let entries = usize::try_from(entries)
+                        .map_err(|_| self.error("동영상 속성 수가 범위를 벗어났다"))?;
+                    self.check_entry_budget(entries)?;
+                    for _ in 0..entries {
+                        self.parse_value(node, depth + 1)?;
+                    }
+                }
+                let unknown = self.read_u8()?;
+                let data_length = self.read_compressed_i32()?;
+                if data_length < 0 {
+                    return Err(self.error(format!("동영상 길이가 음수다({data_length})")));
+                }
+                let data_offset = u32::try_from(self.pos)
+                    .map_err(|_| self.error("동영상 오프셋이 4GB를 넘는다"))?;
+                node.value = WzValue::Video(WzVideo {
+                    unknown,
+                    data_offset,
+                    data_length,
+                });
+                self.skip(
+                    usize::try_from(data_length)
+                        .map_err(|_| self.error("동영상 길이가 범위를 벗어났다"))?,
+                )?;
+                Ok(())
+            }
+            other => Err(self.error(format!("알 수 없는 img 태그: {other}"))),
+        }
+    }
+
+    /// 한 번에 만들 자식 수가 남은 바이트와 맞는지 싼 검사(손상된 개수 폭주 방어).
+    fn check_entry_budget(&self, entries: usize) -> Result<()> {
+        // 엔트리 하나는 최소 이름 플래그(1) + 값 플래그(1) = 2바이트다.
+        if entries > self.remaining() / 2 + 1 {
+            return Err(self.error(format!(
+                "자식 수가 남은 데이터와 맞지 않는다({entries}, 남은 {}바이트)",
+                self.remaining()
+            )));
+        }
+        Ok(())
+    }
+
+    /// 원본 `ExtractValue`.
+    fn parse_value(&mut self, parent: &mut WzNode, depth: usize) -> Result<()> {
+        if depth > MAX_DEPTH {
+            return Err(self.error(format!("중첩이 상한({MAX_DEPTH})을 넘는다")));
+        }
+        self.count_node()?;
+
+        let name = self.read_image_string()?.unwrap_or_default();
+        self.check_name_budget(&name)?;
+        let flag = self.read_u8()?;
+        let mut node = WzNode::new(name, WzValue::None);
+        match flag {
+            0x00 => node.value = WzValue::Null,
+            0x02 => node.value = WzValue::Short(self.read_i16()?),
+            0x03 => node.value = WzValue::Int(self.read_compressed_i32()?),
+            0x0B => node.value = WzValue::Bool(self.read_i16()? != 0),
+            0x04 => node.value = WzValue::Float(self.read_compressed_f32()?),
+            0x05 => node.value = WzValue::Double(self.read_f64()?),
+            0x08 => {
+                node.value = match self.read_image_string()? {
+                    Some(text) => WzValue::String(text),
+                    None => WzValue::Null,
+                };
+            }
+            0x09 => {
+                let length = self.read_i32()?;
+                if length < 0 {
+                    return Err(self.error(format!("확장 객체 길이가 음수다({length})")));
+                }
+                let end = self
+                    .pos
+                    .checked_add(
+                        usize::try_from(length)
+                            .map_err(|_| self.error("확장 객체 길이가 범위를 벗어났다"))?,
+                    )
+                    .ok_or_else(|| self.error("확장 객체 범위가 넘친다"))?;
+                self.parse_object(&mut node, depth + 1)?;
+                if self.pos != end {
+                    return Err(self.error(format!(
+                        "확장 객체를 다 읽었는데 위치가 다르다({:#x} != {end:#x})",
+                        self.pos
+                    )));
+                }
+            }
+            0x13 => node.value = WzValue::UInt(self.read_compressed_i32()? as u32),
+            0x14 => node.value = WzValue::Long(self.read_compressed_i64()?),
+            other => return Err(self.error(format!("알 수 없는 값 타입({other:#04x})"))),
+        }
+        parent.children.push(node);
+        Ok(())
+    }
+
+    fn check_name_budget(&self, name: &str) -> Result<()> {
+        if name.len() > MAX_STRING_BYTES {
+            return Err(self.error(format!("노드 이름이 상한을 넘는다({}바이트)", name.len())));
+        }
+        Ok(())
+    }
+
+    /// 원본 `ExtractImg`의 `Sound_DX8` 분기.
+    fn parse_sound(&mut self, node: &mut WzNode, depth: usize) -> Result<()> {
+        let version = self.read_u8()?;
+        if version == 1 && self.read_u8()? == 0x01 {
+            self.skip(2)?;
+            let entries = self.read_compressed_i32()?;
+            if entries < 0 {
+                return Err(self.error(format!("소리 속성 수가 음수다({entries})")));
+            }
+            let entries = usize::try_from(entries)
+                .map_err(|_| self.error("소리 속성 수가 범위를 벗어났다"))?;
+            self.check_entry_budget(entries)?;
+            for _ in 0..entries {
+                self.parse_value(node, depth + 1)?;
+            }
+        }
+
+        let data_length = self.read_compressed_i32()?;
+        let duration_ms = self.read_compressed_i32()?;
+        let sound_decl = self.read_u8()?;
+
+        let mut major = [0_u8; 16];
+        major.copy_from_slice(self.read(16)?);
+        let mut sub = [0_u8; 16];
+        sub.copy_from_slice(self.read(16)?);
+        let _fixed_size_samples = self.read_u8()?;
+        let _temporal_compression = self.read_u8()?;
+        let mut media_format = [0_u8; 16];
+        media_format.copy_from_slice(self.read(16)?);
+
+        let mut wave_format = None;
+        let mut mpeg_layer3 = false;
+        if sound_decl == 2 {
+            let format_length = self.read_compressed_i32()?;
+            if format_length < 0 {
+                return Err(self.error(format!("WAVEFORMATEX 길이가 음수다({format_length})")));
+            }
+            let mut format_data = self
+                .read(
+                    usize::try_from(format_length)
+                        .map_err(|_| self.error("WAVEFORMATEX 길이가 범위를 벗어났다"))?,
+                )?
+                .to_vec();
+            let (parsed, is_mpeg) = self.try_decrypt_wave_format(&mut format_data)?;
+            wave_format = Some(parsed);
+            mpeg_layer3 = is_mpeg;
+        }
+
+        if data_length < 0 {
+            return Err(self.error(format!("소리 데이터 길이가 음수다({data_length})")));
+        }
+        let data_offset =
+            u32::try_from(self.pos).map_err(|_| self.error("소리 오프셋이 4GB를 넘는다"))?;
+        node.value = WzValue::Sound(WzSound {
+            data_offset,
+            data_length,
+            duration_ms,
+            sound_decl,
+            media_major: major,
+            media_sub: sub,
+            media_format,
+            wave_format,
+            mpeg_layer3,
+        });
+        self.skip(
+            usize::try_from(data_length).map_err(|_| self.error("소리 길이가 범위를 벗어났다"))?,
+        )?;
+        Ok(())
+    }
+
+    /// 원본 `TryDecryptWaveFormatEx`: BMS→KMS→GMS 키로 시도해 그럴듯한 구조를 고른다.
+    ///
+    /// GMS v256부터 노드 이름과 WAVEFORMATEX가 **서로 다른 키**로 암호화되기 때문에
+    /// 파일 키와 별개로 세 키를 모두 시도한다.
+    fn try_decrypt_wave_format(&mut self, data: &mut [u8]) -> Result<(WzWaveFormat, bool)> {
+        for kind in [KeyKind::Bms, KeyKind::Kms, KeyKind::Gms] {
+            let mut candidate = data.to_vec();
+            self.cipher(kind)?.decrypt(&mut candidate)?;
+            let Some(format) = WzWaveFormat::parse(&candidate) else {
+                continue;
+            };
+            let length = candidate.len();
+            let mpeg_size = 18 + 12; // MPEGLAYER3WAVEFORMAT(30바이트)
+            let is_full = usize::from(format.extra_size) + 18 == length;
+            // KMST1185 우회: cbSize가 18인데 길이도 18인 MP3 헤더.
+            let is_mpeg_short = length == usize::from(format.extra_size)
+                && format.format_tag == WzWaveFormat::MPEGLAYER3;
+            if is_full || is_mpeg_short {
+                data.copy_from_slice(&candidate);
+                return Ok((format, length == mpeg_size));
+            }
+        }
+        Err(self.error("WAVEFORMATEX를 어떤 키로도 해독하지 못했다(BMS/KMS/GMS 모두 실패)"))
+    }
+
+    /// 원본 `ExtractLua`: `0x01` 플래그 + 길이 + 본문을 반복한다.
+    fn parse_lua(&mut self, root: &mut WzNode) -> Result<()> {
+        let mut text = String::new();
+        while self.pos < self.data.len() {
+            let flag = self.read_u8()?;
+            match flag {
+                0x01 => {
+                    let length = self.read_compressed_i32()?;
+                    if length < 0 {
+                        return Err(self.error(format!("Lua 길이가 음수다({length})")));
+                    }
+                    let mut body = self
+                        .read(
+                            usize::try_from(length)
+                                .map_err(|_| self.error("Lua 길이가 범위를 벗어났다"))?,
+                        )?
+                        .to_vec();
+                    let kind = self.key;
+                    self.cipher(kind)?.decrypt(&mut body)?;
+                    text.push_str(&String::from_utf8_lossy(&body));
+                }
+                other => return Err(self.error(format!("알 수 없는 Lua 플래그({other:#04x})"))),
+            }
+        }
+        root.value = WzValue::Lua(text);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::WzImage;
-    use crate::node::WzNode;
-
-    #[test]
-    fn counts_nodes_under_root() {
-        let mut root = WzNode::directory("Mob.img");
-        root.push(WzNode::int("100100", 1));
-        let image = WzImage::new("Mob.img", 16, 4, root);
-
-        assert_eq!(image.name, "Mob.img");
-        assert_eq!(image.node_count(), 2);
-        assert_eq!(image.compressed_size, 4);
-    }
-}
+mod tests;

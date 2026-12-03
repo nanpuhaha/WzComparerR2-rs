@@ -21,6 +21,204 @@ pub struct WzImageRef {
     pub hashed_offset: u32,
     /// 해시 오프셋 필드의 파일 위치(검증·디버깅용).
     pub hashed_offset_position: u32,
+    /// 이 이미지가 들어 있는 패키지 파일의 색인([`crate::WzPackage::files`]).
+    ///
+    /// 분할 WZ(`X.wz` + `X_000.wz`)와 `base.wz` + `Map2.wz` 병합에서는 이미지마다
+    /// 원본 파일이 다르므로, 오프셋만으로는 어느 파일에서 읽어야 하는지 알 수 없다.
+    pub file_index: u16,
+}
+
+/// `Canvas`(그림) 노드의 메타데이터.
+///
+/// 픽셀 자체는 여기 넣지 않는다(원본도 `Wz_Png`가 오프셋만 들고 있다가 필요할 때 zlib을 푼다).
+/// 픽셀 블록은 [`crate::image::WzImage::canvas_pixels`]로 꺼낸다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WzCanvas {
+    /// 폭.
+    pub width: i32,
+    /// 높이.
+    pub height: i32,
+    /// 원본 `Wz_TextureFormat` 값(`Wz_Png.Format`).
+    pub format: i32,
+    /// 크기 배율의 지수. 실제 배율은 `1 << scale`(0이면 1).
+    pub scale: i32,
+    /// 다중 페이지 수. 0이면 1페이지(KMST1186에서 도입).
+    pub pages: i32,
+    /// KMST1198에서 추가된 미해석 필드(원본 `Wz_Png.Unknown1`).
+    pub unknown1: i32,
+    /// 픽셀(zlib) 블록의 img 안 오프셋.
+    pub data_offset: u32,
+    /// 픽셀 블록 길이(압축 상태).
+    pub data_length: i32,
+}
+
+impl WzCanvas {
+    /// 실제 배율(원본 `Wz_Png.ActualScale`).
+    #[must_use]
+    pub const fn actual_scale(&self) -> i32 {
+        if self.scale > 0 { 1 << self.scale } else { 1 }
+    }
+
+    /// 실제 페이지 수(원본 `Wz_Png.ActualPages`).
+    #[must_use]
+    pub const fn actual_pages(&self) -> i32 {
+        if self.pages > 0 { self.pages } else { 1 }
+    }
+}
+
+/// WAVEFORMATEX(원본 `Interop.WAVEFORMATEX`, Pack=1, 18바이트).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WzWaveFormat {
+    /// 포맷 태그(`1`=PCM, `0x55`=MPEG Layer-3).
+    pub format_tag: u16,
+    /// 채널 수.
+    pub channels: u16,
+    /// 초당 샘플 수.
+    pub samples_per_sec: u32,
+    /// 초당 평균 바이트.
+    pub avg_bytes_per_sec: u32,
+    /// 블록 정렬.
+    pub block_align: u16,
+    /// 샘플당 비트.
+    pub bits_per_sample: u16,
+    /// 추가 바이트 수(`cbSize`).
+    pub extra_size: u16,
+}
+
+impl WzWaveFormat {
+    /// WAVE_FORMAT_PCM.
+    pub const PCM: u16 = 0x0001;
+    /// WAVE_FORMAT_MPEGLAYER3.
+    pub const MPEGLAYER3: u16 = 0x0055;
+
+    /// 18바이트 리틀엔디언 구조를 읽는다.
+    #[must_use]
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let data = bytes.get(..18)?;
+        Some(Self {
+            format_tag: u16::from_le_bytes([data[0], data[1]]),
+            channels: u16::from_le_bytes([data[2], data[3]]),
+            samples_per_sec: u32::from_le_bytes([data[4], data[5], data[6], data[7]]),
+            avg_bytes_per_sec: u32::from_le_bytes([data[8], data[9], data[10], data[11]]),
+            block_align: u16::from_le_bytes([data[12], data[13]]),
+            bits_per_sample: u16::from_le_bytes([data[14], data[15]]),
+            extra_size: u16::from_le_bytes([data[16], data[17]]),
+        })
+    }
+}
+
+/// `Sound_DX8` 노드의 메타데이터(원본 `Wz_Sound`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WzSound {
+    /// 오디오 데이터의 img 안 오프셋.
+    pub data_offset: u32,
+    /// 오디오 데이터 길이.
+    pub data_length: i32,
+    /// 재생 시간(ms).
+    pub duration_ms: i32,
+    /// 형식 선언 값(원본 `soundDecl`. 2면 WAVEFORMATEX가 뒤따른다).
+    pub sound_decl: u8,
+    /// `AM_MEDIA_TYPE.MajorType` 원시 16바이트.
+    pub media_major: [u8; 16],
+    /// `AM_MEDIA_TYPE.SubType` 원시 16바이트.
+    pub media_sub: [u8; 16],
+    /// `AM_MEDIA_TYPE.FormatType` 원시 16바이트.
+    pub media_format: [u8; 16],
+    /// 해독된 WAVEFORMATEX(없으면 `None`).
+    pub wave_format: Option<WzWaveFormat>,
+    /// WAVEFORMATEX 뒤에 MPEGLAYER3WAVEFORMAT(30바이트)가 붙어 있었는가.
+    pub mpeg_layer3: bool,
+}
+
+/// `RawData` 노드의 메타데이터(원본 `Wz_RawData`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WzRawData {
+    /// 데이터의 img 안 오프셋.
+    pub data_offset: u32,
+    /// 데이터 길이.
+    pub data_length: i32,
+}
+
+/// `Wz_SoundType`(원본 `Wz_Sound.SoundType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WzSoundType {
+    /// MP3 스트림.
+    Mp3,
+    /// PCM 웨이브.
+    Pcm,
+    /// 소리가 아니라 바이너리(원본의 `ms == 1000 && frequency == length` 예외).
+    Binary,
+    /// 미디어 타입을 해석하지 못했다.
+    Unknown,
+}
+
+/// `AM_MEDIA_TYPE.MajorType`의 `MEDIATYPE_Stream` 원시 바이트(LE GUID).
+const MEDIATYPE_STREAM: [u8; 16] = [
+    0x83, 0xeb, 0x36, 0xe4, 0x4f, 0x52, 0xce, 0x11, 0x9f, 0x53, 0x00, 0x20, 0xaf, 0x0b, 0xa7, 0x70,
+];
+/// `MEDIASUBTYPE_MPEG1Audio`.
+const MEDIASUBTYPE_MPEG1AUDIO: [u8; 16] = [
+    0x87, 0xeb, 0x36, 0xe4, 0x4f, 0x52, 0xce, 0x11, 0x9f, 0x53, 0x00, 0x20, 0xaf, 0x0b, 0xa7, 0x70,
+];
+/// `MEDIASUBTYPE_WAVE`.
+const MEDIASUBTYPE_WAVE: [u8; 16] = [
+    0x8b, 0xeb, 0x36, 0xe4, 0x4f, 0x52, 0xce, 0x11, 0x9f, 0x53, 0x00, 0x20, 0xaf, 0x0b, 0xa7, 0x70,
+];
+
+impl WzSound {
+    /// 원본 `Wz_Sound.SoundType` 판정.
+    #[must_use]
+    pub fn sound_type(&self) -> WzSoundType {
+        if self.media_major != MEDIATYPE_STREAM {
+            return WzSoundType::Unknown;
+        }
+        if self.media_sub == MEDIASUBTYPE_MPEG1AUDIO {
+            return WzSoundType::Mp3;
+        }
+        if self.media_sub != MEDIASUBTYPE_WAVE {
+            return WzSoundType::Unknown;
+        }
+        let Some(format) = self.wave_format else {
+            return WzSoundType::Unknown;
+        };
+        if self.mpeg_layer3 {
+            return WzSoundType::Mp3;
+        }
+        if format.format_tag != WzWaveFormat::PCM {
+            return WzSoundType::Unknown;
+        }
+        // 원본의 바이너리 예외: ms==1000 이고 주파수==데이터 길이.
+        if self.duration_ms == 1000
+            && i64::from(format.samples_per_sec) == i64::from(self.data_length)
+        {
+            WzSoundType::Binary
+        } else {
+            WzSoundType::Pcm
+        }
+    }
+
+    /// 채널 수(없으면 0).
+    #[must_use]
+    pub fn channels(&self) -> u16 {
+        self.wave_format.map_or(0, |format| format.channels)
+    }
+
+    /// 초당 샘플 수(없으면 0).
+    #[must_use]
+    pub fn frequency(&self) -> u32 {
+        self.wave_format.map_or(0, |format| format.samples_per_sec)
+    }
+}
+
+/// `Canvas#Video` 노드의 메타데이터(원본 `Wz_Video`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WzVideo {
+    /// 원본이 해석하지 않는 1바이트(그대로 보존).
+    pub unknown: u8,
+    /// MCV 데이터의 img 안 오프셋.
+    pub data_offset: u32,
+    /// 데이터 길이.
+    pub data_length: i32,
 }
 
 /// 노드가 들고 있는 값.
@@ -38,8 +236,12 @@ pub enum WzValue {
     Short(i16),
     /// 32비트 정수.
     Int(i32),
+    /// 부호 없는 32비트 정수(압축 uint32, 노드 값 `0x13`).
+    UInt(u32),
     /// 64비트 정수.
     Long(i64),
+    /// 참/거짓(노드 값 `0x0B`).
+    Bool(bool),
     /// 단정밀도 실수.
     Float(f32),
     /// 배정밀도 실수.
@@ -53,12 +255,27 @@ pub enum WzValue {
         /// y 성분.
         y: i32,
     },
+    /// 다각형(`Shape2D#Convex2D`)의 꼭짓점들.
+    Convex {
+        /// 꼭짓점 목록(원본 `Wz_Convex.Points`).
+        points: Vec<(i32, i32)>,
+    },
     /// UOL(다른 노드를 가리키는 경로).
     Uol(String),
     /// 원시 바이트(미디어·사운드 등).
     Raw(Vec<u8>),
     /// 아직 해제하지 않은 이미지 엔트리(내용은 WZ-05).
     Image(WzImageRef),
+    /// 그림(`Canvas`). 픽셀은 지연 해제.
+    Canvas(WzCanvas),
+    /// 소리(`Sound_DX8`). 데이터는 지연 추출.
+    Sound(WzSound),
+    /// 원시 데이터(`RawData`).
+    RawData(WzRawData),
+    /// 동영상(`Canvas#Video`).
+    Video(WzVideo),
+    /// `.lua` 이미지의 본문.
+    Lua(String),
     /// 디코드된 픽셀(비압축, RGBA8). 포맷 해석은 WZ-07에서 채운다.
     Pixels {
         /// 폭.
@@ -79,14 +296,22 @@ impl WzValue {
             Self::Null => "null",
             Self::Short(_) => "short",
             Self::Int(_) => "int",
+            Self::UInt(_) => "uint",
             Self::Long(_) => "long",
+            Self::Bool(_) => "bool",
             Self::Float(_) => "float",
             Self::Double(_) => "double",
             Self::String(_) => "string",
             Self::Vector { .. } => "vector",
+            Self::Convex { .. } => "convex",
             Self::Uol(_) => "uol",
             Self::Raw(_) => "raw",
             Self::Image(_) => "image",
+            Self::Canvas(_) => "canvas",
+            Self::Sound(_) => "sound",
+            Self::RawData(_) => "rawdata",
+            Self::Video(_) => "video",
+            Self::Lua(_) => "lua",
             Self::Pixels { .. } => "pixels",
         }
     }
@@ -275,6 +500,7 @@ mod tests {
             checksum: -7,
             hashed_offset: 0xdead_beef,
             hashed_offset_position: 0x80,
+            file_index: 0,
         };
         let node = WzNode::image("Mob.img", image.clone());
         assert_eq!(node.value.type_name(), "image");

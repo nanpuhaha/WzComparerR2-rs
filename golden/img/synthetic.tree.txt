@@ -1,0 +1,20 @@
+IMG Synthetic.img checksum=74653 key=KMS nodes=19
+Synthetic.img
+  int int=-1234
+  short short=-9
+  bool bool=true
+  float float=0.5
+  double double=2.5
+  string string="테스트 문자열"
+  uint uint=3000000000
+  long long=9000000000
+  null null
+  origin vector=(10,-20)
+  area convex=(0,0) (8,0) (0,8)
+  icon canvas=4x4 format=2 scale=0 pages=0 stored=76 bytes=64
+  sfx sound len=64 duration=500 type=Pcm channels=1 rate=8000
+  blob rawdata len=9
+  link uol="../origin"
+  info
+    z int=1
+    name string="info"

@@ -298,13 +298,13 @@ wcr-app/src/
 
 | ID | 기능 | 근거 | Rust | 난이도 | 주의 |
 |---|---|---|---|---|---|
-| WZ-01 | WZ 트리 열기(PKG1/PKG2), base.wz 병합, ext wz 자동탐지 | `WzLib/Wz_Structure.cs`, `Wz_File.cs`, `Wz_Directory.cs`, `Wz_Crypto.cs`, `Utilities/WzBinaryReader.cs`, `Utilities/PartialStream.cs`, `Compatibility/{WzOffsetCalc,WzVersionVerifier}.cs` | `wcr-wz::container` | M | 스트림 추상화(부분 읽기), encver 추정, PKG2 디렉터리는 WZ-04 프로파일 필요, 병합 시 노드 소유권 |
+| WZ-01 | WZ 트리 열기(PKG1/PKG2), base.wz 병합, ext wz 자동탐지, **분할 WZ**(`X.ini`+`X_000.wz`) 병합 | `WzLib/Wz_Structure.cs`(`LoadWzFolder`), `Wz_File.cs`(`MergeWzFile`), `Wz_Directory.cs`, `Wz_Crypto.cs`, `Utilities/WzBinaryReader.cs`, `Utilities/PartialStream.cs`, `Compatibility/{WzOffsetCalc,WzVersionVerifier}.cs` | `wcr-wz::container` | M | 스트림 추상화(부분 읽기), encver 추정, PKG2 디렉터리는 WZ-04 프로파일 필요, 병합 시 노드 소유권 → **파일별 `file_index` 필수**(이미지 오프셋은 파일 상대값), 분할 판단은 `IsKMST1125WzFormat`(엔트리에 이미지 없음 + `.ini`) |
 | WZ-02 | 암호 해제(AES/BMS·KMS·GMS, List.wz) | `Wz_Crypto.cs`, `Wz_CryptoKey` | `crypto::{aes,keys,listwz}` | M | IV/키 종류 판별 로직, List.wz XOR |
 | WZ-03 | 신형 암호(Snow2, ChaCha20) | `Cryptography/Snow2CryptoTransform.cs`, `ChaCha20CryptoTransform.cs` | `crypto::{snow2,chacha20}` | M | Snow2는 국산 암호(테이블 2개), ChaCha20은 RFC7539 |
 | WZ-04 | PKG2 헤더 해시/버전 프로파일(KMST1198/1199/1205/1208) | `Compatibility/*`, `Wz_Header.cs` | `profile.rs` | L | 버전별 해시 테이블 상수, 64bit 랜덤 헤더 |
-| WZ-05 | img 해제(zlib), 체크섬, hashed offset | `Wz_Image.cs` | `image.rs` | M | 체크섬 무시 옵션, 손상 img 처리 |
-| WZ-06 | 텍스트 포맷 img(XML 유사) | `Wz_Image.cs` `TextImageReaderV1/V2` | `image::text` | M | `<imgdir>`, `<vector>`, `<canvas>`, `<R4>` 등 타입 태그 |
-| WZ-07 | 텍스처 디코드(9종 + scale/form, 517 페이지) | `Wz_Png.cs` | `texture.rs` | L | BC7/DXT는 픽셀 정합 필요, BC7 w/h 4배수 마스킹 |
+| WZ-05 | img 해제(zlib), 체크섬, hashed offset | `Wz_Image.cs`, `Utilities/WzBinaryReader.cs`(`ReadImageObjectTypeName`/`ReadImageString`), `Wz_Png.cs`, `Wz_Sound.cs`, `Wz_Uol.cs`, `Wz_Convex.cs`, `Wz_RawData.cs`, `Wz_Video.cs`, `Utilities/ChunkedEncryptedInputStream.cs` | `wcr-wz::image` (+ `inflate.rs`) | M | 체크섬은 바이트 합 래핑 i32. 태그 문자열 `0x73`/`0x1B`, 노드 이름 `0x00`/`0x01`/`0x04`. **실제 캔버스에는 마지막 블록·adler가 생략된 zlib이 흔하다**(1x1 투명) → 부분 해제 + 기대 크기 검증. 픽셀·사운드는 지연 추출 |
+| WZ-06 | 텍스트 포맷 img(XML 유사) | `Wz_Image.cs` `TextImageReaderV1/V2`, `RawTextReader` | `image::text` | M | `<imgdir>`, `<vector>`, `<canvas>`, `<R4>` 등 타입 태그. V1은 `#Property`, V2는 `Root` 시그니처. 현재는 `Unsupported`로 명시 실패 |
+| WZ-07 | 텍스처 디코드(9종 + scale/form, 517 페이지) | `Wz_Png.cs` | `texture.rs` | L | BC7/DXT는 픽셀 정합 필요, BC7 w/h 4배수 마스킹. 코드표(`ARGB4444=1`…`RGBA32Float=4100`)와 비압축 크기식은 이식 완료, 픽셀 변환만 남음 |
 | WZ-08 | 사운드(MP3/PCM/Binary) | `Wz_Sound.cs` | `sound.rs` | S | MP3 헤더 파싱, wavefmt 합성 |
 | WZ-09 | MCV 비디오 파싱 | `Wz_Video.cs`, `Mcv_Types.cs` | `video.rs` | M | 알파 플레인, per-frame delay(ns) |
 | WZ-10 | MS v1/v2 컨테이너 | `Ms_File.cs`, `Ms_FileV2.cs`, `Ms_Image.cs`, `Ms_ImageV2.cs`, `Ms_Entry.cs` | `ms/` | L | v1=Snow2, v2=ChaCha20, keySalt/파일명 기반 |

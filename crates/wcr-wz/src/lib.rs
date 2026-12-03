@@ -12,10 +12,13 @@
 //!
 //! # 현재 상태
 //!
-//! WZ-01(PKG1 트리 열기·base.wz 병합·확장 WZ 자동탐지)이 실제로 동작한다.
-//! 키 판별(BMS/KMS/GMS), wz 버전/해시 버전 탐색, 이미지 오프셋 검증, 노드 이름 복호,
-//! 합성 픽스처 골든까지 포함한다. PKG2 디렉터리(WZ-04)·img 해제(WZ-05)·텍스처(WZ-07)는
-//! 명시적인 [`WzError::Unsupported`] 지점으로 남아 있다. 조용히 틀린 값을 돌려주는 스텁은 두지 않는다.
+//! * WZ-01(PKG1 트리 열기·base.wz 병합·확장 WZ 자동탐지)이 실제로 동작한다.
+//!   키 판별(BMS/KMS/GMS), wz 버전/해시 버전 탐색, 이미지 오프셋 검증, 노드 이름 복호,
+//!   KMST1125+ 분할 세트(`X.ini` + `X_000.wz`…) 병합, 합성 픽스처 골든까지 포함한다.
+//! * WZ-05(`.img` 파싱)가 실제로 동작한다: 태그별 노드 트리, 문자열 참조, 체크섬, zlib 픽셀 해제,
+//!   소리·다각형·UOL·RawData·동영상 메타데이터, `.lua` 본문.
+//! * PKG2 디렉터리(WZ-04)·텍스트 img(WZ-06)·픽셀 포맷 변환(WZ-07)은 명시적인
+//!   [`WzError::Unsupported`] 지점으로 남아 있다. 조용히 틀린 값을 돌려주는 스텁은 두지 않는다.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -23,6 +26,7 @@ pub mod container;
 pub mod crypto;
 pub mod error;
 pub mod image;
+pub mod inflate;
 pub mod ms;
 pub mod node;
 mod reader;
@@ -31,9 +35,14 @@ pub mod texture;
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]
+mod fixture_img;
+#[cfg(test)]
 mod golden_tests;
 
-pub use container::{LoadOptions, PackageKind, WzHeader, WzPackage};
+pub use container::{LoadOptions, PackageKind, WzHeader, WzPackage, WzSourceFile};
 pub use crypto::{DirCipher, KeyKind};
 pub use error::{Result, WzError};
-pub use node::{WzImageRef, WzNode, WzValue};
+pub use image::{WzImage, checksum_of};
+pub use node::{
+    WzCanvas, WzImageRef, WzNode, WzRawData, WzSound, WzSoundType, WzValue, WzVideo, WzWaveFormat,
+};

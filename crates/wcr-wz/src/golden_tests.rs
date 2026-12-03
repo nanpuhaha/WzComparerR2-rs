@@ -125,6 +125,7 @@ fn dump_base_merged() -> String {
         LoadOptions {
             use_base_wz: true,
             auto_detect_ext_files: true,
+            use_split_wz: true,
         },
     )
     .expect("open base");
@@ -152,6 +153,12 @@ fn regenerate_golden() {
     std::fs::write(dir.join("base_synthetic.bin"), &base).expect("write base");
     std::fs::write(dir.join("map2_synthetic.bin"), &ext).expect("write map2");
     std::fs::write(dir.join("base_merged.tree.txt"), dump_base_merged()).expect("write merged");
+
+    // WZ-05: 합성 `.img`(태그·값 종류 전체)와 기대 덤프.
+    let img_dir = golden_dir().join("..").join("img");
+    std::fs::create_dir_all(&img_dir).expect("img golden dir");
+    std::fs::write(img_dir.join("synthetic.bin"), build_img_fixture()).expect("write img");
+    std::fs::write(img_dir.join("synthetic.tree.txt"), dump_img_fixture()).expect("write img dump");
 }
 
 #[test]
@@ -186,6 +193,7 @@ fn golden_base_merge_matches() {
         LoadOptions {
             use_base_wz: true,
             auto_detect_ext_files: true,
+            use_split_wz: true,
         },
     )
     .expect("open base");
@@ -204,4 +212,92 @@ fn golden_files_live_in_repo() {
             .join("../../golden/wz")
             .is_dir()
     );
+}
+
+// ---------------------------------------------------------------------------
+// WZ-05: 합성 `.img` 골든
+// ---------------------------------------------------------------------------
+
+/// WZ-05 골든 픽스처를 만든다(모든 태그·값 종류를 한 번씩 지나간다).
+fn build_img_fixture() -> Vec<u8> {
+    use crate::fixture_img::{ImgBuilder, ImgValue};
+
+    let pixels: Vec<u8> = (0..4 * 4 * 4).map(|index| (index * 7) as u8).collect();
+    let samples: Vec<u8> = (0..64).map(|index| (255 - index) as u8).collect();
+    let raw = b"raw-bytes";
+
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        ("int", ImgValue::Int(-1234)),
+        ("short", ImgValue::Short(-9)),
+        ("bool", ImgValue::Bool(true)),
+        ("float", ImgValue::Float(0.5)),
+        ("double", ImgValue::Double(2.5)),
+        ("string", ImgValue::String("테스트 문자열")),
+        ("uint", ImgValue::UInt(3_000_000_000)),
+        ("long", ImgValue::Long(9_000_000_000)),
+        ("null", ImgValue::Null),
+        ("origin", ImgValue::Vector(10, -20)),
+        ("area", ImgValue::Convex(vec![(0, 0), (8, 0), (0, 8)])),
+        (
+            "icon",
+            ImgValue::Canvas {
+                width: 4,
+                height: 4,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &pixels,
+            },
+        ),
+        (
+            "sfx",
+            ImgValue::Sound {
+                duration_ms: 500,
+                samples: &samples,
+            },
+        ),
+        ("blob", ImgValue::RawData(raw)),
+        ("link", ImgValue::Uol("../origin")),
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("z", ImgValue::Int(1)),
+                ("name", ImgValue::String("info")),
+            ]),
+        ),
+    ]);
+    builder.finish()
+}
+
+fn dump_img_fixture() -> String {
+    let bytes = build_img_fixture();
+    let image = crate::image::WzImage::parse(
+        "Synthetic.img",
+        0,
+        Some(crate::image::checksum_of(&bytes)),
+        bytes,
+        KeyKind::Kms,
+    )
+    .expect("합성 img 파싱");
+    crate::fixture::dump_image(&image)
+}
+
+#[test]
+fn golden_img_fixture_matches() {
+    let dir = golden_dir().join("..").join("img");
+    let bytes = std::fs::read(dir.join("synthetic.bin")).expect("골든 img 픽스처가 없다");
+    let expected =
+        std::fs::read_to_string(dir.join("synthetic.tree.txt")).expect("골든 img 덤프가 없다");
+
+    let image = crate::image::WzImage::parse(
+        "Synthetic.img",
+        0,
+        Some(crate::image::checksum_of(&bytes)),
+        bytes,
+        KeyKind::Kms,
+    )
+    .expect("골든 img 파싱");
+
+    assert_eq!(crate::fixture::dump_image(&image), expected);
 }

@@ -280,6 +280,84 @@ pub(crate) fn write_temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
     path
 }
 
+/// 이미지 트리를 결정적인 텍스트로 덤프한다(골든 비교용).
+pub(crate) fn dump_image(image: &crate::image::WzImage) -> String {
+    use crate::node::WzValue;
+
+    let mut out = format!(
+        "IMG {} checksum={} key={} nodes={}\n",
+        image.name,
+        image.checksum,
+        image.key_kind.label(),
+        image.node_count()
+    );
+    fn walk(image: &crate::image::WzImage, node: &WzNode, depth: usize, out: &mut String) {
+        let indent = "  ".repeat(depth);
+        let text = match &node.value {
+            WzValue::None => String::new(),
+            WzValue::Null => " null".to_owned(),
+            WzValue::Short(v) => format!(" short={v}"),
+            WzValue::Int(v) => format!(" int={v}"),
+            WzValue::UInt(v) => format!(" uint={v}"),
+            WzValue::Long(v) => format!(" long={v}"),
+            WzValue::Bool(v) => format!(" bool={v}"),
+            WzValue::Float(v) => format!(" float={v}"),
+            WzValue::Double(v) => format!(" double={v}"),
+            WzValue::String(v) => format!(" string={}", short_text(v)),
+            WzValue::Vector { x, y } => format!(" vector=({x},{y})"),
+            WzValue::Convex { points } => {
+                let joined: Vec<String> =
+                    points.iter().map(|(x, y)| format!("({x},{y})")).collect();
+                format!(" convex={}", joined.join(" "))
+            }
+            WzValue::Uol(v) => format!(" uol={}", short_text(v)),
+            WzValue::Canvas(canvas) => {
+                let bytes = image
+                    .canvas_pixels(canvas)
+                    .map_or_else(|err| format!("ERR({err})"), |raw| raw.len().to_string());
+                format!(
+                    " canvas={}x{} format={} scale={} pages={} stored={} bytes={bytes}",
+                    canvas.width,
+                    canvas.height,
+                    canvas.format,
+                    canvas.scale,
+                    canvas.pages,
+                    canvas.data_length
+                )
+            }
+            WzValue::Sound(sound) => format!(
+                " sound len={} duration={} type={:?} channels={} rate={}",
+                sound.data_length,
+                sound.duration_ms,
+                sound.sound_type(),
+                sound.channels(),
+                sound.frequency()
+            ),
+            WzValue::RawData(data) => format!(" rawdata len={}", data.data_length),
+            WzValue::Video(video) => format!(" video len={}", video.data_length),
+            WzValue::Lua(code) => format!(" lua={}", short_text(code)),
+            WzValue::Raw(bytes) => format!(" raw={}bytes", bytes.len()),
+            WzValue::Image(image) => format!(" image size={}", image.size),
+            WzValue::Pixels { width, height, .. } => format!(" pixels={width}x{height}"),
+        };
+        out.push_str(&format!("{indent}{}{text}\n", node.name));
+        for child in &node.children {
+            walk(image, child, depth + 1, out);
+        }
+    }
+    walk(image, &image.root, 0, &mut out);
+    out
+}
+
+fn short_text(text: &str) -> String {
+    if text.chars().count() > 40 {
+        let head: String = text.chars().take(40).collect();
+        format!("\"{head}…\"")
+    } else {
+        format!("\"{text}\"")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -428,6 +506,7 @@ mod tests {
             LoadOptions {
                 use_base_wz: true,
                 auto_detect_ext_files: true,
+                use_split_wz: true,
             },
         )
         .expect("open base");
