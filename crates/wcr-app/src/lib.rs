@@ -20,14 +20,18 @@
 
 pub mod access;
 pub mod app;
+pub mod dialog;
 pub mod document;
 pub mod fixture;
 pub mod fonts;
 pub mod path;
+pub mod settings;
 pub mod state;
 pub mod tabs;
 
 pub use app::WcrApp;
+pub use dialog::{DialogMode, FileDialog};
 pub use document::{Document, DocumentKind, UolInfo};
 pub use path::{NodePath, PathStep};
+pub use settings::{LayoutFractions, Settings};
 pub use state::{AppState, CanvasPreview, SelectionInfo};

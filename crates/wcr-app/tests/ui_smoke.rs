@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui_kittest::Harness;
 use kittest::Queryable as _;
-use wcr_app::{AppState, WcrApp};
+use wcr_app::{AppState, DocumentKind, Settings, WcrApp};
 use wcr_wz::testkit;
 
 // ---------------------------------------------------------------------------
@@ -521,4 +521,264 @@ fn compare_panel_has_no_unnamed_inputs() {
     harness.get_by_label("차이 계산").click();
     harness.run();
     assert!(!harness.state().differences.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// APP-02: 파일/폴더 대화상자 · 최근 문서 · 설정 복원
+// ---------------------------------------------------------------------------
+
+#[test]
+fn file_dialog_opens_a_wz_from_the_toolbar() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(None);
+    // 대화상자는 "지금 문서 → 최근 문서 → 현재 폴더" 순으로 시작 위치를 고른다.
+    harness.state_mut().state_mut().settings.recent = vec![path.clone()];
+    harness.run();
+
+    harness.get_by_label("파일 열기…").click();
+    harness.run();
+    assert!(
+        harness.state().state().dialog.is_open(),
+        "대화상자가 열려야 한다"
+    );
+    assert_eq!(
+        harness.state().state().dialog.dir(),
+        path.parent().expect("부모 폴더")
+    );
+
+    harness.get_by_label("String.wz").click();
+    harness.run();
+    harness.get_by_label("이 파일 열기").click();
+    harness.run();
+
+    assert!(!harness.state().state().dialog.is_open());
+    assert!(harness.state().state().document().is_some());
+    assert!(harness.state().status().contains("열림"));
+}
+
+#[test]
+fn folder_dialog_opens_a_folder_layout_document() {
+    let (_fixture, path) = Fixture::wz();
+    let folder = path.parent().expect("부모 폴더").to_path_buf();
+    let mut harness = app_harness(None);
+    harness.state_mut().state_mut().settings.recent = vec![path.clone()];
+    harness.run();
+
+    harness.get_by_label("폴더 열기…").click();
+    harness.run();
+    harness.get_by_label("이 폴더 열기").click();
+    harness.run();
+
+    let kind = harness
+        .state()
+        .state()
+        .document()
+        .map(wcr_app::Document::kind);
+    assert_eq!(kind, Some(DocumentKind::Folder));
+    assert_eq!(
+        harness
+            .state()
+            .state()
+            .document()
+            .map(wcr_app::Document::path),
+        Some(folder.as_path())
+    );
+}
+
+#[test]
+fn opening_a_document_adds_it_to_recent_and_shows_it_on_the_start_screen() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(None);
+    harness.run();
+
+    harness.state_mut().state_mut().open_path_input = path.display().to_string();
+    harness.get_by_label("열기").click();
+    harness.run();
+
+    assert_eq!(
+        harness.state().state().recent(),
+        std::slice::from_ref(&path)
+    );
+
+    // 문서를 닫고(새 상태) 최근 문서 버튼이 시작 화면에 보이는지 확인한다.
+    let mut state = AppState::empty();
+    state.settings.recent = vec![path.clone()];
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::wz_tree::show(ui, state),
+            state,
+        );
+    harness.run();
+    let label = format!("최근: {}", path.display());
+    harness.get_by_label(&label).click();
+    harness.run();
+    assert!(harness.state().document().is_some());
+}
+
+#[test]
+fn recent_documents_can_be_cleared() {
+    let (_fixture, path) = Fixture::wz();
+    let mut app = WcrApp::demo();
+    app.open_path(&path).expect("열기");
+    app.state_mut().clear_recent();
+    assert!(app.state().recent().is_empty());
+    assert!(app.status().contains("비웠다"));
+}
+
+#[test]
+fn settings_are_saved_and_restored_across_restarts() {
+    let (_fixture, path) = Fixture::wz();
+    let settings_path = path.parent().expect("부모").join("settings.txt");
+
+    let mut app = WcrApp::with_settings_path(&settings_path);
+    app.open_path(&path).expect("열기");
+    app.state_mut().set_volume(0.25);
+    app.save_settings();
+    assert!(settings_path.is_file(), "설정 파일이 쓰여야 한다");
+
+    let restored = WcrApp::with_settings_path(&settings_path);
+    assert_eq!(restored.state().recent(), std::slice::from_ref(&path));
+    assert!((restored.state().audio.volume() - 0.25).abs() < 1e-3);
+
+    // 패널 비율도 왕복한다.
+    let mut fractions = restored.state().settings.layout;
+    fractions.left = 0.6;
+    let dock = wcr_app::app::default_layout_with(fractions);
+    let captured = wcr_app::app::capture_layout(&dock);
+    assert!((captured.left - 0.6).abs() < 1e-3);
+}
+
+// ---------------------------------------------------------------------------
+// EXP-02: PNG 내보내기
+// ---------------------------------------------------------------------------
+
+#[test]
+fn png_export_writes_a_valid_file_from_the_viewer() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(Some(&path));
+    {
+        let state = harness.state_mut().state_mut();
+        state.export_dir = path.parent().expect("부모").join("export");
+        state.expand_all();
+    }
+    harness.run();
+
+    harness.get_by_label("icon").click();
+    harness.run();
+    assert!(harness.query_by_label("PNG로 저장").is_some());
+
+    harness.get_by_label("PNG로 저장").click();
+    harness.run();
+
+    let written = harness
+        .state()
+        .state()
+        .last_export
+        .clone()
+        .expect("PNG 파일");
+    assert_eq!(
+        written.extension().and_then(|ext| ext.to_str()),
+        Some("png")
+    );
+    let bytes = std::fs::read(&written).expect("파일 읽기");
+    assert_eq!(
+        &bytes[0..8],
+        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+    );
+    // IHDR: 폭·높이(빅엔디언)는 픽스처 아이콘의 8×8.
+    assert_eq!(&bytes[12..16], b"IHDR");
+    assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 8);
+    assert_eq!(u32::from_be_bytes(bytes[20..24].try_into().unwrap()), 8);
+}
+
+// ---------------------------------------------------------------------------
+// MAP-11: 사운드 재생 컨트롤
+// ---------------------------------------------------------------------------
+
+#[test]
+fn sound_play_pause_stop_changes_engine_state() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(Some(&path));
+    harness.state_mut().state_mut().expand_all();
+    harness.run();
+
+    harness.get_by_label("sfx").click();
+    harness.run();
+    assert!(harness.query_by_label("재생").is_some());
+    assert!(
+        harness
+            .query_by_label("오디오 출력 장치 없음 — 무음 모드(재생 상태만 진행합니다)")
+            .is_some(),
+        "장치가 없다는 안내가 보여야 한다"
+    );
+
+    harness.get_by_label("재생").click();
+    harness.run();
+    assert_eq!(
+        harness.state().state().audio.state(),
+        wcr_render::audio::PlaybackState::Playing
+    );
+    assert!(harness.state().state().audio.clip().is_some());
+
+    harness.get_by_label("일시정지").click();
+    harness.run();
+    assert_eq!(
+        harness.state().state().audio.state(),
+        wcr_render::audio::PlaybackState::Paused
+    );
+
+    harness.get_by_label("정지").click();
+    harness.run();
+    assert_eq!(
+        harness.state().state().audio.state(),
+        wcr_render::audio::PlaybackState::Stopped
+    );
+    assert_eq!(harness.state().state().audio.position_ms(), 0);
+}
+
+#[test]
+fn settings_default_volume_is_used_for_the_engine() {
+    let settings = Settings {
+        volume: 0.4,
+        ..Settings::default()
+    };
+    let state = AppState::with_settings(settings, None);
+    assert!((state.audio.volume() - 0.4).abs() < 1e-3);
+}
+
+// ---------------------------------------------------------------------------
+// 새 위젯의 접근성(대화상자·뷰어 사운드 컨트롤)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn dialog_and_viewer_controls_have_no_unnamed_inputs() {
+    let (_fixture, path) = Fixture::wz();
+    let mut state = state_with(Some(&path));
+    state.expand_all();
+    state.open_dialog(wcr_app::DialogMode::OpenFile);
+    state.export_dir = path.parent().expect("부모").join("export");
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 900.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| {
+                wcr_app::tabs::wz_tree::show(ui, state);
+                wcr_app::tabs::viewer::show(ui, state);
+                let _ = wcr_app::dialog::show(ui, &mut state.dialog);
+            },
+            state,
+        );
+    harness.run();
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "{:?}",
+        harness.unnamed_widgets()
+    );
+
+    harness.get_by_label("sfx").click();
+    harness.run();
+    assert!(harness.unnamed_widgets().is_empty());
 }

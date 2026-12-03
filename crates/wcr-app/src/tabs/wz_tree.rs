@@ -42,10 +42,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     });
     state.ensure_expanded_images();
 
+    if state.document.is_none() {
+        start_screen(ui, state);
+        return;
+    }
     let Some(document) = state.document.as_ref() else {
-        ui.add_space(6.0);
-        ui.label("문서를 열지 않았습니다.");
-        ui.weak("위 도구 모음의 경로 칸에 .wz·.ms 파일이나 폴더 경로를 넣고 '열기'를 누르세요.");
         return;
     };
 
@@ -82,6 +83,40 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     }
     if let Some(path) = clicked {
         state.select(&path);
+    }
+}
+
+/// 문서를 열지 않았을 때: 안내 + 최근 문서(APP-02).
+fn start_screen(ui: &mut Ui, state: &mut AppState) {
+    ui.add_space(6.0);
+    ui.label("문서를 열지 않았습니다.");
+    ui.weak("도구 모음의 '파일 열기…'·'폴더 열기…'를 누르거나, 경로 칸에 .wz·.ms 파일이나 폴더 경로를 넣고 '열기'를 누르세요.");
+    ui.add_space(10.0);
+
+    let recent: Vec<std::path::PathBuf> = state.recent().to_vec();
+    if recent.is_empty() {
+        ui.weak("최근에 연 문서가 없습니다.");
+        return;
+    }
+
+    ui.heading("최근 문서");
+    let mut open: Option<std::path::PathBuf> = None;
+    for path in &recent {
+        if ui
+            .button(format!("최근: {}", path.display()))
+            .on_hover_text(path.display().to_string())
+            .clicked()
+        {
+            open = Some(path.clone());
+        }
+    }
+    if ui.button("최근 문서 비우기").clicked() {
+        state.clear_recent();
+    }
+    if let Some(path) = open
+        && let Err(error) = state.open_path(&path)
+    {
+        state.status = format!("최근 문서를 열지 못했다: {error}");
     }
 }
 

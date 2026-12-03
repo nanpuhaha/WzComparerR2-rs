@@ -9,13 +9,17 @@ use std::path::{Path, PathBuf};
 
 use egui::TextureHandle;
 use wcr_core::{Difference, StringLinker};
-use wcr_render::{Scene, SceneLayer};
+use wcr_render::Scene;
+use wcr_render::SceneLayer;
+use wcr_render::audio::{AudioClip, AudioEngine, AudioFormat};
 use wcr_wz::texture::decode::DecodedPixels;
 use wcr_wz::{WzCanvas, WzNode, WzSound, WzSoundType, WzValue};
 
+use crate::dialog::{DialogMode, FileDialog};
 use crate::document::{Document, UolInfo};
 use crate::fixture;
 use crate::path::NodePath;
+use crate::settings::Settings;
 
 /// 미리보기 텍스처 이름 접두(진단용).
 const PREVIEW_TEXTURE_PREFIX: &str = "wcr-canvas:";
@@ -107,6 +111,14 @@ pub struct AppState {
     pub only_changes: bool,
     /// 미리보기 씬 그래프(MAP-01). 렌더 계층과의 연결 지점을 보여 준다.
     pub scene: Scene,
+    /// 저장된 설정(최근 문서·패널 비율·창 크기·볼륨).
+    pub settings: Settings,
+    /// 설정 파일 경로(`None`이면 디스크를 건드리지 않는다 — 테스트·데모).
+    pub settings_path: Option<PathBuf>,
+    /// 파일/폴더 열기 대화상자(APP-02).
+    pub dialog: FileDialog,
+    /// 사운드 재생 엔진(MAP-11).
+    pub audio: AudioEngine,
 }
 
 impl AppState {
@@ -136,7 +148,36 @@ impl AppState {
             differences: Vec::new(),
             only_changes: true,
             scene: demo_scene(),
+            settings: Settings::default(),
+            settings_path: None,
+            dialog: FileDialog::new(),
+            audio: AudioEngine::new(),
         }
+    }
+
+    /// 저장된 설정으로 상태를 만든다.
+    ///
+    /// `settings_path`가 있으면 이후 열기·최근 비우기·종료에서 그 파일에 저장한다.
+    /// 테스트는 임시 경로를, 데모는 `None`을 준다(디스크를 건드리지 않는다).
+    #[must_use]
+    pub fn with_settings(settings: Settings, settings_path: Option<PathBuf>) -> Self {
+        let mut state = Self::empty();
+        if let Some(dir) = &settings.export_dir {
+            state.export_dir = dir.clone();
+        }
+        state.audio.set_volume(settings.volume);
+        state.only_changes = settings.only_changes;
+        state.settings = settings;
+        state.settings_path = settings_path;
+        state
+    }
+
+    /// 기본 설정 파일을 읽어 상태를 만든다(없으면 기본값).
+    #[must_use]
+    pub fn load_default() -> Self {
+        let path = Settings::default_path();
+        let settings = Settings::load(&path);
+        Self::with_settings(settings, Some(path))
     }
 
     /// 스타터 데모 상태(비교 탭만 데모 트리로 채워져 있다).
@@ -171,6 +212,9 @@ impl AppState {
         self.preview_error = None;
         self.last_export = None;
         self.status = summary;
+        // 최근 문서(APP-02): 열린 것만 남긴다. 저장에 실패해도 여는 일은 계속된다.
+        self.settings.push_recent(path);
+        self.save_settings();
         Ok(())
     }
 
@@ -196,6 +240,14 @@ impl AppState {
 
     /// 노드를 선택한다(조상은 펼치고, 이미지 노드면 열어 둔다).
     pub fn select(&mut self, path: &NodePath) {
+        // 재생 중인 소리가 다른 노드의 것이면 멈춘다(엉뚱한 소리가 계속 나지 않게).
+        if self
+            .audio
+            .clip_key()
+            .is_some_and(|key| key != path.key().as_str())
+        {
+            self.audio.stop();
+        }
         for depth in 0..=path.len() {
             self.expanded.insert(path.prefix(depth));
         }
@@ -570,6 +622,187 @@ impl AppState {
         self.last_export = Some(target.clone());
         self.status = format!("사운드를 저장했다: {}", target.display());
         Ok(target)
+    }
+
+    /// 최근 연 문서(최신이 앞).
+    #[must_use]
+    pub fn recent(&self) -> &[PathBuf] {
+        &self.settings.recent
+    }
+
+    /// 최근 목록을 비우고 저장한다.
+    pub fn clear_recent(&mut self) {
+        self.settings.clear_recent();
+        self.save_settings();
+        self.status = "최근 문서 목록을 비웠다".to_owned();
+    }
+
+    /// 설정을 파일에 저장한다(경로가 없으면 메모리에만 둔다).
+    ///
+    /// 볼륨·비교 옵션·내보내기 폴더는 화면 상태가 정본이므로 저장 직전에 옮겨 담는다.
+    pub fn save_settings(&mut self) {
+        self.settings.volume = self.audio.volume();
+        self.settings.only_changes = self.only_changes;
+        self.settings.export_dir = Some(self.export_dir.clone());
+        let Some(path) = self.settings_path.clone() else {
+            return;
+        };
+        if let Err(error) = self.settings.save(&path) {
+            self.status = format!("설정을 저장하지 못했다: {error}");
+        }
+    }
+
+    /// 파일/폴더 대화상자를 연다(지금 문서 → 최근 문서 → 현재 폴더 순으로 시작 위치).
+    pub fn open_dialog(&mut self, mode: DialogMode) {
+        let start = self
+            .document()
+            .map(|document| document.path().to_path_buf())
+            .or_else(|| self.settings.recent.first().cloned())
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        self.dialog.open(mode, &start);
+    }
+
+    /// 대화상자가 고른 경로를 연다. 성공하면 대화상자를 닫는다.
+    ///
+    /// # Errors
+    ///
+    /// [`AppState::open_path`]와 같은 메시지(실패하면 대화상자는 열린 채로 오류를 보여 준다).
+    pub fn confirm_dialog(&mut self) -> Result<(), String> {
+        let Some(path) = self.dialog.confirm() else {
+            return Err("열 파일이나 폴더를 고르세요".to_owned());
+        };
+        match self.open_path(&path) {
+            Ok(()) => {
+                self.dialog.close();
+                Ok(())
+            }
+            Err(error) => {
+                self.dialog.report_error(format!("열지 못했다: {error}"));
+                self.status = format!("열기 실패: {error}");
+                Err(error)
+            }
+        }
+    }
+
+    /// 선택한 캔버스를 `export_dir/<경로>.png`로 저장한다(EXP-02).
+    ///
+    /// RGBA8 디코드 결과를 [`wcr_core::export::encode_rgba8`]로 PNG 인코드한다.
+    ///
+    /// # Errors
+    ///
+    /// 캔버스가 아니거나, 디코드·인코드·파일 쓰기가 실패하면 메시지.
+    pub fn export_selected_canvas_png(&mut self) -> Result<PathBuf, String> {
+        let path = self
+            .selected
+            .clone()
+            .ok_or_else(|| "선택된 노드가 없다".to_owned())?;
+        let canvas = self
+            .document
+            .as_ref()
+            .and_then(|document| document.canvas_at(&path))
+            .ok_or_else(|| "캔버스 노드가 아니다".to_owned())?;
+
+        let pixels = {
+            let document = self
+                .document
+                .as_mut()
+                .ok_or_else(|| "문서가 없다".to_owned())?;
+            let image = document.open_image_for(&path)?;
+            image
+                .decode_canvas(&canvas)
+                .map_err(|err| format!("캔버스를 디코드하지 못했다: {err}"))?
+        };
+        let bytes = wcr_core::export::encode_rgba8(pixels.width, pixels.height, &pixels.rgba8)
+            .map_err(|err| format!("PNG를 만들지 못했다: {err}"))?;
+
+        std::fs::create_dir_all(&self.export_dir)
+            .map_err(|err| format!("저장 폴더를 만들지 못했다: {err}"))?;
+        let stem = sanitize_file_stem(&path.display());
+        let target = self.export_dir.join(format!("{stem}.png"));
+        std::fs::write(&target, &bytes).map_err(|err| format!("PNG를 저장하지 못했다: {err}"))?;
+
+        self.last_export = Some(target.clone());
+        self.status = format!(
+            "PNG를 저장했다: {} ({}×{}, {}바이트)",
+            target.display(),
+            pixels.width,
+            pixels.height,
+            bytes.len()
+        );
+        Ok(target)
+    }
+
+    /// 선택한 사운드 노드를 재생한다(MAP-11).
+    ///
+    /// 같은 노드의 클립이 이미 올라와 있으면 이어서 재생한다. 다른 노드면 추출·디코드해 교체한다.
+    ///
+    /// # Errors
+    ///
+    /// 사운드 노드가 아니거나, 추출·디코드·백엔드 호출이 실패하면 메시지.
+    pub fn play_selected_sound(&mut self) -> Result<(), String> {
+        let path = self
+            .selected
+            .clone()
+            .ok_or_else(|| "선택된 노드가 없다".to_owned())?;
+        let key = path.key();
+        if self.audio.clip_key() != Some(key.as_str()) {
+            let clip = self.sound_clip(&path)?;
+            self.audio.load(key, clip)?;
+        }
+        self.audio.play()?;
+        self.status = format!("사운드: {}", self.audio.status_text());
+        Ok(())
+    }
+
+    /// 사운드를 일시정지한다(재생 중이 아니면 아무 것도 하지 않는다).
+    pub fn pause_sound(&mut self) {
+        if let Err(error) = self.audio.pause() {
+            self.status = format!("일시정지 실패: {error}");
+            return;
+        }
+        self.status = format!("사운드: {}", self.audio.status_text());
+    }
+
+    /// 사운드를 정지한다(위치 0).
+    pub fn stop_sound(&mut self) {
+        self.audio.stop();
+        self.status = format!("사운드: {}", self.audio.status_text());
+    }
+
+    /// 볼륨을 바꾼다(0.0~1.0).
+    pub fn set_volume(&mut self, volume: f32) {
+        self.audio.set_volume(volume);
+        self.settings.volume = self.audio.volume();
+    }
+
+    /// 프레임 시간만큼 재생 위치를 진행시킨다(UI가 매 프레임 호출).
+    pub fn tick_audio(&mut self, delta: std::time::Duration) {
+        self.audio.tick(delta);
+    }
+
+    /// 노드의 사운드를 재생 가능한 클립으로 만든다(`Sound_DX8` 추출 → 포맷 판정).
+    fn sound_clip(&mut self, path: &NodePath) -> Result<AudioClip, String> {
+        let sound = self
+            .document
+            .as_ref()
+            .and_then(|document| document.sound_at(path))
+            .ok_or_else(|| "사운드 노드가 아니다".to_owned())?;
+        let extracted = {
+            let document = self
+                .document
+                .as_mut()
+                .ok_or_else(|| "문서가 없다".to_owned())?;
+            let image = document.open_image_for(path)?;
+            image
+                .extract_sound(&sound)
+                .map_err(|err| format!("사운드를 추출하지 못했다: {err}"))?
+        };
+        let format = match extracted.kind {
+            WzSoundType::Mp3 => AudioFormat::Mp3,
+            WzSoundType::Pcm => AudioFormat::Wav,
+            WzSoundType::Binary | WzSoundType::Unknown => AudioFormat::Other,
+        };
+        Ok(AudioClip::new(path.display(), format, extracted.bytes))
     }
 
     /// 비교를 다시 계산한다(스타터 데모 트리).

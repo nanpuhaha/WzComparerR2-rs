@@ -41,8 +41,11 @@ const MOB_ICON_PIXELS: [u8; 8 * 8 * 4] = make_icon_pixels();
 const ITEM_ICON_PIXELS: [u8; 2 * 2 * 4] = [
     10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 0, 0, 0, 0, 255,
 ];
-/// `Mob.img/sfx`의 PCM 샘플.
-const MOB_SAMPLES: [u8; 32] = make_samples();
+/// `Mob.img/sfx`의 PCM 샘플(8kHz 8비트 모노 480,000샘플 = 60초).
+///
+/// 앱의 재생 상태 테스트는 `egui_kittest`가 여러 프레임을 돌린 뒤에도 "재생 중"이어야 한다.
+/// 짧은 소리는 첫 프레임들에서 끝나 버려 상태를 관찰할 수 없다.
+static MOB_SAMPLES: [u8; 480_000] = make_samples();
 
 /// 컴파일 시점에 8x8 아이콘 픽셀을 만든다.
 const fn make_icon_pixels() -> [u8; 8 * 8 * 4] {
@@ -63,11 +66,11 @@ const fn make_icon_pixels() -> [u8; 8 * 8 * 4] {
     pixels
 }
 
-/// 컴파일 시점에 PCM 샘플을 만든다.
-const fn make_samples() -> [u8; 32] {
-    let mut samples = [0_u8; 32];
+/// 컴파일 시점에 PCM 샘플을 만든다(톱니 파형).
+const fn make_samples() -> [u8; 480_000] {
+    let mut samples = [0_u8; 480_000];
     let mut index = 0;
-    while index < 32 {
+    while index < 480_000 {
         samples[index] = (index as u8).wrapping_mul(7);
         index += 1;
     }
@@ -162,7 +165,7 @@ fn build_mob_image() -> Vec<u8> {
         (
             "sfx",
             ImgValue::Sound {
-                duration_ms: 120,
+                duration_ms: 60_000,
                 samples: &MOB_SAMPLES,
             },
         ),
