@@ -1,0 +1,1 @@
+{"source":"String.wz","query":"이름 포함 \"달팽\" · 값 종류 전체 · 이미지 내부 포함","count":2,"results":[{"path":"Mob.img/100100","indices":[0,0],"type":"string","value":"달팽이"},{"path":"Mob.img/100101","indices":[0,1],"type":"string","value":"파란 달팽이"}]}

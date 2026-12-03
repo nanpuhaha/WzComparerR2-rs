@@ -26,6 +26,6 @@ pub mod tooltip;
 pub use compare::{Difference, DifferenceKind, diff};
 pub use error::{CoreError, Result};
 pub use export::{PngError, encode_rgba8};
-pub use query::NodeQuery;
+pub use query::{CompiledQuery, NodeQuery, QuerySpec, SearchHit, TextPattern, ValueKind};
 pub use string_linker::StringLinker;
 pub use tooltip::{Block, Color, Document, Span};

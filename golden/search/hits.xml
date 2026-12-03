@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<wcr-search source="String.wz" query="이름 포함 &quot;달팽&quot; · 값 종류 전체 · 이미지 내부 포함" count="2">
+  <hit path="Mob.img/100100" indices="0,0" type="string">달팽이</hit>
+  <hit path="Mob.img/100101" indices="0,1" type="string">파란 달팽이</hit>
+</wcr-search>

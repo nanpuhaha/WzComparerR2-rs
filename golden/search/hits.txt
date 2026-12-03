@@ -1,0 +1,5 @@
+출처	String.wz
+질의	이름 포함 "달팽" · 값 종류 전체 · 이미지 내부 포함
+결과	2건
+Mob.img/100100	string	달팽이
+Mob.img/100101	string	파란 달팽이

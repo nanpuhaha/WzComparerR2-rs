@@ -9,6 +9,9 @@ af65f5d7cc7c5671  golden/img/text_v1.tree.txt
 0115e8772b06492a  golden/ms/v1_synthetic.tree.txt
 4ad3253fbded6c28  golden/ms/v2_synthetic.bin
 33b9e62333d98690  golden/ms/v2_synthetic.tree.txt
+c65363de75ca5d00  golden/search/hits.json
+c9057dadb99246c2  golden/search/hits.txt
+236777607d427e37  golden/search/hits.xml
 2f3f70508e8382d4  golden/sound/extracted_report.txt
 040f4f724a57663d  golden/texture/decoded_report.txt
 3421bf9d3b555a8c  golden/wz/base_merged.tree.txt
