@@ -356,17 +356,30 @@ impl AudioEngine {
         Self::with_backend(Box::new(NullBackend::new()), volume)
     }
 
-    /// 백엔드를 직접 넣어 엔진을 만든다(테스트·다음 단계의 장치 백엔드).
+    /// 백엔드를 직접 넣어 엔진을 만든다(테스트·장치 백엔드).
+    ///
+    /// 생성 시점의 볼륨을 백엔드에도 넘긴다. 장치 백엔드는 자기 공유 상태를
+    /// `DEFAULT_VOLUME`으로 시작하므로, 설정에서 복원한 볼륨을 푸시하지 않으면
+    /// 화면의 볼륨과 실제 소리 크기가 어긋난다.
     #[must_use]
-    pub fn with_backend(backend: Box<dyn AudioBackend>, volume: f32) -> Self {
+    pub fn with_backend(mut backend: Box<dyn AudioBackend>, volume: f32) -> Self {
+        let volume = if volume.is_nan() {
+            DEFAULT_VOLUME
+        } else {
+            volume.clamp(0.0, 1.0)
+        };
+        let last_error = match backend.set_volume(volume) {
+            Ok(()) => None,
+            Err(error) => Some(format!("{error}")),
+        };
         Self {
             backend,
             clip: None,
             clip_key: None,
             state: PlaybackState::Stopped,
             position_ms: 0,
-            volume: volume.clamp(0.0, 1.0),
-            last_error: None,
+            volume,
+            last_error,
         }
     }
 
@@ -1107,6 +1120,7 @@ mod tests {
     struct RecordingBackend {
         calls: Vec<&'static str>,
         fail_play: bool,
+        fail_volume: bool,
         volume: f32,
     }
 
@@ -1145,8 +1159,31 @@ mod tests {
         fn set_volume(&mut self, volume: f32) -> Result<(), AudioError> {
             self.volume = volume;
             self.calls.push("volume");
+            if self.fail_volume {
+                return Err(AudioError::Backend("볼륨 거부".to_owned()));
+            }
             Ok(())
         }
+    }
+
+    #[test]
+    fn constructor_pushes_the_initial_volume_to_the_backend() {
+        // 장치 백엔드는 자기 상태를 기본 볼륨으로 시작한다: 생성 시 현재 볼륨을 밀어 줘야
+        // 설정에서 복원한 볼륨과 실제 소리 크기가 같아진다.
+        let engine = AudioEngine::with_backend(
+            Box::new(RecordingBackend {
+                fail_volume: true,
+                ..RecordingBackend::default()
+            }),
+            0.3,
+        );
+        assert!((engine.volume() - 0.3).abs() < 1e-6);
+        assert!(
+            engine
+                .last_error()
+                .is_some_and(|error| error.contains("볼륨")),
+            "생성 시 초기 볼륨을 백엔드에 전달해야 한다"
+        );
     }
 
     #[test]
