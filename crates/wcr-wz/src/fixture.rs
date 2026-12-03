@@ -12,6 +12,7 @@ use std::io::Write;
 use crate::container::{WzPackage, compute_pkg1_hash_version, encrypted_version_byte};
 use crate::crypto::{DirCipher, KeyKind};
 use crate::node::{WzNode, WzValue};
+use crate::pkg2::Kmst1208Keys;
 
 /// 픽스처 엔트리.
 pub(crate) enum Spec {
@@ -239,6 +240,129 @@ fn hashed_offset_for(target: u32, field_position: u32, header_len: u32, hash_ver
     target.wrapping_sub(header_len.wrapping_mul(2)) ^ rotated
 }
 
+// ---------------------------------------------------------------------------
+// PKG2 KMST1208 합성 픽스처
+// ---------------------------------------------------------------------------
+
+/// 합성 PKG2 KMST1208 파일을 만든다(디렉터리 암호화·오프셋 짝맞추기까지 원본의 역순으로).
+///
+/// `hash1`은 호출자가 정한다(헤더 `hash2`는 여기서 계산해 심는다). 이미지 페이로드는 더미다.
+pub(crate) fn build_pkg2_kmst1208(hash1: u64, entries: &[Spec]) -> Vec<u8> {
+    let keys = Kmst1208Keys::new(
+        hash1,
+        crate::pkg2::hash_version_1208(),
+        crate::pkg2::HEADER_LEN as u32,
+    );
+    let mut dir = Vec::new();
+    let mut payloads: Vec<&'static [u8]> = Vec::new();
+    let mut image_slots: Vec<(usize, usize)> = Vec::new();
+    write_pkg2_dir(&mut dir, entries, &keys, &mut payloads, &mut image_slots);
+
+    let header_len = crate::pkg2::HEADER_LEN;
+    let mut file = vec![0_u8; header_len];
+    file.extend_from_slice(&dir);
+    while !file.len().is_multiple_of(16) {
+        file.push(0);
+    }
+
+    let mut targets = Vec::with_capacity(payloads.len());
+    for payload in &payloads {
+        targets.push(file.len() as u32);
+        file.extend_from_slice(payload);
+    }
+
+    for (slot, payload_index) in image_slots {
+        let hashed = keys.encode_image_offset(slot as u32, targets[payload_index]);
+        file[header_len + slot..header_len + slot + 4].copy_from_slice(&hashed.to_le_bytes());
+    }
+
+    let data_size = (file.len() - header_len) as u32;
+    let header = crate::pkg2::build_header(hash1, data_size);
+    file[..header_len].copy_from_slice(&header);
+    file
+}
+
+fn write_pkg2_dir(
+    dir: &mut Vec<u8>,
+    entries: &[Spec],
+    keys: &Kmst1208Keys,
+    payloads: &mut Vec<&'static [u8]>,
+    image_slots: &mut Vec<(usize, usize)>,
+) {
+    write_compressed_i64(dir, keys.encode_entry_count(entries.len() as u64));
+
+    let mut directories: Vec<(usize, &Vec<Spec>)> = Vec::new();
+    let mut images: Vec<(usize, usize)> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        match entry {
+            Spec::Dir { name, children } => {
+                let type_position = dir.len() as u32;
+                dir.push(keys.decrypt_node_type(type_position, 0x03));
+                let checksum_position = dir.len() as u32;
+                write_compressed_i32(dir, keys.decrypt_field(checksum_position, 0));
+                write_pkg2_name(dir, name, keys);
+                let size_position = dir.len() as u32;
+                write_compressed_i32(dir, keys.decrypt_field(size_position, 0));
+                directories.push((index, children));
+            }
+            Spec::Image { name, payload, .. } => {
+                let type_position = dir.len() as u32;
+                dir.push(keys.decrypt_node_type(type_position, 0x04));
+                let checksum = payload
+                    .iter()
+                    .fold(0_i32, |sum, byte| sum.wrapping_add(i32::from(*byte)));
+                let checksum_position = dir.len() as u32;
+                write_compressed_i32(dir, keys.decrypt_field(checksum_position, checksum));
+                write_pkg2_name(dir, name, keys);
+                let size_position = dir.len() as u32;
+                write_compressed_i32(dir, keys.decrypt_field(size_position, payload.len() as i32));
+                images.push((index, payloads.len()));
+                payloads.push(payload);
+            }
+        }
+    }
+
+    // 오프셋 필드는 엔트리 뒤에 몰려 있고 엔트리와 거꾸로 짝지어진다.
+    let count = entries.len();
+    let mut slots = Vec::with_capacity(count);
+    for _ in 0..count {
+        slots.push(dir.len());
+        dir.extend_from_slice(&0_u32.to_le_bytes());
+    }
+
+    for (index, children) in directories {
+        let start = dir.len() as u32;
+        write_pkg2_dir(dir, children, keys, payloads, image_slots);
+        let slot = slots[count - 1 - index];
+        let hashed = keys.encode_image_offset(slot as u32, start);
+        dir[slot..slot + 4].copy_from_slice(&hashed.to_le_bytes());
+    }
+
+    // 이미지 오프셋 필드의 위치를 (슬롯, 페이로드)로 남긴다(페이로드는 파일 끝에 붙으므로 나중에 패치).
+    for (index, payload_index) in images {
+        image_slots.push((slots[count - 1 - index], payload_index));
+    }
+}
+
+fn write_pkg2_name(dir: &mut Vec<u8>, name: &str, keys: &Kmst1208Keys) {
+    let position = dir.len() as u32;
+    let units: Vec<u16> = name.encode_utf16().collect();
+    let raw = -i16::try_from(units.len()).expect("합성 이름이 너무 길다");
+    dir.extend_from_slice(&raw.to_le_bytes());
+    let mut bytes: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    keys.decrypt_name(position, &mut bytes);
+    dir.extend_from_slice(&bytes);
+}
+
+fn write_compressed_i64(out: &mut Vec<u8>, value: i64) {
+    if (-127..=127).contains(&value) {
+        out.push(value as i8 as u8);
+    } else {
+        out.push(0x80);
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
 /// 패키지를 결정적인 텍스트로 덤프한다(골든 비교용).
 pub(crate) fn dump_package(package: &WzPackage) -> String {
     let mut out = String::new();
@@ -362,7 +486,7 @@ fn short_text(text: &str) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Spec, build_pkg1, dump_package, write_temp};
+    use super::{Spec, build_pkg1, build_pkg2_kmst1208, dump_package, write_temp};
     use crate::crypto::KeyKind;
     use crate::error::WzError;
     use crate::{LoadOptions, WzPackage};
@@ -551,5 +675,181 @@ mod tests {
     fn golden_paths_are_inside_repo() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert!(root.join("golden").is_dir());
+    }
+
+    // -----------------------------------------------------------------------
+    // PKG2 KMST1208
+    // -----------------------------------------------------------------------
+
+    const PKG2_HASH1: u64 = 0x0123_4567_89AB_CDEF;
+
+    fn pkg2_sample() -> Vec<Spec> {
+        vec![
+            Spec::Dir {
+                name: "Map",
+                children: vec![
+                    Spec::Image {
+                        name: "Mob.img",
+                        utf16_name: true,
+                        name_by_offset: false,
+                        payload: &[0xAB; 32],
+                    },
+                    Spec::Image {
+                        name: "Npc.img",
+                        utf16_name: true,
+                        name_by_offset: false,
+                        payload: &[0xCD; 17],
+                    },
+                    Spec::Dir {
+                        name: "Obj",
+                        children: vec![Spec::Image {
+                            name: "Obj.img",
+                            utf16_name: true,
+                            name_by_offset: false,
+                            payload: &[0xEF; 24],
+                        }],
+                    },
+                ],
+            },
+            Spec::Image {
+                name: "Etc.img",
+                utf16_name: true,
+                name_by_offset: false,
+                payload: &[0x11; 8],
+            },
+            Spec::Dir {
+                name: "Empty",
+                children: Vec::new(),
+            },
+        ]
+    }
+
+    #[test]
+    fn parses_synthetic_pkg2_kmst1208_tree() {
+        let bytes = build_pkg2_kmst1208(PKG2_HASH1, &pkg2_sample());
+        let path = write_temp("pkg2", &bytes);
+        let package = WzPackage::open(&path).expect("open pkg2");
+
+        assert_eq!(package.header.wz_version, Some(1208));
+        assert_eq!(
+            package.header.pkg2_kmst1208.expect("profile").hash1,
+            PKG2_HASH1
+        );
+        assert_eq!(package.image_count, 4);
+        assert_eq!(package.root.children.len(), 3);
+        // 이미지가 먼저, 디렉터리가 그 뒤에 붙는다(원본 ReadDirTreePkg2 + GetDirTree 순서).
+        assert_eq!(package.root.children[0].name, "Etc.img");
+        assert_eq!(package.root.children[1].name, "Map");
+        assert_eq!(package.root.children[2].name, "Empty");
+
+        let mob = package.root.find_path("Map/Mob.img").expect("Mob.img");
+        let crate::WzValue::Image(reference) = &mob.value else {
+            panic!("이미지 노드가 아니다");
+        };
+        assert_eq!(reference.size, 32);
+        assert_eq!(reference.checksum, 32 * 0xAB);
+        assert_eq!(reference.file_index, 0);
+        // 오프셋이 실제 페이로드를 가리킨다.
+        let start = reference.offset as usize;
+        assert_eq!(&bytes[start..start + 32], &[0xAB; 32]);
+
+        let obj = package.root.find_path("Map/Obj/Obj.img").expect("Obj.img");
+        let crate::WzValue::Image(reference) = &obj.value else {
+            panic!("이미지 노드가 아니다");
+        };
+        let start = reference.offset as usize;
+        assert_eq!(&bytes[start..start + 24], &[0xEF; 24]);
+
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn pkg2_empty_directory_and_root_only_file() {
+        let bytes = build_pkg2_kmst1208(PKG2_HASH1, &[]);
+        let path = write_temp("pkg2-empty", &bytes);
+        let package = WzPackage::open(&path).expect("open");
+        assert_eq!(package.image_count, 0);
+        assert!(package.root.children.is_empty());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn pkg2_split_set_merges_parts() {
+        // 엔트리 파일(이미지 0) + `_000` 조각(이미지 2)을 병합한다.
+        let entry = build_pkg2_kmst1208(PKG2_HASH1, &[]);
+        let part = build_pkg2_kmst1208(
+            0x0FED_CBA9_8765_4321,
+            &[
+                Spec::Image {
+                    name: "A.img",
+                    utf16_name: true,
+                    name_by_offset: false,
+                    payload: &[1; 12],
+                },
+                Spec::Image {
+                    name: "B.img",
+                    utf16_name: true,
+                    name_by_offset: false,
+                    payload: &[2; 20],
+                },
+            ],
+        );
+        let dir = std::env::temp_dir().join(format!("wcr-wz-pkg2-split-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("String.wz"), entry).expect("entry");
+        std::fs::write(dir.join("String_000.wz"), part).expect("part");
+        std::fs::write(dir.join("String.ini"), "LastWzIndex|0\r\n").expect("ini");
+
+        let package = WzPackage::open_with(
+            &dir.join("String.wz"),
+            LoadOptions {
+                use_base_wz: false,
+                auto_detect_ext_files: true,
+                use_split_wz: true,
+            },
+        )
+        .expect("open split");
+
+        assert_eq!(package.image_count, 2);
+        assert_eq!(package.files.len(), 2);
+        assert!(package.root.find("A.img").is_some());
+        let b = package.root.find("B.img").expect("B.img");
+        let crate::WzValue::Image(reference) = &b.value else {
+            panic!("이미지 노드가 아니다");
+        };
+        // 두 번째 파일(조각)의 이미지로 색인된다.
+        assert_eq!(reference.file_index, 1);
+        assert_eq!(reference.size, 20);
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn pkg2_corrupt_type_and_name_length_are_errors() {
+        let bytes = build_pkg2_kmst1208(PKG2_HASH1, &pkg2_sample());
+        let path = write_temp("pkg2-corrupt", &bytes);
+        let header = crate::WzHeader::read_from_path(&path).expect("header");
+        let data_start = header.data_start as usize;
+
+        // 엔트리 수는 `0x80 + int64`(9바이트)로 쓰이고, 그 뒤가 첫 엔트리의 타입 바이트다.
+        let type_offset = data_start + 9;
+        let mut broken = bytes.clone();
+        broken[type_offset] ^= 0x7F;
+        std::fs::write(&path, &broken).expect("write");
+        let err = WzPackage::open(&path).unwrap_err();
+        assert!(matches!(err, WzError::Format(_)), "{err}");
+
+        // 이름 길이를 양수로 바꾸면 오류다(원본 `Unexpected positive name length`).
+        let mut broken = bytes.clone();
+        broken[type_offset + 1] = 0x01;
+        std::fs::write(&path, &broken).expect("write");
+        let err = WzPackage::open(&path).unwrap_err();
+        assert!(matches!(err, WzError::Format(_)), "{err}");
+
+        // 잘린 파일은 패닉 없이 오류다.
+        std::fs::write(&path, &bytes[..bytes.len() - 8]).expect("write");
+        assert!(WzPackage::open(&path).is_err());
+
+        std::fs::remove_file(path).ok();
     }
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::container::{LoadOptions, WzPackage};
 use crate::crypto::KeyKind;
-use crate::fixture::{Spec, build_pkg1, dump_package};
+use crate::fixture::{Spec, build_pkg1, build_pkg2_kmst1208, dump_package};
 
 /// 골든 픽스처를 만드는 데 쓰는 저작권 문구(합성임을 명시한다).
 const COPYRIGHT: &str = "WzComparerR2-rs synthetic PKG1 fixture (no game assets)";
@@ -159,6 +159,19 @@ fn regenerate_golden() {
     std::fs::create_dir_all(&img_dir).expect("img golden dir");
     std::fs::write(img_dir.join("synthetic.bin"), build_img_fixture()).expect("write img");
     std::fs::write(img_dir.join("synthetic.tree.txt"), dump_img_fixture()).expect("write img dump");
+
+    // WZ-04: 합성 PKG2 KMST1208(단일 파일·분할 세트).
+    let pkg2 = build_pkg2_kmst1208(PKG2_HASH1, &pkg2_spec());
+    std::fs::write(dir.join("pkg2_kmst1208_synthetic.bin"), &pkg2).expect("write pkg2");
+    std::fs::write(dir.join("pkg2_kmst1208_synthetic.tree.txt"), dump_pkg2())
+        .expect("write pkg2 dump");
+
+    let entry = build_pkg2_kmst1208(PKG2_HASH1, &[]);
+    let part = build_pkg2_kmst1208(PKG2_PART_HASH1, &pkg2_part_spec());
+    std::fs::write(dir.join("pkg2_split_entry.bin"), &entry).expect("write entry");
+    std::fs::write(dir.join("pkg2_split_part.bin"), &part).expect("write part");
+    std::fs::write(dir.join("pkg2_split_merged.tree.txt"), dump_pkg2_split())
+        .expect("write split dump");
 }
 
 #[test]
@@ -212,6 +225,148 @@ fn golden_files_live_in_repo() {
             .join("../../golden/wz")
             .is_dir()
     );
+}
+
+// ---------------------------------------------------------------------------
+// WZ-04: 합성 PKG2 KMST1208 골든
+// ---------------------------------------------------------------------------
+
+/// 합성 헤더의 `hash1`(고정값이어야 바이트가 결정적이다).
+const PKG2_HASH1: u64 = 0x0123_4567_89AB_CDEF;
+/// 분할 세트 조각 파일의 `hash1`(파일마다 다를 수 있다).
+const PKG2_PART_HASH1: u64 = 0x0FED_CBA9_8765_4321;
+
+fn pkg2_spec() -> Vec<Spec> {
+    vec![
+        Spec::Dir {
+            name: "Map",
+            children: vec![
+                Spec::Image {
+                    name: "Mob.img",
+                    utf16_name: true,
+                    name_by_offset: false,
+                    payload: &[0xAB; 32],
+                },
+                Spec::Image {
+                    name: "Npc.img",
+                    utf16_name: true,
+                    name_by_offset: false,
+                    payload: &[0xCD; 17],
+                },
+                Spec::Dir {
+                    name: "Obj",
+                    children: vec![Spec::Image {
+                        name: "Obj.img",
+                        utf16_name: true,
+                        name_by_offset: false,
+                        payload: &[0xEF; 24],
+                    }],
+                },
+            ],
+        },
+        Spec::Image {
+            name: "Etc.img",
+            utf16_name: true,
+            name_by_offset: false,
+            payload: &[0x11; 8],
+        },
+        Spec::Dir {
+            name: "Empty",
+            children: Vec::new(),
+        },
+    ]
+}
+
+fn pkg2_part_spec() -> Vec<Spec> {
+    vec![
+        Spec::Image {
+            name: "A.img",
+            utf16_name: true,
+            name_by_offset: false,
+            payload: &[0x01; 12],
+        },
+        Spec::Image {
+            name: "B.img",
+            utf16_name: true,
+            name_by_offset: false,
+            payload: &[0x02; 20],
+        },
+    ]
+}
+
+fn dump_pkg2() -> String {
+    let bytes = build_pkg2_kmst1208(PKG2_HASH1, &pkg2_spec());
+    let (dir, package) = open_as(&bytes, "Map.wz", "pkg2", LoadOptions::default());
+    let dump = dump_package(&package);
+    std::fs::remove_dir_all(dir).ok();
+    dump
+}
+
+fn dump_pkg2_split() -> String {
+    let entry = build_pkg2_kmst1208(PKG2_HASH1, &[]);
+    let part = build_pkg2_kmst1208(PKG2_PART_HASH1, &pkg2_part_spec());
+    let dir = temp_workdir("pkg2-split");
+    std::fs::write(dir.join("String.wz"), entry).expect("entry");
+    std::fs::write(dir.join("String_000.wz"), part).expect("part");
+    std::fs::write(dir.join("String.ini"), "LastWzIndex|0\r\n").expect("ini");
+
+    let package = WzPackage::open_with(
+        &dir.join("String.wz"),
+        LoadOptions {
+            use_base_wz: false,
+            auto_detect_ext_files: true,
+            use_split_wz: true,
+        },
+    )
+    .expect("open split");
+    let dump = dump_package(&package);
+    std::fs::remove_dir_all(dir).ok();
+    dump
+}
+
+#[test]
+fn golden_pkg2_kmst1208_tree_matches() {
+    let dir = golden_dir();
+    let bytes =
+        std::fs::read(dir.join("pkg2_kmst1208_synthetic.bin")).expect("골든 PKG2 픽스처가 없다");
+    let expected = std::fs::read_to_string(dir.join("pkg2_kmst1208_synthetic.tree.txt"))
+        .expect("골든 PKG2 덤프가 없다");
+
+    let (work, package) = open_as(&bytes, "Map.wz", "golden-pkg2", LoadOptions::default());
+    assert_eq!(package.header.wz_version, Some(1208));
+    assert_eq!(package.image_count, 4);
+    assert_eq!(dump_package(&package), expected);
+
+    std::fs::remove_dir_all(work).ok();
+}
+
+#[test]
+fn golden_pkg2_split_merge_matches() {
+    let dir = golden_dir();
+    let entry = std::fs::read(dir.join("pkg2_split_entry.bin")).expect("골든 엔트리");
+    let part = std::fs::read(dir.join("pkg2_split_part.bin")).expect("골든 조각");
+    let expected =
+        std::fs::read_to_string(dir.join("pkg2_split_merged.tree.txt")).expect("골든 병합 덤프");
+
+    let work = temp_workdir("golden-pkg2-split");
+    std::fs::write(work.join("String.wz"), entry).expect("entry");
+    std::fs::write(work.join("String_000.wz"), part).expect("part");
+    std::fs::write(work.join("String.ini"), "LastWzIndex|0\r\n").expect("ini");
+    let package = WzPackage::open_with(
+        &work.join("String.wz"),
+        LoadOptions {
+            use_base_wz: false,
+            auto_detect_ext_files: true,
+            use_split_wz: true,
+        },
+    )
+    .expect("open split");
+
+    assert_eq!(package.image_count, 2);
+    assert_eq!(package.files.len(), 2);
+    assert_eq!(dump_package(&package), expected);
+
+    std::fs::remove_dir_all(work).ok();
 }
 
 // ---------------------------------------------------------------------------

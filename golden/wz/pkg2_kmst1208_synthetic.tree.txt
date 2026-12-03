@@ -1,0 +1,9 @@
+WZ v1208 key=UNKNOWN encver_missing=false images=4
+Map.wz
+  Etc.img image offset=624 size=8 checksum=136
+  Map
+    Mob.img image offset=632 size=32 checksum=5472
+    Npc.img image offset=664 size=17 checksum=3485
+    Obj
+      Obj.img image offset=681 size=24 checksum=5736
+  Empty

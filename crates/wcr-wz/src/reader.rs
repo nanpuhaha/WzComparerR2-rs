@@ -97,6 +97,14 @@ impl<'a> DirCursor<'a> {
         Ok(u32::from_le_bytes(self.read_array::<4>()?))
     }
 
+    pub(crate) fn read_i16(&mut self) -> Result<i16> {
+        Ok(i16::from_le_bytes(self.read_array::<2>()?))
+    }
+
+    pub(crate) fn read_i64(&mut self) -> Result<i64> {
+        Ok(i64::from_le_bytes(self.read_array::<8>()?))
+    }
+
     /// 원본 `ReadCompressedInt32`: 1바이트, `-128`이면 뒤따르는 int32.
     pub(crate) fn read_compressed_i32(&mut self) -> Result<i32> {
         let first = self.read_i8()?;
@@ -107,7 +115,17 @@ impl<'a> DirCursor<'a> {
         }
     }
 
-    fn read_bytes(&mut self, bytes: u64) -> Result<Vec<u8>> {
+    /// 원본 `ReadCompressedInt64`: 1바이트, `-128`이면 뒤따르는 int64(PKG2).
+    pub(crate) fn read_compressed_i64(&mut self) -> Result<i64> {
+        let first = self.read_i8()?;
+        if first == -128 {
+            self.read_i64()
+        } else {
+            Ok(i64::from(first))
+        }
+    }
+
+    pub(crate) fn read_bytes(&mut self, bytes: u64) -> Result<Vec<u8>> {
         if bytes > self.remaining() {
             return Err(WzError::Format(format!(
                 "문자열 길이 {bytes}가 남은 데이터보다 크다"

@@ -197,4 +197,67 @@ fn real_sets_open_parse_and_inflate() {
     );
     assert!(checked_sets > 0, "검증한 세트가 없다");
     assert!(total_images > 0, "이미지를 하나도 파싱하지 못했다");
+    assert!(
+        unsupported_sets.is_empty(),
+        "지원 범위를 벗어난 세트가 있다: {unsupported_sets:?}"
+    );
+}
+
+/// 세트 폴더의 `.wz` 파일을 **각각 따로** 열어 디렉터리 트리만 확인한다.
+///
+/// 분할 세트의 엔트리 파일은 `LastWzIndex`까지만 병합한다(원본 `LoadWzFolder`와 같다).
+/// 그 뒤 번호의 조각까지 모두 이 프로파일로 읽히는지 보려면 조각을 직접 열어야 한다.
+#[test]
+fn real_split_parts_decode_directories() {
+    let Some(root) = real_root() else {
+        println!("WCR_REAL_WZ_DIR 없음 — 실제 WZ 검증을 건너뛴다");
+        return;
+    };
+
+    let mut files = 0_usize;
+    let mut images = 0_usize;
+    let mut nodes = 0_usize;
+    for name in set_names(&root) {
+        let folder = root.join(&name);
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(&folder)
+            .expect("read set folder")
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                (path.extension()? == "wz").then_some(path)
+            })
+            .collect();
+        paths.sort();
+
+        for path in paths {
+            let package = WzPackage::open_with(
+                &path,
+                LoadOptions {
+                    use_base_wz: false,
+                    auto_detect_ext_files: false,
+                    use_split_wz: false,
+                },
+            )
+            .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+            let mut stack: Vec<&WzNode> = vec![&package.root];
+            let mut node_count = 0_usize;
+            while let Some(node) = stack.pop() {
+                node_count += 1;
+                stack.extend(node.children.iter());
+            }
+            println!(
+                "{}/{}: v={:?} images={} nodes={}",
+                name,
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                package.header.wz_version,
+                package.image_count,
+                node_count
+            );
+            files += 1;
+            images += package.image_count;
+            nodes += node_count;
+        }
+    }
+
+    println!("합계: files={files} images={images} nodes={nodes}");
+    assert!(files > 0, "연 파일이 없다");
 }

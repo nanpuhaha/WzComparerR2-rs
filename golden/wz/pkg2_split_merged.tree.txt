@@ -1,0 +1,4 @@
+WZ v1208 key=UNKNOWN encver_missing=false images=2
+String.wz
+  A.img image offset=448 size=12 checksum=12
+  B.img image offset=460 size=20 checksum=40

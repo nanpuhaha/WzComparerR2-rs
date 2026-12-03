@@ -318,6 +318,25 @@ impl WzPackage {
                 ))
             })?;
         let data = read_image_block(&source.path, image)?;
+        // PKG2는 파일 키가 헤더에 없어 이미지마다 판별해야 한다(원본 `Wz_Image.TryDetectEnc`와
+        // 같은 BMS→KMS→GMS 순서). 텍스트 이미지(`Unsupported`)는 키와 무관하므로 그대로 돌려준다.
+        if source.key_kind == KeyKind::Unknown {
+            let mut first_error = None;
+            for kind in [KeyKind::Bms, KeyKind::Kms, KeyKind::Gms] {
+                match WzImage::parse(name, image.offset, Some(image.checksum), data.clone(), kind) {
+                    Ok(parsed) => return Ok(parsed),
+                    Err(err @ WzError::Unsupported(_)) => return Err(err),
+                    Err(err) => {
+                        if first_error.is_none() {
+                            first_error = Some(err);
+                        }
+                    }
+                }
+            }
+            return Err(first_error.unwrap_or_else(|| {
+                WzError::Format(format!("{name}: 어떤 키로도 img를 풀지 못했다"))
+            }));
+        }
         WzImage::parse(
             name,
             image.offset,

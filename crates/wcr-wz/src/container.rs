@@ -10,19 +10,24 @@
 //! * **base.wz 병합·확장 WZ 자동탐지** — `base.wz`의 `Map` 디렉터리에 대해
 //!   `Map2.wz`, `Map3.wz`… 와 `Map001.wz`… 를 찾아 하위 트리로 붙인다.
 //!
+//! # PKG2 KMST1208 (WZ-04)
+//!
+//! 식별자가 없는 383바이트 난수 헤더를 [`crate::pkg2`]로 판정하고, 같은 모듈의 위치 의존 키로
+//! 디렉터리 트리를 읽는다(엔트리 수·노드 타입·이름·길이/체크섬·이미지 오프셋이 모두 암호화).
+//! 분할 세트(`X.ini` + `X_000.wz`…)는 조각 파일이 PKG1이든 PKG2이든 같은 방식으로 병합한다.
+//!
 //! # 아직 아닌 것
 //!
-//! * PKG2 디렉터리 트리 — 해시 기반 버전 프로파일이 필요하다(WZ-04).
-//!   지금은 [`WzError::Unsupported`]로 명시적으로 실패한다(빈 트리로 속이지 않는다).
+//! * KMST1201~1206의 다른 PKG2 랜덤 헤더 — [`WzError::Unsupported`]로 정확히 설명만 한다.
 //! * `.img` 내용 해제(zlib·체크섬·hashed offset) — WZ-05.
 //! * `List.wz` — WZ-02.
 //!
 //! # 원본 대조
 //!
-//! `Wz_File.cs`(`GetHeader`/`GetDirTree`/`ReadDirTree`), `Wz_Directory.cs`,
+//! `Wz_File.cs`(`GetHeader`/`GetDirTree`/`ReadDirTree`/`ReadDirTreePkg2`), `Wz_Directory.cs`,
 //! `Wz_Crypto.cs`(`Wz_CryptoKey`), `Utilities/WzBinaryReader.cs`,
-//! `Compatibility/WzOffsetCalc.cs`(`Pkg1OffsetCalc`), `Compatibility/WzVersionVerifier.cs`
-//! (`Pkg1VersionIterator`, `ValidateOffsets`)를 기준으로 옮겼다.
+//! `Compatibility/WzOffsetCalc.cs`(`Pkg1OffsetCalc`, `Pkg2OffsetCalc64V3`),
+//! `Compatibility/WzVersionVerifier.cs`(`Pkg1VersionIterator`, `ValidateOffsets`)를 기준으로 옮겼다.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -31,6 +36,7 @@ use std::path::{Path, PathBuf};
 use crate::crypto::{DirCipher, KeyKind, StringEncoding, detect_key_kind};
 use crate::error::{Result, WzError};
 use crate::node::{WzImageRef, WzNode, WzValue};
+use crate::pkg2::{self, Kmst1208, Kmst1208Keys};
 use crate::reader::DirCursor;
 
 /// `PKG1` 식별자.
@@ -38,13 +44,14 @@ pub const IDENT_PKG1: [u8; 4] = *b"PKG1";
 /// `PKG2` 식별자.
 pub const IDENT_PKG2: [u8; 4] = *b"PKG2";
 
-/// PKG2 랜덤 헤더 프로파일(KMST1201~1208).
+/// PKG2 랜덤 헤더 프로파일(KMST1201~1206).
 ///
 /// 이 형식은 `PKG1`/`PKG2` 식별자 대신 **난수 헤더**를 쓰고, 파일 크기에서 헤더 크기를 뺀 값이
 /// 헤더 안의 여러 위치에 흩어진 4바이트(마스킹될 수 있다)와 같아야 한다. 원본
 /// `Wz_File.TryReadPkg2*Header`가 같은 방식으로 후보를 좁힌다.
 ///
-/// 여기서는 **진단용 식별**만 한다(디렉터리 트리는 WZ-04의 해시 프로파일이 필요하다).
+/// 구현된 KMST1208은 [`crate::pkg2`]가 판정하므로 여기서는 **나머지 형식의 진단용 식별**만 한다
+/// (읽을 수 없는 형식을 "알 수 없는 식별자"보다 정확히 설명하기 위해서다).
 struct Pkg2RandomProfile {
     name: &'static str,
     header_len: u64,
@@ -59,17 +66,9 @@ enum Pkg2Mask {
     None,
     /// `0x5A - 0x65 * offset`(KMST1206).
     Plain,
-    /// `(0x61 * (offset >> 2)) ^ (0xF0 - 0x0B * offset)`(KMST1208).
-    Kmst1208,
 }
 
 const PKG2_RANDOM_PROFILES: &[Pkg2RandomProfile] = &[
-    Pkg2RandomProfile {
-        name: "KMST1208",
-        header_len: 383,
-        data_size_offsets: [0xC3, 0x104, 0x121, 0xFD],
-        mask: Pkg2Mask::Kmst1208,
-    },
     Pkg2RandomProfile {
         name: "KMST1206",
         header_len: 353,
@@ -104,6 +103,8 @@ const PKG2_RANDOM_PROFILES: &[Pkg2RandomProfile] = &[
 
 /// 머리말 고정부 크기(식별자 4 + dataSize 8 + headerSize 4).
 const HEADER_FIXED_SIZE: usize = 16;
+/// PKG2 엔트리 하나의 최소 바이트(타입 1 + 이름 길이 2 + 길이 1 + 오프셋 4).
+const MIN_ENTRY_BYTES_PKG2: u64 = 8;
 /// 디렉터리 중첩 상한(손상 파일의 재귀 폭주 방어).
 const MAX_DEPTH: usize = 64;
 /// 한 파일에서 읽을 노드 수 상한(손상 파일 방어).
@@ -146,7 +147,9 @@ pub struct WzHeader {
     pub hash1: Option<u32>,
     /// PKG2 해시 2.
     pub hash2: Option<u32>,
-    /// 판별된 wz 버전(PKG1만, [`WzPackage::open_with`]가 채운다).
+    /// PKG2 KMST1208로 판정됐으면 그 프로파일 정보(식별자 없는 383바이트 난수 헤더).
+    pub pkg2_kmst1208: Option<Kmst1208>,
+    /// 판별된 wz 버전([`WzPackage::open_with`]가 채운다).
     pub wz_version: Option<i32>,
 }
 
@@ -192,14 +195,36 @@ impl WzHeader {
         reader.read_exact(&mut ident)?;
 
         if ident != IDENT_PKG1 && ident != IDENT_PKG2 {
+            // 식별자가 없는 PKG2 KMST1208(383바이트 난수 헤더)인지 먼저 본다.
+            if file_size >= pkg2::HEADER_LEN as u64 {
+                let mut buffer = [0_u8; pkg2::HEADER_LEN];
+                reader.seek(SeekFrom::Start(0))?;
+                reader.read_exact(&mut buffer)?;
+                if let Some(info) = pkg2::parse_header(&buffer, file_size) {
+                    return Ok(Self {
+                        ident: IDENT_PKG2,
+                        file_size,
+                        data_size: i64::from(info.data_size),
+                        header_size: pkg2::HEADER_LEN as i32,
+                        copyright: String::new(),
+                        data_start: pkg2::HEADER_LEN as u64,
+                        encver: None,
+                        encver_missing: false,
+                        hash1: Some(info.hash1 as u32),
+                        hash2: Some(info.hash2 as u32),
+                        pkg2_kmst1208: Some(info),
+                        wz_version: Some(pkg2::WZ_VERSION),
+                    });
+                }
+            }
             if let Some(profile) = detect_pkg2_random_header(reader, file_size)? {
                 return Err(WzError::Unsupported(format!(
-                    "PKG2 랜덤 헤더({} 프로파일, {}바이트)로 보인다 — 디렉터리 트리는 WZ-04(해시 버전 프로파일)에서 구현한다",
+                    "PKG2 랜덤 헤더({} 프로파일, {}바이트)로 보인다 — 이 프로파일은 아직 구현하지 않았다(KMST1208만 지원)",
                     profile.name, profile.header_len
                 )));
             }
             return Err(WzError::Format(format!(
-                "알 수 없는 식별자: {:?} (PKG1/PKG2만 지원, PKG2 랜덤 헤더는 WZ-04)",
+                "알 수 없는 식별자: {:?} (PKG1/PKG2/KMST1208만 지원)",
                 String::from_utf8_lossy(&ident)
             )));
         }
@@ -232,6 +257,7 @@ impl WzHeader {
             encver_missing: false,
             hash1: None,
             hash2: None,
+            pkg2_kmst1208: None,
             wz_version: None,
         };
 
@@ -358,10 +384,6 @@ fn mask_bytes(kind: Pkg2Mask, offsets: [usize; 4]) -> Option<[u8; 4]> {
         mask[index] = match kind {
             Pkg2Mask::None => return None,
             Pkg2Mask::Plain => 0x5A_u8.wrapping_sub(0x65_u8.wrapping_mul(offset as u8)),
-            Pkg2Mask::Kmst1208 => {
-                (0x61_u8.wrapping_mul((offset >> 2) as u8))
-                    ^ (0xF0_u8.wrapping_sub(0x0B_u8.wrapping_mul(offset as u8)))
-            }
         };
     }
     Some(mask)
@@ -420,9 +442,9 @@ pub struct WzSourceFile {
     pub image_count: usize,
 }
 
-/// PKG1 파일 하나를 읽은 결과.
+/// WZ 파일 하나를 읽은 결과(PKG1·PKG2 공통).
 #[derive(Debug)]
-struct OpenedPkg1 {
+struct OpenedTree {
     header: WzHeader,
     root: WzNode,
     key_kind: KeyKind,
@@ -434,30 +456,34 @@ impl WzPackage {
     ///
     /// # Errors
     ///
-    /// 파일을 열 수 없거나, PKG2이거나, PKG1 트리가 손상됐으면 실패한다.
+    /// 파일을 열 수 없거나, 지원하지 않는 PKG2 프로파일이거나, 트리가 손상됐으면 실패한다.
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with(path, LoadOptions::default())
     }
 
-    /// 옵션을 주고 PKG1 트리를 연다.
+    /// 옵션을 주고 트리를 연다.
     ///
     /// # Errors
     ///
-    /// PKG2는 디렉터리 트리 구현(WZ-04) 전까지 [`WzError::Unsupported`]다.
+    /// 식별자가 다른 PKG2 랜덤 헤더(KMST1201~1206)는 [`WzError::Unsupported`]다.
     pub fn open_with(path: &Path, options: LoadOptions) -> Result<Self> {
         let header = WzHeader::read_from_path(path)?;
         match header.kind() {
-            Some(PackageKind::Pkg1) => Self::open_pkg1(path, header, options),
+            Some(PackageKind::Pkg1) => Self::open_tree(path, header, options),
+            Some(PackageKind::Pkg2) if header.pkg2_kmst1208.is_some() => {
+                Self::open_tree(path, header, options)
+            }
             Some(PackageKind::Pkg2) => Err(WzError::Unsupported(format!(
-                "PKG2 디렉터리 트리는 WZ-04(해시 버전 프로파일)에서 구현한다 (hash1={:?}, hash2={:?})",
+                "PKG2 디렉터리 트리는 KMST1208만 구현했다 (hash1={:?}, hash2={:?})",
                 header.hash1, header.hash2
             ))),
             None => Err(WzError::Format("패키지 형식을 알 수 없다".to_owned())),
         }
     }
 
-    fn open_pkg1(path: &Path, header: WzHeader, options: LoadOptions) -> Result<Self> {
-        let opened = open_pkg1_file(path, header, 0)?;
+    /// 머리말을 읽은 파일 하나를 연다(PKG1 또는 PKG2 KMST1208).
+    fn open_tree(path: &Path, header: WzHeader, options: LoadOptions) -> Result<Self> {
+        let opened = open_file(path, header, 0)?;
         let name = path.file_name().map_or_else(
             || "WZ".to_owned(),
             |name| name.to_string_lossy().into_owned(),
@@ -516,6 +542,16 @@ impl WzPackage {
             return Ok(());
         };
 
+        // ini가 실제 조각보다 작으면(추출본을 일부만 옮긴 경우) 그대로 병합하되 알린다.
+        // 원본 `LoadWzFolder`는 ini를 그대로 믿으므로 동작을 바꾸지 않고 진단만 남긴다.
+        if let Some(highest) = highest_part_index(folder, &stem)
+            && highest > last_index
+        {
+            self.warnings.push(format!(
+                "{stem}.ini의 LastWzIndex({last_index})보다 뒤 번호의 조각이 있다({stem}_{highest:03}.wz) — 병합하지 않았다"
+            ));
+        }
+
         for index in 0..=last_index {
             let part_path = folder.join(format!("{stem}_{index:03}.wz"));
             if !part_path.is_file() {
@@ -525,22 +561,24 @@ impl WzPackage {
                 ));
                 continue;
             }
-            self.merge_pkg1_file(&part_path)?;
+            self.merge_companion_file(&part_path)?;
         }
         Ok(())
     }
 
-    /// PKG1 파일 하나를 이 패키지에 병합한다(루트 자식을 이어 붙이고 파일 색인을 다시 매긴다).
-    fn merge_pkg1_file(&mut self, path: &Path) -> Result<()> {
+    /// 분할 세트의 조각 파일 하나를 합병한다(루트 자식을 이어 붙이고 파일 색인을 다시 매긴다).
+    fn merge_companion_file(&mut self, path: &Path) -> Result<()> {
         let index = u16::try_from(self.files.len())
             .map_err(|_| WzError::Format("병합한 파일이 65535개를 넘는다".to_owned()))?;
         let header = WzHeader::read_from_path(path)?;
-        if header.kind() != Some(PackageKind::Pkg1) {
-            self.warnings
-                .push(format!("{}를 건너뛰었다: PKG1이 아니다", path.display()));
+        if !is_supported_kind(&header) {
+            self.warnings.push(format!(
+                "{}를 건너뛰었다: 지원하지 않는 형식이다",
+                path.display()
+            ));
             return Ok(());
         }
-        let opened = open_pkg1_file(path, header, index)?;
+        let opened = open_file(path, header, index)?;
         for child in opened.root.children {
             self.root.push(child);
         }
@@ -625,14 +663,14 @@ impl WzPackage {
                         continue;
                     }
                 };
-                if header.kind() != Some(PackageKind::Pkg1) {
+                if !is_supported_kind(&header) {
                     self.warnings.push(format!(
-                        "확장 WZ {}를 건너뛰었다: PKG1이 아니다(PKG2는 WZ-04)",
+                        "확장 WZ {}를 건너뛰었다: 지원하지 않는 형식이다",
                         ext_path.display()
                     ));
                     continue;
                 }
-                match open_pkg1_file(&ext_path, header, index) {
+                match open_file(&ext_path, header, index) {
                     Ok(ext) => {
                         let mut node = WzNode::directory(ext_name);
                         for child in ext.root.children {
@@ -657,6 +695,31 @@ impl WzPackage {
 
         Ok(())
     }
+}
+
+/// 폴더에 있는 `<이름>_NNN.wz` 조각 중 가장 큰 번호.
+fn highest_part_index(folder: &Path, stem: &str) -> Option<i32> {
+    let mut highest = None;
+    let entries = std::fs::read_dir(folder).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(rest) = name.strip_prefix(stem) else {
+            continue;
+        };
+        let Some(number) = rest.strip_suffix(".wz") else {
+            continue;
+        };
+        let Some(digits) = number.strip_prefix('_') else {
+            continue;
+        };
+        if digits.len() != 3 || !digits.chars().all(|ch| ch.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(index) = digits.parse::<i32>() {
+            highest = Some(highest.map_or(index, |current: i32| current.max(index)));
+        }
+    }
+    highest
 }
 
 /// `<이름>.ini`의 `LastWzIndex`를 읽는다. 없으면 파일 존재로 추정한다(원본 폴백).
@@ -684,8 +747,225 @@ fn split_last_index(ini_path: &Path, folder: &Path, stem: &str) -> Option<i32> {
     last
 }
 
+/// 이 프로파일이 지원하는 형식인가(PKG1, 또는 PKG2 KMST1208).
+fn is_supported_kind(header: &WzHeader) -> bool {
+    match header.kind() {
+        Some(PackageKind::Pkg1) => true,
+        Some(PackageKind::Pkg2) => header.pkg2_kmst1208.is_some(),
+        None => false,
+    }
+}
+
+/// 형식에 따라 파일 하나를 열어 트리를 만든다.
+fn open_file(path: &Path, header: WzHeader, file_index: u16) -> Result<OpenedTree> {
+    match header.kind() {
+        Some(PackageKind::Pkg1) => open_pkg1_file(path, header, file_index),
+        Some(PackageKind::Pkg2) if header.pkg2_kmst1208.is_some() => {
+            open_pkg2_file(path, header, file_index)
+        }
+        _ => Err(WzError::Unsupported(format!(
+            "{}: 지원하지 않는 WZ 형식이다",
+            path.display()
+        ))),
+    }
+}
+
+/// PKG2 KMST1208 파일 하나를 열어 트리를 만든다.
+///
+/// 디렉터리의 모든 필드가 위치 의존 키로 암호화되어 있다([`crate::pkg2`]). 이미지 본문의 키는
+/// 파일마다 다를 수 있어 여기서는 [`KeyKind::Unknown`]으로 두고, 이미지를 열 때 판별한다
+/// (원본 `Wz_Image.TryDetectEnc`와 같은 BMS→KMS→GMS 순서).
+fn open_pkg2_file(path: &Path, header: WzHeader, file_index: u16) -> Result<OpenedTree> {
+    let profile = header.pkg2_kmst1208.ok_or_else(|| {
+        WzError::Unsupported(format!("{}: PKG2 KMST1208 헤더가 없다", path.display()))
+    })?;
+    let keys = Kmst1208Keys::from_header(&profile);
+
+    let mut file = File::open(path)?;
+    let mut cursor = DirCursor::new(&mut file, header.data_start, header.file_size);
+    let name = path.file_name().map_or_else(
+        || "WZ".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let mut root = WzNode::directory(name);
+    let mut image_count = 0;
+    let mut budget = MAX_NODES;
+    read_dir_tree_pkg2(
+        &mut cursor,
+        &mut root,
+        &keys,
+        file_index,
+        0,
+        &mut budget,
+        &mut image_count,
+    )?;
+
+    Ok(OpenedTree {
+        header,
+        root,
+        key_kind: KeyKind::Unknown,
+        image_count,
+    })
+}
+
+/// PKG2 KMST1208 디렉터리 블록 하나를 읽는다.
+///
+/// 원본 `Wz_File.ReadDirTreePkg2` + `Pkg2DirTreeReadRule1208`:
+///
+/// * 엔트리 수: 64비트 암축 정수 → 키로 복호(엔트리 순서는 필드 순서 `타입→체크섬→이름→길이`).
+/// * 모든 오프셋 필드를 다 읽은 **뒤에** 엔트리와 짝을 맺는다(짝은 **거꾸로** — `ReverseOffsetOrder`).
+/// * 이미지 노드는 먼저 붙이고, 디렉터리는 그 뒤에 재귀한다(원본 `GetDirTree`와 같은 순서).
+fn read_dir_tree_pkg2(
+    cursor: &mut DirCursor<'_>,
+    parent: &mut WzNode,
+    keys: &Kmst1208Keys,
+    file_index: u16,
+    depth: usize,
+    budget: &mut usize,
+    image_count: &mut usize,
+) -> Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(WzError::Format(format!(
+            "디렉터리 중첩이 상한({MAX_DEPTH})을 넘는다"
+        )));
+    }
+
+    let encrypted_count = cursor.read_compressed_i64()?;
+    let count = keys.decrypt_entry_count(encrypted_count)?;
+    if count as u64 > cursor.remaining() / MIN_ENTRY_BYTES_PKG2 + 1 {
+        return Err(WzError::Format(format!(
+            "PKG2 디렉터리 엔트리 수가 남은 데이터와 맞지 않는다: {count} (위치 {:#x}, 남은 {}바이트)",
+            cursor.absolute(),
+            cursor.remaining()
+        )));
+    }
+
+    let mut entries: Vec<Pkg2Entry> = Vec::with_capacity(count);
+    for _ in 0..count {
+        *budget = budget
+            .checked_sub(1)
+            .ok_or_else(|| WzError::Format("노드 수가 상한을 넘는다".to_owned()))?;
+
+        let type_position = position_u32(cursor)?;
+        let encrypted_type = cursor.read_u8()?;
+        let node_type = keys.decrypt_node_type(type_position, encrypted_type);
+        if node_type != 0x03 && node_type != 0x04 {
+            return Err(WzError::Format(format!(
+                "PKG2 디렉터리에 알 수 없는 노드 타입이 있다: {node_type:#04x} (위치 {type_position:#x})"
+            )));
+        }
+
+        let checksum_position = position_u32(cursor)?;
+        let encrypted_checksum = cursor.read_compressed_i32()?;
+        let checksum = keys.decrypt_field(checksum_position, encrypted_checksum);
+
+        let name = read_pkg2_name(cursor, keys)?;
+
+        let size_position = position_u32(cursor)?;
+        let encrypted_size = cursor.read_compressed_i32()?;
+        let size = keys.decrypt_field(size_position, encrypted_size);
+
+        entries.push(Pkg2Entry {
+            node_type,
+            name,
+            size,
+            checksum,
+        });
+    }
+
+    // 오프셋 필드는 엔트리 뒤에 몰려 있고, 엔트리와 **거꾸로** 짝지어진다(원본 1208 규칙).
+    let mut offsets: Vec<(u32, u32)> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let position = position_u32(cursor)?;
+        let hashed = cursor.read_u32()?;
+        offsets.push((position, hashed));
+    }
+
+    let mut directories: Vec<Pkg2Entry> = Vec::new();
+    for (index, entry) in entries.into_iter().enumerate() {
+        let Some(&(position, hashed)) = offsets.get(count - 1 - index) else {
+            return Err(WzError::Format(
+                "PKG2 오프셋 배열과 엔트리 수가 맞지 않는다".to_owned(),
+            ));
+        };
+        let offset = keys.image_offset(position, hashed);
+        if entry.node_type == 0x04 {
+            // 오프셋 필드의 **절대** 파일 위치를 남긴다(PKG1과 같은 의미).
+            let hashed_offset_position = u32::try_from(cursor.start() + u64::from(position))
+                .map_err(|_| WzError::Format("디렉터리 위치가 4GB를 넘는다".to_owned()))?;
+            parent.push(WzNode::new(
+                entry.name,
+                WzValue::Image(WzImageRef {
+                    offset,
+                    size: entry.size,
+                    checksum: entry.checksum,
+                    hashed_offset: hashed,
+                    hashed_offset_position,
+                    file_index,
+                }),
+            ));
+            *image_count += 1;
+        } else {
+            directories.push(entry);
+        }
+    }
+
+    for directory in directories {
+        parent.push(WzNode::directory(directory.name));
+        let index = parent.children.len() - 1;
+        read_dir_tree_pkg2(
+            cursor,
+            &mut parent.children[index],
+            keys,
+            file_index,
+            depth + 1,
+            budget,
+            image_count,
+        )?;
+    }
+
+    Ok(())
+}
+
+/// PKG2 디렉터리 엔트리 하나(오프셋은 뒤에서 짝을 맞춘다).
+#[derive(Debug)]
+struct Pkg2Entry {
+    node_type: u8,
+    name: String,
+    size: i32,
+    checksum: i32,
+}
+
+/// 원본 `WzBinaryReader.ReadPkg2DirStringV2`: 16비트 길이(음수 = UTF-16 문자 수) + 암호화된 문자.
+fn read_pkg2_name(cursor: &mut DirCursor<'_>, keys: &Kmst1208Keys) -> Result<String> {
+    let position = position_u32(cursor)?;
+    let raw_length = cursor.read_i16()?;
+    if raw_length > 0 {
+        return Err(WzError::Format(format!(
+            "PKG2 디렉터리 이름 길이가 양수다: {raw_length} (위치 {position:#x})"
+        )));
+    }
+    let count = i32::from(raw_length).unsigned_abs();
+    let byte_len = u64::from(count) * 2;
+    let mut bytes = cursor.read_bytes(byte_len)?;
+    keys.decrypt_name(position, &mut bytes);
+
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    Ok(String::from_utf16_lossy(&units))
+}
+
+fn position_u32(cursor: &DirCursor<'_>) -> Result<u32> {
+    u32::try_from(cursor.position())
+        .map_err(|_| WzError::Format("디렉터리 위치가 4GB를 넘는다".to_owned()))
+}
+
 /// PKG1 파일 하나를 열어 트리를 만든다(이미지 노드에는 `file_index`를 새긴다).
-fn open_pkg1_file(path: &Path, mut header: WzHeader, file_index: u16) -> Result<OpenedPkg1> {
+fn open_pkg1_file(path: &Path, mut header: WzHeader, file_index: u16) -> Result<OpenedTree> {
     let mut file = File::open(path)?;
     let pre = pre_read(&mut file, header.data_start, header.file_size)?;
 
@@ -734,7 +1014,7 @@ fn open_pkg1_file(path: &Path, mut header: WzHeader, file_index: u16) -> Result<
         &mut image_count,
     )?;
 
-    Ok(OpenedPkg1 {
+    Ok(OpenedTree {
         header,
         root,
         key_kind,
@@ -1320,6 +1600,7 @@ mod tests {
             encver_missing: false,
             hash1: None,
             hash2: None,
+            pkg2_kmst1208: None,
             wz_version: None,
         }
     }
