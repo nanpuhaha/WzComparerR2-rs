@@ -1,6 +1,7 @@
 Stars { filled: 0, total: 5 }
 Title { text: "빨간 모자", color: Color { r: 255, g: 255, b: 255, a: 255 } }
 Centered { text: "(레어 아이템)", color: Color { r: 255, g: 255, b: 255, a: 255 } }
+Centered { text: "교환 불가", color: Color { r: 255, g: 170, b: 0, a: 255 } }
 Divider
 Hero { icon: None, req: ReqStats { level: 10, pop: 0, str_: 20, dex: 0, int: 0, luk: 0, reduce: 0 } }
 Job { text: "직업 : 공용" }
