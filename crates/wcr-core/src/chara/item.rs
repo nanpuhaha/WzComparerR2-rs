@@ -112,15 +112,18 @@ impl Item {
         Self::id_from_name(name).is_some()
     }
 
-    /// `info`를 가진 노드에서 아이템을 만든다.
+    /// 노드에서 아이템을 만든다.
+    ///
+    /// 실제 `Item/Special/*.img`처럼 `info`가 없는 아이템도 있다(원본 `Item.CreateFromNode`도
+    /// `infoNode != null`일 때만 속성을 읽는다). 그래서 `info`가 없어도 오류가 아니라 **이름·분류만**
+    /// 있는 아이템을 돌려준다.
     ///
     /// # Errors
     ///
-    /// `info` 노드가 없으면 [`crate::CoreError::Invalid`]를 돌려준다.
+    /// 지금은 실패하지 않는다(호출 계약 유지를 위해 `Result`).
     pub fn from_node(id: i32, node: &WzNode) -> Result<Self> {
-        let info = node
-            .find("info")
-            .ok_or_else(|| crate::CoreError::Invalid(format!("{id}: info 노드가 없다")))?;
+        let empty = WzNode::directory("info");
+        let info = node.find("info").unwrap_or(&empty);
 
         let mut item = Self {
             id,

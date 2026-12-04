@@ -214,3 +214,83 @@ fn real_item_set_renders_item_cards() {
     assert_eq!(kind, CharaSimKind::Item);
     assert!(plain.contains("분류 : 기타"), "{plain}");
 }
+
+#[test]
+#[ignore = "실제 게임 자산이 필요하다(WCR_REAL_WZ_DIR)"]
+fn real_character_and_item_categories_all_build_cards() {
+    let Some(root) = real_root() else {
+        println!("WCR_REAL_WZ_DIR 없음 — 건너뛴다");
+        return;
+    };
+    let limit: usize = std::env::var("WCR_REAL_WZ_CHARSIM_LIMIT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1);
+    let mut checked = 0;
+    let mut failures = Vec::new();
+    // 대표 분류만 본다(전 세트는 수 분 걸린다). `WCR_REAL_WZ_CHARSIM_LIMIT`은 세트당 이미지 수.
+    for (group, category) in [
+        ("Character", "Cap"),
+        ("Character", "Coat"),
+        ("Character", "Weapon"),
+        ("Character", "Shield"),
+        ("Item", "Etc"),
+        ("Item", "Pet"),
+        ("Item", "Special"),
+        ("Item", "Install"),
+    ] {
+        let wz = root
+            .join(group)
+            .join(category)
+            .join(format!("{category}.wz"));
+        if !wz.is_file() {
+            continue;
+        }
+        let mut state = AppState::empty();
+        if state.open_path(&wz).is_err() {
+            failures.push(format!("{}: 열기 실패", wz.display()));
+            continue;
+        }
+        expand_everything(&mut state);
+        // 문자열 사전은 워커가 읽는다 — 이 세트에서 한 번 기다린 뒤 카드를 만든다.
+        state.charsim.ensure_linker(&wz);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while state.charsim.linker_loading() && Instant::now() < deadline {
+            state.charsim.poll_linker();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let rows: Vec<NodePath> = state
+            .tree
+            .rows()
+            .iter()
+            .filter(|row| {
+                if group == "Character" {
+                    row.label.ends_with(".img")
+                } else {
+                    // 아이템은 분류 이미지(`0400.img`) **안쪽** 노드가 아이템이다.
+                    row.label.bytes().all(|byte| byte.is_ascii_digit())
+                }
+            })
+            .map(|row| row.path.clone())
+            .take(limit)
+            .collect();
+        for row in rows {
+            state.select(&row);
+            let context = egui::Context::default();
+            state.refresh_charsim(&context);
+            if let Some(error) = state.charsim.error.clone() {
+                failures.push(format!("{}: {error}", row.key()));
+                continue;
+            }
+            if state.charsim.preview.is_some() {
+                checked += 1;
+            }
+        }
+    }
+    println!("카드 {checked}건, 실패 {}건", failures.len());
+    for failure in failures.iter().take(10) {
+        println!("  - {failure}");
+    }
+    assert!(checked > 0, "카드가 하나도 나오지 않았다");
+    assert!(failures.is_empty(), "실패 {}건", failures.len());
+}

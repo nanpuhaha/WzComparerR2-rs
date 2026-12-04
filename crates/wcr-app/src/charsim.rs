@@ -256,9 +256,14 @@ fn node_id(kind: CharaSimKind, name: &str) -> Option<i32> {
 
 fn matches_node(kind: CharaSimKind, node: &WzNode) -> bool {
     match kind {
-        CharaSimKind::Gear | CharaSimKind::Item | CharaSimKind::Mob | CharaSimKind::Npc => {
+        CharaSimKind::Gear => {
             node.find("info").is_some()
+                || node.find("icon").is_some()
+                || node.find("iconRaw").is_some()
         }
+        // 실제 `Item/Special/*.img`에는 `info`가 없는 아이템이 있다(원본도 허용).
+        CharaSimKind::Item => true,
+        CharaSimKind::Mob | CharaSimKind::Npc => node.find("info").is_some(),
         CharaSimKind::Skill => {
             node.find("common").is_some()
                 || node.find("level").is_some()
