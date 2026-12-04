@@ -367,6 +367,10 @@ fn wrap_spans(
                 lines.push(std::mem::take(&mut line));
                 width = 0.0;
             }
+            if paragraph.is_empty() {
+                line.push((String::new(), *color));
+                continue;
+            }
             for (word_index, word) in paragraph.split(' ').enumerate() {
                 let space = if word_index == 0 {
                     0.0
@@ -383,6 +387,23 @@ fn wrap_spans(
                     last.0.push(' ');
                     width += space;
                 }
+                if word_width > max_width && width == 0.0 {
+                    // 낱말 하나가 카드 폭을 넘는다. 한글·한자(CJK)는 글자 사이에서 접는다
+                    // (원본 GDI+ `TextRenderer`도 그렇게 접는다). 글자 단위로 넘기지 않으면
+                    // 줄 끝에서 잘려 나간다.
+                    for ch in word.chars() {
+                        let mut buffer = [0_u8; 4];
+                        let piece = ch.encode_utf8(&mut buffer);
+                        let piece_width = glyphs.measure(piece, size);
+                        if width + piece_width > max_width && !line.is_empty() {
+                            lines.push(std::mem::take(&mut line));
+                            width = 0.0;
+                        }
+                        push_char(&mut line, ch, *color);
+                        width += piece_width;
+                    }
+                    continue;
+                }
                 line.push((word.to_owned(), *color));
                 width += word_width;
             }
@@ -395,6 +416,17 @@ fn wrap_spans(
         lines.push(Vec::new());
     }
     lines
+}
+
+fn push_char(line: &mut Vec<(String, Color)>, ch: char, color: Color) {
+    match line.last_mut() {
+        Some((text, last_color)) if *last_color == color => text.push(ch),
+        _ => {
+            let mut buffer = [0_u8; 4];
+            let piece = ch.encode_utf8(&mut buffer);
+            line.push((piece.to_owned(), color));
+        }
+    }
 }
 
 fn blit_icon(
@@ -653,6 +685,29 @@ mod tests {
         assert_eq!(image.pixel(2, 0), None);
         let png = image.to_png().expect("png");
         assert_eq!(&png[..8], &wcr_core::export::PNG_SIGNATURE);
+    }
+
+    #[test]
+    fn long_unbroken_cjk_text_wraps_inside_the_card() {
+        // 스텁은 글자당 6.6px: 40자 = 264px > 안쪽 폭 235px. 한글 설명에는 띄어쓰기 없이
+        // 긴 낱말이 흔하고, CJK는 글자 사이에서 접어야 한다(원본 GDI+도 그렇게 접는다).
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::Line {
+            text: "가".repeat(40),
+            color: wcr_core::tooltip::Color::WHITE,
+        });
+        let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        assert_eq!(
+            image.height,
+            9 + 2 * 15 + 9,
+            "카드 폭을 넘는 낱말이 한 줄로 그려져 오른쪽에서 잘렸다"
+        );
+        // 오른쪽 여백에는 글자가 닿지 않는다(넘쳐서 잘려 나가지 않는다).
+        let right = image.pixel(CARD_WIDTH - 3, 9 + 7).expect("pixel");
+        assert!(
+            !(right[0] > 200 && right[1] > 200 && right[2] > 200),
+            "오른쪽 여백까지 글자가 넘쳤다: {right:?}"
+        );
     }
 
     #[test]
