@@ -132,6 +132,18 @@ fn charsim_item_node_inside_a_category_image_renders_card() {
 
     let mut harness = charsim_harness(state);
     harness.run();
+    // `String.wz` 사전은 워커 스레드가 읽는다 — 카드가 나올 때까지 프레임을 돌린다.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while harness.state().charsim.preview.is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "아이템 카드 미리보기가 없다 (0200.img/02000000): {:?} / {:?}",
+            harness.state().charsim.error,
+            harness.state().charsim.linker_error
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        harness.run();
+    }
 
     assert!(
         harness.state().charsim.error.is_none(),
