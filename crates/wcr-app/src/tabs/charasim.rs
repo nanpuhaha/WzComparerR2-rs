@@ -1,0 +1,97 @@
+//! CharaSim 탭: 선택한 장비/아이템의 툴팁 카드 미리보기 + PNG 저장.
+//!
+//! 카드는 [`AppState::refresh_charsim`]이 만든다(상태 로직은 UI 밖 — `egui_kittest`가 검사한다).
+//! 그리기는 `wcr-render`의 CPU 페인터 결과(RGBA8)를 텍스처로 올린 것이라, 화면과 PNG가 같다.
+
+use egui::{Align2, Color32, FontId, Sense, Ui};
+
+use crate::{access, state::AppState};
+
+/// 미리보기 영역의 최대 높이(스크롤로 넘긴다).
+const MAX_PREVIEW_HEIGHT: f32 = 720.0;
+
+/// CharaSim 탭 내용.
+pub fn show(ui: &mut Ui, state: &mut AppState) {
+    ui.heading("CharaSim");
+    ui.add_space(4.0);
+
+    state.refresh_charsim(ui.ctx());
+
+    if let Some(error) = state.charsim.error.clone() {
+        ui.colored_label(
+            Color32::RED,
+            format!("이 항목의 툴팁을 만들지 못했다: {error}"),
+        );
+    }
+    if let Some(error) = state.charsim.font_error.clone() {
+        ui.colored_label(Color32::from_rgb(200, 170, 60), format!("폰트: {error}"));
+    }
+    if let Some(error) = state.charsim.linker_error.clone() {
+        ui.weak(error);
+    }
+    if let Some(source) = state.charsim.linker_source.clone() {
+        ui.weak(format!("문자열 사전: {}", source.display()));
+    }
+
+    let Some(preview) = state.charsim.preview.as_ref() else {
+        ui.label("왼쪽 트리에서 장비(예: 01002000.img)나 아이템(예: 02000000.img)을 선택하세요.");
+        return;
+    };
+    // 미리보기에서 필요한 값만 복사해 빌림을 끝낸다(아래에서 `state`를 다시 빌린다).
+    let kind = preview.kind.label();
+    let (width, height) = (preview.width, preview.height);
+    let title = preview.title.clone();
+    let texture = preview.handle.id();
+    let plain = preview.plain.clone();
+
+    ui.label(format!("{kind} · {width}×{height}"));
+    ui.label(format!("이름: {title}"));
+
+    ui.horizontal(|ui| {
+        if ui.button("PNG로 저장").clicked()
+            && let Err(error) = state.export_charsim_png()
+        {
+            state.status = format!("툴팁 PNG 저장 실패: {error}");
+        }
+        ui.weak(format!("저장 폴더: {}", state.export_dir.display()));
+        if let Some(last) = &state.last_export {
+            ui.weak(format!("마지막 저장: {}", last.display()));
+        }
+    });
+
+    ui.add_space(4.0);
+    let width = width as f32;
+    let height = height as f32;
+    let max_width = (ui.available_width() - 12.0).max(64.0);
+    let zoom = (max_width / width).max(0.5);
+    let size = egui::vec2(width * zoom, (height * zoom).min(MAX_PREVIEW_HEIGHT));
+
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, Color32::from_gray(32));
+    painter.image(
+        texture,
+        rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    painter.text(
+        rect.left_bottom() + egui::vec2(4.0, -4.0),
+        Align2::LEFT_BOTTOM,
+        format!("{width:.0}×{height:.0} RGBA8"),
+        FontId::monospace(10.0),
+        Color32::from_gray(200),
+    );
+    let _ = access::label_a11y(
+        response,
+        egui::Role::Image,
+        format!("CharaSim 툴팁 미리보기 {width:.0}×{height:.0}"),
+    );
+
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new("카드 텍스트로 보기")
+        .id_salt("wcr-charsim-plain")
+        .show(ui, |ui| {
+            ui.monospace(plain.clone());
+        });
+}

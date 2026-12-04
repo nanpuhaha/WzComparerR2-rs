@@ -466,7 +466,7 @@ pub fn default_layout() -> DockState<Tab> {
 #[must_use]
 pub fn default_layout_with(fractions: LayoutFractions) -> DockState<Tab> {
     let fractions = fractions.sanitized();
-    let mut dock = DockState::new(vec![Tab::Viewer]);
+    let mut dock = DockState::new(vec![Tab::Viewer, Tab::CharaSim]);
 
     let surface = dock.main_surface_mut();
     let [center, _properties] =

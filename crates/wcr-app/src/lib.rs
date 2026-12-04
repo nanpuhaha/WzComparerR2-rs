@@ -20,6 +20,7 @@
 
 pub mod access;
 pub mod app;
+pub mod charsim;
 pub mod dialog;
 pub mod document;
 pub mod fixture;
@@ -32,6 +33,7 @@ pub mod tabs;
 pub mod tree;
 
 pub use app::WcrApp;
+pub use charsim::{CharaSimKind, CharaSimPreview, CharaSimState};
 pub use dialog::{DialogMode, FileDialog};
 pub use document::{Document, DocumentKind, UolInfo};
 pub use path::{NodePath, PathStep};

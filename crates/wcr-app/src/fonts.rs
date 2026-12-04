@@ -95,6 +95,19 @@ pub fn default_candidates() -> Vec<FontCandidate> {
     candidates(override_path.as_deref())
 }
 
+/// 실제로 존재하는 첫 한글 폰트 파일을 읽는다(툴팁 래스터라이즈용).
+///
+/// [`install_korean`]과 같은 후보 순서를 쓴다. 폰트가 없으면 `None`.
+#[must_use]
+pub fn read_korean_font() -> Option<(PathBuf, Vec<u8>)> {
+    for candidate in default_candidates() {
+        if let Ok(bytes) = std::fs::read(&candidate.path) {
+            return Some((candidate.path, bytes));
+        }
+    }
+    None
+}
+
 /// 실제로 존재하는 첫 후보를 폴백 폰트로 설치한다.
 ///
 /// 설치했으면 그 경로를, 시스템에 한글 폰트가 없으면 `None`을 돌려준다(앱은 계속 동작한다).

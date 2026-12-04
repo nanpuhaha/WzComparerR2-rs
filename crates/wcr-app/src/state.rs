@@ -15,6 +15,7 @@ use wcr_render::audio::{AudioClip, AudioEngine, AudioFormat};
 use wcr_wz::texture::decode::DecodedPixels;
 use wcr_wz::{WzCanvas, WzNode, WzSound, WzSoundType, WzValue};
 
+use crate::charsim::{self, CharaSimKind, CharaSimState};
 use crate::dialog::{DialogMode, FileDialog};
 use crate::document::{Document, UolInfo};
 use crate::fixture;
@@ -111,6 +112,8 @@ pub struct AppState {
     pub target: WzNode,
     /// 문자열 사전(`string.wz`).
     pub linker: StringLinker,
+    /// CharaSim 탭 상태(툴팁 카드 미리보기·문자열 사전).
+    pub charsim: CharaSimState,
     /// 마지막 비교 결과.
     pub differences: Vec<Difference>,
     /// 비교 탭에서 바뀐 항목만 볼지 여부.
@@ -144,9 +147,22 @@ impl AppState {
     #[must_use]
     pub fn empty() -> Self {
         let mut linker = StringLinker::new();
-        linker.insert("Mob", 100_100, "달팽이");
-        linker.insert("Mob", 100_101, "파란 달팽이");
-        linker.insert("Item", 200_000, "빨간 포션");
+        linker.insert(
+            wcr_core::string_linker::StringTable::Mob,
+            100_100,
+            wcr_core::string_linker::StringResult {
+                name: "달팽이".to_owned(),
+                ..Default::default()
+            },
+        );
+        linker.insert(
+            wcr_core::string_linker::StringTable::Mob,
+            100_101,
+            wcr_core::string_linker::StringResult {
+                name: "파란 달팽이".to_owned(),
+                ..Default::default()
+            },
+        );
 
         Self {
             document: None,
@@ -163,6 +179,7 @@ impl AppState {
             base: fixture::demo_tree(),
             target: fixture::demo_tree_next(),
             linker,
+            charsim: CharaSimState::default(),
             differences: Vec::new(),
             only_changes: true,
             scene: demo_scene(),
@@ -839,6 +856,128 @@ impl AppState {
                 Err(error)
             }
         }
+    }
+
+    /// CharaSim 탭의 미리보기를 최신 선택에 맞춘다(장비/아이템 `.img`만).
+    ///
+    /// 같은 선택이면 다시 그리지 않는다. 장비/아이템이 아니면 미리보기를 비우고 조용히 돌아간다.
+    pub fn refresh_charsim(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.selected.clone() else {
+            self.charsim.clear();
+            return;
+        };
+        let key = path.key();
+        if self.charsim.cache_key() == Some(key.as_str()) {
+            return;
+        }
+        self.charsim.clear();
+
+        let (name, is_image, document_path) = {
+            let Some(document) = self.document.as_ref() else {
+                return;
+            };
+            let Some(node) = document.node(&path) else {
+                return;
+            };
+            (
+                node.name.clone(),
+                matches!(node.value, WzValue::Image(_)),
+                document.path().to_path_buf(),
+            )
+        };
+        let Some((kind, id)) = charsim::classify(&name) else {
+            return;
+        };
+        if !is_image {
+            return;
+        }
+
+        self.charsim.ensure_linker(&document_path);
+        self.charsim.ensure_font();
+
+        let Self {
+            document, charsim, ..
+        } = self;
+        let Some(document) = document.as_mut() else {
+            return;
+        };
+
+        let built = (|| -> Result<(wcr_core::chara::tooltip::TooltipCard, String), String> {
+            document.ensure_open(&path)?;
+            let image = document.open_image_for(&path)?;
+            let icon = charsim::icon_from(&image.root, "info/iconRaw", image);
+            match kind {
+                CharaSimKind::Gear => {
+                    let gear = wcr_core::chara::Gear::from_node(id, &image.root)
+                        .map_err(|error| format!("장비를 읽지 못했다: {error}"))?;
+                    let title = charsim
+                        .linker
+                        .eqp(id)
+                        .map(|entry| entry.name.clone())
+                        .unwrap_or_else(|| format!("{id}"));
+                    Ok((
+                        wcr_core::chara::tooltip::gear_card_with_icon(&gear, &charsim.linker, icon),
+                        title,
+                    ))
+                }
+                CharaSimKind::Item => {
+                    let item = wcr_core::chara::Item::from_node(id, &image.root)
+                        .map_err(|error| format!("아이템을 읽지 못했다: {error}"))?;
+                    let title = charsim
+                        .linker
+                        .item(id)
+                        .map(|entry| entry.name.clone())
+                        .unwrap_or_else(|| format!("{id}"));
+                    Ok((
+                        wcr_core::chara::tooltip::item_card(&item, &charsim.linker),
+                        title,
+                    ))
+                }
+            }
+        })();
+
+        match built {
+            Ok((card, title)) => {
+                if let Err(error) = charsim.build_preview(ctx, &key, kind, card, title) {
+                    charsim.error = Some(error);
+                }
+            }
+            Err(error) => charsim.error = Some(error),
+        }
+    }
+
+    /// CharaSim 미리보기를 `export_dir/<이름>.png`로 저장한다(EXP-02).
+    ///
+    /// # Errors
+    ///
+    /// 미리보기가 없거나 인코드·파일 쓰기가 실패하면 메시지.
+    pub fn export_charsim_png(&mut self) -> Result<PathBuf, String> {
+        let preview = self
+            .charsim
+            .preview
+            .as_ref()
+            .ok_or_else(|| "CharaSim 미리보기가 없다".to_owned())?;
+        let bytes = preview
+            .image
+            .to_png()
+            .map_err(|error| format!("PNG를 만들지 못했다: {error}"))?;
+        let name = CharaSimState::png_name(preview);
+
+        std::fs::create_dir_all(&self.export_dir)
+            .map_err(|error| format!("저장 폴더를 만들지 못했다: {error}"))?;
+        let target = self.export_dir.join(name);
+        std::fs::write(&target, &bytes)
+            .map_err(|error| format!("PNG를 저장하지 못했다: {error}"))?;
+
+        self.last_export = Some(target.clone());
+        self.status = format!(
+            "툴팁 PNG를 저장했다: {} ({}×{}, {}바이트)",
+            target.display(),
+            preview.width,
+            preview.height,
+            bytes.len()
+        );
+        Ok(target)
     }
 
     /// 선택한 캔버스를 `export_dir/<경로>.png`로 저장한다(EXP-02).

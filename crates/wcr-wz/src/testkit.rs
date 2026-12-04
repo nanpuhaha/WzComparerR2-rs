@@ -133,6 +133,79 @@ pub fn many_images_wz_bytes(count: usize) -> Vec<u8> {
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
 
+/// CharaSim UI 테스트용 합성 장비 WZ(PKG1/KMS) 바이트.
+///
+/// `01002000.img` 하나에 `info`(요구치·스탯·tuc)와 `iconRaw` 캔버스가 있다. 옆에
+/// [`sample_string_eqp_wz_bytes`]를 `String.wz`로 두면 이름이 "빨간 모자"로 나온다.
+#[must_use]
+pub fn sample_gear_wz_bytes() -> Vec<u8> {
+    let image = leak(build_gear_image());
+    let entries = vec![Spec::Image {
+        name: "01002000.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+/// CharaSim UI 테스트용 합성 `String.wz`(Eqp.img) 바이트.
+#[must_use]
+pub fn sample_string_eqp_wz_bytes() -> Vec<u8> {
+    let image = leak(build_eqp_string_image());
+    let entries = vec![Spec::Image {
+        name: "Eqp.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_gear_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("reqLevel", ImgValue::Int(10)),
+                ("reqSTR", ImgValue::Int(20)),
+                ("incSTR", ImgValue::Int(3)),
+                ("incPAD", ImgValue::Int(7)),
+                ("tuc", ImgValue::Int(7)),
+                (
+                    "iconRaw",
+                    ImgValue::Canvas {
+                        width: 2,
+                        height: 2,
+                        format: 2,
+                        scale: 0,
+                        pages: 0,
+                        pixels: &ITEM_ICON_PIXELS,
+                    },
+                ),
+            ]),
+        ),
+        ("sample", ImgValue::Int(1)),
+    ]);
+    builder.finish()
+}
+
+fn build_eqp_string_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "Eqp",
+        ImgValue::Object(vec![(
+            "Cap",
+            ImgValue::Object(vec![(
+                "1002000",
+                ImgValue::Object(vec![("name", ImgValue::String("빨간 모자"))]),
+            )]),
+        )]),
+    )]);
+    builder.finish()
+}
+
 /// UI 테스트용 합성 MS(v2) 바이트.
 #[must_use]
 pub fn sample_ms_bytes() -> Vec<u8> {

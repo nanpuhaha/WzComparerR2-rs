@@ -1,5 +1,6 @@
 //! 도킹 탭.
 
+pub mod charasim;
 pub mod compare;
 pub mod properties;
 pub mod search;
@@ -18,6 +19,8 @@ pub enum Tab {
     WzTree,
     /// 중앙: 뷰어/프리뷰.
     Viewer,
+    /// 중앙: CharaSim 툴팁 카드(CHR-10).
+    CharaSim,
     /// 우측: 프로퍼티.
     Properties,
     /// 우측 하단: 비교.
@@ -33,6 +36,7 @@ impl Tab {
         match self {
             Self::WzTree => "WZ 트리",
             Self::Viewer => "뷰어",
+            Self::CharaSim => "CharaSim",
             Self::Properties => "프로퍼티",
             Self::Compare => "비교",
             Self::Search => "검색",
@@ -62,6 +66,7 @@ impl TabViewer for WcrTabViewer<'_> {
         match tab {
             Tab::WzTree => wz_tree::show(ui, self.state),
             Tab::Viewer => viewer::show(ui, self.state),
+            Tab::CharaSim => charasim::show(ui, self.state),
             Tab::Properties => properties::show(ui, self.state),
             Tab::Compare => compare::show(ui, self.state),
             Tab::Search => search::show(ui, self.state),

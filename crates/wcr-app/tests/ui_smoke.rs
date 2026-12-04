@@ -47,6 +47,13 @@ impl Fixture {
     fn ms() -> (Self, PathBuf) {
         Self::new(testkit::MS_FILE_NAME, &testkit::sample_ms_bytes())
     }
+
+    /// 같은 폴더에 파일을 하나 더 쓴다(`String.wz` 짝 등).
+    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.dir.join(name);
+        std::fs::write(&path, bytes).expect("추가 픽스처 쓰기");
+        path
+    }
 }
 
 impl Drop for Fixture {
@@ -123,7 +130,7 @@ fn dock_layout_exposes_named_panels() {
     harness.run();
 
     // 네 패널의 제목이 접근성 트리에 있다(탭 버튼과 패널 제목이 같은 문자열이라 중복을 허용한다).
-    for title in ["WZ 트리", "뷰어", "프로퍼티", "비교"] {
+    for title in ["WZ 트리", "뷰어", "CharaSim", "프로퍼티", "비교"] {
         assert!(
             harness.query_all_by_label(title).next().is_some(),
             "{title} 라벨이 접근성 트리에 없다"
@@ -992,4 +999,110 @@ fn huge_synthetic_tree_renders_only_visible_rows() {
     let rendered = harness.query_all_by_label_contains("group").count();
     assert!(rendered < 60, "행이 가상화되지 않았다: {rendered}");
     assert!(harness.query_by_label("group099").is_none());
+}
+
+// ---------------------------------------------------------------------------
+// CHR-10: CharaSim 툴팁 카드
+// ---------------------------------------------------------------------------
+
+/// 합성 장비 WZ + 옆의 `String.wz`를 만들고, 장비 노드 경로를 찾는다.
+fn gear_fixture() -> (Fixture, PathBuf, NodePath) {
+    let (fixture, path) = Fixture::new("Item.wz", &testkit::sample_gear_wz_bytes());
+    fixture.write("String.wz", &testkit::sample_string_eqp_wz_bytes());
+    let mut state = state_with(Some(&path));
+    expand_everything(&mut state);
+    let gear = state
+        .tree
+        .rows()
+        .iter()
+        .map(|row| row.path.clone())
+        .find(|candidate| {
+            state
+                .document()
+                .and_then(|document| document.node(candidate))
+                .is_some_and(|node| node.name == "01002000.img")
+        })
+        .expect("장비 노드");
+    (fixture, path, gear)
+}
+
+#[test]
+fn charsim_tab_renders_gear_tooltip_card() {
+    let (_fixture, _path, gear) = gear_fixture();
+    let path = _path.clone();
+    let mut state = state_with(Some(&path));
+    state.select(&gear);
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 900.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::charasim::show(ui, state),
+            state,
+        );
+    harness.run();
+
+    let preview = harness
+        .state()
+        .charsim
+        .preview
+        .as_ref()
+        .expect("장비 카드 미리보기");
+    assert_eq!(preview.kind, wcr_app::CharaSimKind::Gear);
+    assert_eq!(preview.title, "빨간 모자");
+    assert!(preview.width > 200 && preview.height > 200);
+    assert!(preview.plain.contains("장비분류 : 모자"));
+    assert!(preview.plain.contains("STR : +3"));
+    assert!(
+        preview
+            .plain
+            .contains("업그레이드 가능 횟수 : 7 (복구 가능 횟수 : 0)")
+    );
+    assert!(preview.plain.contains("---"));
+    assert!(harness.unnamed_widgets().is_empty());
+}
+
+#[test]
+fn charsim_png_export_writes_file() {
+    let (fixture, path, gear) = gear_fixture();
+    let mut state = state_with(Some(&path));
+    state.select(&gear);
+    state.export_dir = fixture.dir.join("export");
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 900.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::charasim::show(ui, state),
+            state,
+        );
+    harness.run();
+    harness.get_by_label("PNG로 저장").click();
+    harness.run();
+
+    let exported = harness
+        .state()
+        .last_export
+        .clone()
+        .expect("마지막 저장 경로");
+    assert!(exported.exists(), "{}", exported.display());
+    let bytes = std::fs::read(&exported).expect("PNG 읽기");
+    assert_eq!(&bytes[..8], &wcr_core::export::PNG_SIGNATURE);
+}
+
+#[test]
+fn charsim_tab_ignores_non_gear_nodes() {
+    let (_fixture, path) = Fixture::wz();
+    let state = state_with(Some(&path));
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 900.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::charasim::show(ui, state),
+            state,
+        );
+    harness.run();
+    assert!(harness.state().charsim.preview.is_none());
+    assert!(harness.unnamed_widgets().is_empty());
 }
