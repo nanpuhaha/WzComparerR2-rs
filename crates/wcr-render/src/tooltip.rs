@@ -1,0 +1,677 @@
+//! 툴팁 카드 → RGBA8 소프트웨어 페인터 (CHR-10 1차).
+//!
+//! `wcr-core::chara::tooltip::TooltipCard`를 픽셀로 그린다. GPU를 쓰지 않으므로 헤드리스 CI에서
+//! 결정적이고, 같은 결과를 화면(egui 텍스처)과 PNG 내보내기가 함께 쓴다(ADR 0013).
+//!
+//! # 글자는 `GlyphSource`가 그린다
+//!
+//! 폰트 래스터라이저를 트레이트로 두면 (a) 테스트가 스텁으로 픽셀을 검사하고, (b) 실제 앱은
+//! 시스템 한글 폰트를 [`AbGlyphSource`]로 감싸 쓴다. 폰트 파일은 저장소에 넣지 않는다.
+//!
+//! # 원본과 맞춘 것
+//!
+//! * 폭 261px, 좌우 여백 13px, 이름 23px·일반 줄 15px, 구분선 1px, 아이콘 영역 94px.
+//! * 배경은 `ARGB(204,0,51,85)`(반투명 남색), 테두리 1px.
+//! * 요구치는 아이콘 오른쪽(97px)에 2열 3행(원본 `DrawGearReq` 위치).
+
+use wcr_core::chara::tooltip::{
+    CARD_BACKGROUND, CARD_BACKGROUND_ALPHA, CARD_WIDTH, CardBlock, HERO_HEIGHT, LINE_HEIGHT,
+    MUTED_COLOR, ORANGE_BRIGHT, PADDING_X, ReqStats, TITLE_HEIGHT, TooltipCard,
+};
+use wcr_core::tooltip::{Color, TextMeasure};
+
+/// 테두리 색(원본 프레임 텍스처 대신 쓰는 근사값 — ADR 0013 D5).
+const BORDER: Color = Color::rgb(120, 170, 210);
+/// 구분선 색.
+const DIVIDER: Color = Color::rgb(80, 110, 140);
+/// 요구치가 0일 때(원본 `NumberType.Disabled` 계열).
+const REQ_DISABLED: Color = Color::rgb(120, 120, 120);
+/// 요구 라벨 색.
+const REQ_LABEL: Color = Color::rgb(200, 200, 200);
+
+/// RGBA8 이미지.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rgba8Image {
+    /// 폭.
+    pub width: u32,
+    /// 높이.
+    pub height: u32,
+    /// RGBA8 픽셀(행 우선, 길이 = width*height*4).
+    pub pixels: Vec<u8>,
+}
+
+impl Rgba8Image {
+    /// 투명 이미지.
+    #[must_use]
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            pixels: vec![0; width as usize * height as usize * 4],
+        }
+    }
+
+    /// 픽셀 하나(범위 밖이면 `None`).
+    #[must_use]
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let index = (y as usize * self.width as usize + x as usize) * 4;
+        self.pixels
+            .get(index..index + 4)
+            .and_then(|slice| <[u8; 4]>::try_from(slice).ok())
+    }
+
+    /// PNG로 인코드한다(EXP-02 인코더 재사용).
+    ///
+    /// # Errors
+    ///
+    /// 크기가 0이거나 픽셀 길이가 맞지 않으면 [`wcr_core::PngError`].
+    pub fn to_png(&self) -> Result<Vec<u8>, wcr_core::PngError> {
+        wcr_core::encode_rgba8(self.width, self.height, &self.pixels)
+    }
+
+    fn blend(&mut self, x: i32, y: i32, color: Color, coverage: f32) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return;
+        }
+        let alpha = (f32::from(color.a) * coverage.clamp(0.0, 1.0)).round() as u32;
+        if alpha == 0 {
+            return;
+        }
+        let index = (y as usize * self.width as usize + x as usize) * 4;
+        let Some(pixel) = self.pixels.get_mut(index..index + 4) else {
+            return;
+        };
+        let src = [u32::from(color.r), u32::from(color.g), u32::from(color.b)];
+        for channel in 0..3 {
+            let dst = u32::from(pixel[channel]);
+            pixel[channel] = ((src[channel] * alpha + dst * (255 - alpha)) / 255) as u8;
+        }
+        let dst_alpha = u32::from(pixel[3]);
+        pixel[3] = (alpha + dst_alpha * (255 - alpha) / 255) as u8;
+    }
+
+    /// 단색 사각형(알파 합성).
+    pub fn fill_rect(&mut self, x: i32, y: i32, width: u32, height: u32, color: Color) {
+        for py in y..y + height as i32 {
+            for px in x..x + width as i32 {
+                self.blend(px, py, color, 1.0);
+            }
+        }
+    }
+
+    /// 투명·반투명 사각형을 덮어쓴다(배경).
+    fn fill_rect_over(&mut self, x: i32, y: i32, width: u32, height: u32, color: Color) {
+        self.fill_rect(x, y, width, height, color);
+    }
+
+    fn stroke_rect(&mut self, x: i32, y: i32, width: u32, height: u32, color: Color) {
+        for px in x..x + width as i32 {
+            self.blend(px, y, color, 1.0);
+            self.blend(px, y + height as i32 - 1, color, 1.0);
+        }
+        for py in y..y + height as i32 {
+            self.blend(x, py, color, 1.0);
+            self.blend(x + width as i32 - 1, py, color, 1.0);
+        }
+    }
+}
+
+/// 글자 측정·그리기 인터페이스.
+pub trait GlyphSource {
+    /// 문자열 폭(px).
+    fn measure(&self, text: &str, size: f32) -> f32;
+    /// 한 줄 높이(px).
+    fn line_height(&self, size: f32) -> f32;
+    /// `(x, y)`를 **줄의 왼쪽 위**로 보고 그린다.
+    fn draw(&self, target: &mut Rgba8Image, x: i32, y: i32, text: &str, size: f32, color: Color);
+}
+
+impl TextMeasure for &dyn GlyphSource {
+    fn width(&self, text: &str, size: f32) -> f32 {
+        (*self).measure(text, size)
+    }
+}
+
+/// 페인트 옵션.
+#[derive(Debug, Clone, Copy)]
+pub struct PaintOptions {
+    /// 일반 글자 크기.
+    pub font_size: f32,
+    /// 이름 글자 크기.
+    pub title_size: f32,
+    /// 카드 폭(원본 261).
+    pub width: u32,
+}
+
+impl Default for PaintOptions {
+    fn default() -> Self {
+        Self {
+            font_size: 11.0,
+            title_size: 14.0,
+            width: CARD_WIDTH,
+        }
+    }
+}
+
+/// 카드 한 장을 그린다.
+#[must_use]
+pub fn paint_card(
+    card: &TooltipCard,
+    glyphs: &dyn GlyphSource,
+    options: &PaintOptions,
+) -> Rgba8Image {
+    let width = if card.width == 0 {
+        options.width
+    } else {
+        card.width
+    };
+    let width = options.width.min(width.max(1));
+
+    // 1패스: 높이 계산.
+    let mut height: u32 = 9; // 위 여백
+    for block in &card.blocks {
+        height += block_height(block, glyphs, options, width);
+    }
+    height += 9; // 아래 여백
+    height = height.max(20);
+
+    let mut image = Rgba8Image::new(width, height);
+    let background = Color {
+        a: CARD_BACKGROUND_ALPHA,
+        ..CARD_BACKGROUND
+    };
+    image.fill_rect_over(0, 0, width, height, background);
+    image.stroke_rect(0, 0, width, height, BORDER);
+
+    // 2패스: 그리기.
+    let mut y: i32 = 9;
+    for block in &card.blocks {
+        let block_height = block_height(block, glyphs, options, width) as i32;
+        paint_block(&mut image, block, y, width, glyphs, options);
+        y += block_height;
+    }
+    image
+}
+
+/// 카드 안쪽 폭(패딩 제외).
+fn inner_width(width: u32) -> f32 {
+    width.saturating_sub(PADDING_X * 2).max(1) as f32
+}
+
+/// 한 블록의 줄 목록(색 유지). 원본처럼 폭을 넘으면 낱말 단위로 접는다.
+fn block_lines(
+    block: &CardBlock,
+    glyphs: &dyn GlyphSource,
+    options: &PaintOptions,
+    width: u32,
+) -> Vec<Vec<(String, Color)>> {
+    let max = inner_width(width);
+    match block {
+        CardBlock::Title { text, color } => {
+            wrap_spans(&[(text.clone(), *color)], glyphs, options.title_size, max)
+        }
+        CardBlock::Centered { text, color } | CardBlock::Line { text, color } => {
+            wrap_spans(&[(text.clone(), *color)], glyphs, options.font_size, max)
+        }
+        CardBlock::Spans { spans } => wrap_spans(spans, glyphs, options.font_size, max),
+        CardBlock::Job { text } => wrap_spans(
+            &[(text.clone(), MUTED_COLOR)],
+            glyphs,
+            options.font_size,
+            max,
+        ),
+        _ => Vec::new(),
+    }
+}
+
+fn text_block_height(lines: usize) -> u32 {
+    lines.max(1) as u32 * LINE_HEIGHT
+}
+
+fn block_height(
+    block: &CardBlock,
+    glyphs: &dyn GlyphSource,
+    options: &PaintOptions,
+    width: u32,
+) -> u32 {
+    match block {
+        CardBlock::Title { .. } => {
+            let lines = block_lines(block, glyphs, options, width).len();
+            TITLE_HEIGHT.max(text_block_height(lines) + 8)
+        }
+        CardBlock::Centered { .. }
+        | CardBlock::Line { .. }
+        | CardBlock::Spans { .. }
+        | CardBlock::Job { .. } => {
+            text_block_height(block_lines(block, glyphs, options, width).len())
+        }
+        CardBlock::Divider => 1,
+        CardBlock::Spacer { height } => *height,
+        CardBlock::Stars { total, .. } => total.div_ceil(15).max(1) * 18,
+        CardBlock::Hero { .. } => HERO_HEIGHT,
+    }
+}
+
+fn paint_block(
+    image: &mut Rgba8Image,
+    block: &CardBlock,
+    y: i32,
+    width: u32,
+    glyphs: &dyn GlyphSource,
+    options: &PaintOptions,
+) {
+    match block {
+        CardBlock::Title { .. }
+        | CardBlock::Centered { .. }
+        | CardBlock::Line { .. }
+        | CardBlock::Spans { .. }
+        | CardBlock::Job { .. } => {
+            let centered = matches!(block, CardBlock::Title { .. } | CardBlock::Centered { .. });
+            let size = if matches!(block, CardBlock::Title { .. }) {
+                options.title_size
+            } else {
+                options.font_size
+            };
+            let lines = block_lines(block, glyphs, options, width);
+            let total_h = block_height(block, glyphs, options, width) as i32;
+            let text_h = total_h.min(LINE_HEIGHT as i32 * lines.len().max(1) as i32);
+            let mut line_top = y
+                + ((total_h - text_h) / 2).max(0)
+                + ((LINE_HEIGHT as f32 - glyphs.line_height(size)) / 2.0)
+                    .round()
+                    .max(0.0) as i32;
+            for spans in lines {
+                let total: f32 = spans
+                    .iter()
+                    .map(|(text, _)| glyphs.measure(text, size))
+                    .sum();
+                let mut x = if centered {
+                    ((width as f32 - total) / 2.0).max(2.0) as i32
+                } else {
+                    PADDING_X as i32
+                };
+                for (text, color) in &spans {
+                    glyphs.draw(image, x, line_top, text, size, *color);
+                    x += glyphs.measure(text, size).ceil() as i32;
+                }
+                line_top += LINE_HEIGHT as i32;
+            }
+        }
+        CardBlock::Divider => {
+            for x in (PADDING_X as i32..width as i32 - PADDING_X as i32).step_by(2) {
+                image.fill_rect(x, y, 1, 1, DIVIDER);
+            }
+        }
+        CardBlock::Spacer { .. } => {}
+        CardBlock::Stars { filled, total } => {
+            let size = options.font_size;
+            let mut row_top = y;
+            let mut remaining = *total;
+            let mut index = 0;
+            while remaining > 0 {
+                let count = remaining.min(15);
+                let mut x = PADDING_X as i32;
+                for slot in 0..count {
+                    let text = if index + slot < *filled { "★" } else { "☆" };
+                    glyphs.draw(image, x, row_top, text, size, ORANGE_BRIGHT);
+                    x += 12;
+                }
+                remaining -= count;
+                index += count;
+                row_top += 18;
+            }
+        }
+        CardBlock::Hero { icon, req } => {
+            if let Some(icon) = icon
+                && !icon.is_empty()
+            {
+                let scale = icon.scale.max(1);
+                let max_side = 68_u32;
+                let mut draw_width = icon.width.saturating_mul(scale);
+                let mut draw_height = icon.height.saturating_mul(scale);
+                if draw_width > max_side || draw_height > max_side {
+                    draw_width = draw_width.min(max_side);
+                    draw_height = draw_height.min(max_side);
+                }
+                blit_icon(
+                    image,
+                    icon,
+                    PADDING_X as i32,
+                    y + 8,
+                    draw_width,
+                    draw_height,
+                );
+            }
+            draw_req(image, req, 97, y + 56, glyphs, options);
+        }
+    }
+}
+
+/// 색 조각들을 폭에 맞춰 접는다(낱말 경계, `\n`은 강제 줄바꿈).
+fn wrap_spans(
+    spans: &[(String, Color)],
+    glyphs: &dyn GlyphSource,
+    size: f32,
+    max_width: f32,
+) -> Vec<Vec<(String, Color)>> {
+    let mut lines: Vec<Vec<(String, Color)>> = Vec::new();
+    let mut line: Vec<(String, Color)> = Vec::new();
+    let mut width = 0.0_f32;
+
+    for (text, color) in spans {
+        for (paragraph_index, paragraph) in text.split('\n').enumerate() {
+            if paragraph_index > 0 && !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+                width = 0.0;
+            }
+            for (word_index, word) in paragraph.split(' ').enumerate() {
+                let space = if word_index == 0 {
+                    0.0
+                } else {
+                    glyphs.measure(" ", size)
+                };
+                let word_width = glyphs.measure(word, size);
+                if width + space + word_width > max_width && !line.is_empty() {
+                    lines.push(std::mem::take(&mut line));
+                    width = 0.0;
+                } else if space > 0.0
+                    && let Some(last) = line.last_mut()
+                {
+                    last.0.push(' ');
+                    width += space;
+                }
+                line.push((word.to_owned(), *color));
+                width += word_width;
+            }
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        lines.push(Vec::new());
+    }
+    lines
+}
+
+fn blit_icon(
+    image: &mut Rgba8Image,
+    icon: &wcr_core::chara::tooltip::IconImage,
+    x: i32,
+    y: i32,
+    draw_width: u32,
+    draw_height: u32,
+) {
+    for dy in 0..draw_height {
+        for dx in 0..draw_width {
+            let sx = (dx as u64 * u64::from(icon.width) / u64::from(draw_width.max(1))) as u32;
+            let sy = (dy as u64 * u64::from(icon.height) / u64::from(draw_height.max(1))) as u32;
+            let index = (sy as usize * icon.width as usize + sx as usize) * 4;
+            let Some(pixel) = icon.rgba.get(index..index + 4) else {
+                continue;
+            };
+            let alpha = f32::from(pixel[3]) / 255.0;
+            if alpha <= 0.0 {
+                continue;
+            }
+            image.blend(
+                x + dx as i32,
+                y + dy as i32,
+                Color {
+                    r: pixel[0],
+                    g: pixel[1],
+                    b: pixel[2],
+                    a: 255,
+                },
+                alpha,
+            );
+        }
+    }
+}
+
+fn draw_req(
+    image: &mut Rgba8Image,
+    req: &ReqStats,
+    x: i32,
+    y: i32,
+    glyphs: &dyn GlyphSource,
+    options: &PaintOptions,
+) {
+    let size = options.font_size;
+    let line = |offset: i32| y + offset;
+    let level = req.level - req.reduce;
+    let mut draw = |dx: i32, dy: i32, text: &str, color: Color| {
+        glyphs.draw(image, x + dx, line(dy), text, size, color);
+    };
+    draw(0, 0, "Lv.", REQ_LABEL);
+    draw(22, 0, &level.max(0).to_string(), req_color(level > 0));
+    if req.pop != 0 {
+        draw(62, 0, "인기도", REQ_LABEL);
+        draw(104, 0, &req.pop.to_string(), ORANGE_BRIGHT);
+    }
+    draw(0, 15, "STR", REQ_LABEL);
+    draw(28, 15, &req.str_.to_string(), req_color(req.str_ != 0));
+    draw(62, 15, "LUK", REQ_LABEL);
+    draw(90, 15, &req.luk.to_string(), req_color(req.luk != 0));
+    draw(0, 27, "DEX", REQ_LABEL);
+    draw(28, 27, &req.dex.to_string(), req_color(req.dex != 0));
+    draw(62, 27, "INT", REQ_LABEL);
+    draw(90, 27, &req.int.to_string(), req_color(req.int != 0));
+}
+
+fn req_color(enabled: bool) -> Color {
+    if enabled { ORANGE_BRIGHT } else { REQ_DISABLED }
+}
+
+/// `ab_glyph` 기반 글리프 소스(앱에서 시스템 한글 폰트를 감싼다).
+#[derive(Debug)]
+pub struct AbGlyphSource {
+    font: ab_glyph::FontVec,
+}
+
+impl AbGlyphSource {
+    /// 폰트 파일 바이트로 만든다.
+    ///
+    /// # Errors
+    ///
+    /// 지원하지 않는 폰트 형식이면 오류 문자열.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
+        ab_glyph::FontVec::try_from_vec(bytes)
+            .map(|font| Self { font })
+            .map_err(|error| format!("폰트를 읽을 수 없다: {error}"))
+    }
+}
+
+impl GlyphSource for AbGlyphSource {
+    fn measure(&self, text: &str, size: f32) -> f32 {
+        use ab_glyph::{Font, ScaleFont};
+        let scaled = self.font.as_scaled(size);
+        text.chars()
+            .map(|ch| scaled.h_advance(self.font.glyph_id(ch)))
+            .sum()
+    }
+
+    fn line_height(&self, size: f32) -> f32 {
+        use ab_glyph::{Font, ScaleFont};
+        let scaled = self.font.as_scaled(size);
+        scaled.ascent() - scaled.descent()
+    }
+
+    fn draw(&self, target: &mut Rgba8Image, x: i32, y: i32, text: &str, size: f32, color: Color) {
+        use ab_glyph::{Font, ScaleFont};
+        let scaled = self.font.as_scaled(size);
+        let baseline = y as f32 + scaled.ascent();
+        let mut caret = x as f32;
+        for ch in text.chars() {
+            let id = self.font.glyph_id(ch);
+            let glyph = id.with_scale_and_position(size, ab_glyph::point(caret, baseline));
+            if let Some(outlined) = self.font.outline_glyph(glyph) {
+                let bounds = outlined.px_bounds();
+                outlined.draw(|gx, gy, coverage| {
+                    target.blend(
+                        bounds.min.x as i32 + gx as i32,
+                        bounds.min.y as i32 + gy as i32,
+                        color,
+                        coverage,
+                    );
+                });
+            }
+            caret += scaled.h_advance(id);
+        }
+    }
+}
+
+/// 테스트용 스텁: 글자 하나를 `size*0.6 × size` 사각형으로 그린다.
+///
+/// 폰트 파일 없이 레이아웃·픽셀을 검사하기 위한 것이다.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StubGlyphSource;
+
+impl GlyphSource for StubGlyphSource {
+    fn measure(&self, text: &str, size: f32) -> f32 {
+        text.chars().count() as f32 * size * 0.6
+    }
+
+    fn line_height(&self, size: f32) -> f32 {
+        size
+    }
+
+    fn draw(&self, target: &mut Rgba8Image, x: i32, y: i32, text: &str, size: f32, color: Color) {
+        let mut caret = x as f32;
+        let width = (size * 0.6).max(1.0) as u32;
+        for _ in text.chars() {
+            target.fill_rect(caret.round() as i32, y, width, size.max(1.0) as u32, color);
+            caret += size * 0.6;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wcr_core::chara::tooltip::{CARD_WIDTH, CardBlock, IconImage, ReqStats, TooltipCard};
+    use wcr_core::tooltip::Document;
+
+    use super::{
+        AbGlyphSource, GlyphSource, PaintOptions, Rgba8Image, StubGlyphSource, paint_card,
+    };
+
+    fn card() -> TooltipCard {
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::Title {
+            text: "빨간 모자".to_owned(),
+            color: wcr_core::tooltip::Color::WHITE,
+        });
+        card.blocks.push(CardBlock::Divider);
+        card.blocks.push(CardBlock::Hero {
+            icon: None,
+            req: ReqStats {
+                level: 10,
+                str_: 20,
+                ..ReqStats::default()
+            },
+        });
+        card.blocks.push(CardBlock::Line {
+            text: "STR : +3".to_owned(),
+            color: wcr_core::tooltip::Color::WHITE,
+        });
+        card
+    }
+
+    #[test]
+    fn paints_card_with_background_and_lines() {
+        let image = paint_card(&card(), &StubGlyphSource, &PaintOptions::default());
+        assert_eq!(image.width, CARD_WIDTH);
+        assert!(image.height > 150);
+        // 배경은 반투명 남색(0,51,85) 계열이고 가장자리는 테두리 색.
+        let background = image.pixel(5, 5).expect("pixel");
+        assert!(background[3] > 0);
+        assert!(
+            background[2] > background[0],
+            "파랑이 빨강보다 진하다: {background:?}"
+        );
+        let corner = image.pixel(0, 0).expect("corner");
+        assert!(corner[3] > 0, "테두리가 그려진다");
+    }
+
+    #[test]
+    fn title_text_is_painted() {
+        let image = paint_card(&card(), &StubGlyphSource, &PaintOptions::default());
+        // 이름 줄(9..32)에 흰 픽셀이 있어야 한다.
+        let mut white = 0;
+        for y in 9..32 {
+            for x in 0..CARD_WIDTH {
+                if let Some([r, g, b, a]) = image.pixel(x, y)
+                    && a > 200
+                    && r > 200
+                    && g > 200
+                    && b > 200
+                {
+                    white += 1;
+                }
+            }
+        }
+        assert!(white > 20, "흰 글자가 그려져야 한다: {white}");
+    }
+
+    #[test]
+    fn icon_is_blitted_into_hero() {
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::Hero {
+            icon: Some(IconImage {
+                width: 2,
+                height: 2,
+                scale: 1,
+                rgba: [255, 0, 0, 255].repeat(4),
+                alt: "빨간 네모".to_owned(),
+            }),
+            req: ReqStats::default(),
+        });
+        let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        // 위 여백 9 + Hero 시작. 아이콘은 Hero의 (13, +8)에 놓인다.
+        let pixel = image.pixel(13, 9 + 8).expect("pixel");
+        assert!(pixel[0] > 200 && pixel[1] < 60, "아이콘 빨강: {pixel:?}");
+    }
+
+    #[test]
+    fn empty_card_has_minimum_size() {
+        let image = paint_card(
+            &TooltipCard::new(),
+            &StubGlyphSource,
+            &PaintOptions::default(),
+        );
+        assert_eq!(image.width, CARD_WIDTH);
+        assert!(image.height >= 20);
+    }
+
+    #[test]
+    fn rgba_image_exposes_pixels_and_png() {
+        let image = Rgba8Image::new(2, 2);
+        assert_eq!(image.pixel(1, 1), Some([0, 0, 0, 0]));
+        assert_eq!(image.pixel(2, 0), None);
+        let png = image.to_png().expect("png");
+        assert_eq!(&png[..8], &wcr_core::export::PNG_SIGNATURE);
+    }
+
+    #[test]
+    fn stub_glyph_measure_is_deterministic() {
+        let stub = StubGlyphSource;
+        assert!((stub.measure("abc", 10.0) - 18.0).abs() < f32::EPSILON);
+        assert!((stub.line_height(12.0) - 12.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn ab_glyph_rejects_garbage() {
+        assert!(AbGlyphSource::from_bytes(vec![0, 1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn plain_document_still_works() {
+        // 기존 IR(`Document`)이 이 모듈과 독립임을 확인한다.
+        let mut doc = Document::new();
+        doc.push_text("hello", wcr_core::tooltip::Color::WHITE);
+        assert_eq!(doc.plain_text(), "hello");
+    }
+}

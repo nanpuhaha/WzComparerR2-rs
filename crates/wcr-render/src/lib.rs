@@ -16,6 +16,7 @@
 pub mod audio;
 pub mod painter;
 pub mod scene;
+pub mod tooltip;
 
 #[cfg(feature = "gpu")]
 pub mod gpu;
@@ -26,3 +27,4 @@ pub use audio::{
 };
 pub use painter::{Painter, RasterImage, Rect};
 pub use scene::{Scene, SceneLayer};
+pub use tooltip::{AbGlyphSource, GlyphSource, PaintOptions, Rgba8Image, paint_card};
