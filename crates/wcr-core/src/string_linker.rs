@@ -264,6 +264,19 @@ impl StringLinker {
         self.skill_texts.get(&id)
     }
 
+    /// 스킬 이름(`skill_text` 우선, 없으면 `StringTable::Skill`).
+    #[must_use]
+    pub fn skill_name(&self, id: i32) -> Option<&str> {
+        self.skill_texts
+            .get(&id)
+            .map(|text| text.name.as_str())
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                self.get(StringTable::Skill, id)
+                    .map(|entry| entry.name.as_str())
+            })
+    }
+
     /// 몹 이름.
     #[must_use]
     pub fn mob(&self, id: i32) -> Option<&StringResult> {
@@ -424,12 +437,11 @@ impl StringLinker {
                     if entry.name.len() >= 7
                         && let Ok(id) = entry.name.parse::<i32>()
                     {
-                        self.skill_texts.insert(id, text.clone());
-                    }
-
-                    if entry.name.len() >= 7
-                        && let Ok(id) = entry.name.parse::<i32>()
-                    {
+                        if update && let Some(existing) = self.skill_texts.get_mut(&id) {
+                            merge_skill_text(existing, text);
+                        } else {
+                            self.skill_texts.insert(id, text);
+                        }
                         let previous = self.take_existing(StringTable::Skill, id, update);
                         let mut merged = previous;
                         merged.name = result.name.clone();
@@ -612,6 +624,28 @@ fn resolved_child<'a>(parent: &'a WzNode, node: &'a WzNode) -> Option<&'a WzNode
     }
 }
 
+fn merge_skill_text(existing: &mut SkillText, delta: SkillText) {
+    if !delta.name.is_empty() {
+        existing.name = delta.name;
+    }
+    if delta.desc.is_some() {
+        existing.desc = delta.desc;
+    }
+    if delta.pdesc.is_some() {
+        existing.pdesc = delta.pdesc;
+    }
+    if !delta.h.is_empty() {
+        existing.h = delta.h;
+    }
+    if delta.ph.is_some() {
+        existing.ph = delta.ph;
+    }
+    if delta.hch.is_some() {
+        existing.hch = delta.hch;
+    }
+    existing.extra_h.extend(delta.extra_h);
+}
+
 /// `String.wz/Skill.img` 항목 하나에서 스킬 문자열을 만든다.
 fn read_skill_text(link: &WzNode, result: &StringResult) -> SkillText {
     let mut text = SkillText {
@@ -622,7 +656,7 @@ fn read_skill_text(link: &WzNode, result: &StringResult) -> SkillText {
         hch: read_text(link, "hch"),
         ..SkillText::default()
     };
-    if let Some(summary) = read_text(link, "h") {
+    if let Some(summary) = read_text(link, "h").filter(|summary| !summary.is_empty()) {
         text.h.push(summary);
     } else {
         for index in 1.. {

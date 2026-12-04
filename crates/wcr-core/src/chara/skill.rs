@@ -255,7 +255,11 @@ impl Skill {
     #[must_use]
     pub fn level_cap(&self) -> i32 {
         let can_break = self.combat_orders || self.v_skill || self.id / 100_000 == 4000;
-        if can_break { 100 } else { self.max_level() }
+        if can_break {
+            self.max_level().max(100)
+        } else {
+            self.max_level()
+        }
     }
 
     /// 요청 레벨을 원본과 같이 자른다.
@@ -274,6 +278,7 @@ impl Skill {
                 .and_then(|index| self.level_common.get(index))
         {
             for (key, value) in overrides {
+                map.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
                 map.insert(key.clone(), value.clone());
             }
         }
@@ -283,8 +288,17 @@ impl Skill {
     /// 속성 이름으로 식 문자열을 찾는다(원본 `SkillPropertyResolver.TryGetProperty`, 대소문자 무시).
     #[must_use]
     pub fn property(&self, level: i32, name: &str) -> Option<String> {
-        let merged = self.merged_common(level);
-        merged
+        if level > 0
+            && let Some(overrides) = usize::try_from(level - 1)
+                .ok()
+                .and_then(|index| self.level_common.get(index))
+            && let Some((_, value)) = overrides
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        {
+            return Some(value.clone());
+        }
+        self.common
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.clone())

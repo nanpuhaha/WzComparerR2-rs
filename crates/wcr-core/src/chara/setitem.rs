@@ -305,26 +305,24 @@ type GearMatcher = fn(GearType) -> bool;
 /// 원본 `CombinePart`: 조건에 맞는 부위들을 하나로 합치고 새 부위 번호를 돌려준다.
 fn combine_part(parts: &mut Vec<SetItemPart>, matches: GearMatcher) -> Option<i32> {
     let mut collected = Vec::new();
-    let mut removed = Vec::new();
     let mut max_index: Option<i32> = None;
-    for part in parts.iter() {
-        let mut added = false;
-        for item_id in &part.item_ids {
-            if matches(GearType::from_code(*item_id)) {
-                collected.push(*item_id);
-                added = true;
+    for part in parts.iter_mut() {
+        let mut remaining = Vec::with_capacity(part.item_ids.len());
+        for item_id in part.item_ids.drain(..) {
+            if matches(GearType::from_code(item_id)) {
+                collected.push(item_id);
+            } else {
+                remaining.push(item_id);
             }
         }
-        if added {
-            removed.push(part.part);
-        }
+        part.item_ids = remaining;
         max_index = Some(max_index.map_or(part.part, |current| current.max(part.part)));
     }
     if collected.is_empty() {
         return None;
     }
-    parts.retain(|part| !removed.contains(&part.part));
-    let part = max_index.unwrap_or(0) + 1;
+    parts.retain(|part| !part.item_ids.is_empty());
+    let part = max_index.unwrap_or(0).saturating_add(1);
     parts.push(SetItemPart {
         part,
         item_ids: collected,

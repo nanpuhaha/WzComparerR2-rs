@@ -74,7 +74,11 @@ pub fn value_text(node: &WzNode) -> Option<String> {
 /// C# `float.ToString()`와 같이 뒤쪽 0을 지운다(`1.5`, `2`).
 #[must_use]
 pub fn format_float(value: f64) -> String {
-    if value.is_finite() && (value - value.round()).abs() < f64::EPSILON {
+    const MAX_EXACT_INT: f64 = 9_007_199_254_740_992.0; // 2^53
+    if value.is_finite()
+        && value.abs() <= MAX_EXACT_INT
+        && (value == 0.0 || (value - value.round()).abs() <= f64::EPSILON * value.abs())
+    {
         return format!("{}", value.round() as i64);
     }
     let mut text = format!("{value}");

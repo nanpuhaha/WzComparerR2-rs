@@ -39,14 +39,10 @@ pub fn skill_card(
 ) -> TooltipCard {
     let mut card = TooltipCard::new();
     let level = skill.clamp_level(level);
-    let name = text.map_or_else(
-        || {
-            linker
-                .get(StringTable::Skill, skill.id)
-                .map_or_else(|| "(null)".to_owned(), |entry| entry.name.clone())
-        },
-        |text| text.name.clone(),
-    );
+    let name = text
+        .map(|text| text.name.clone())
+        .or_else(|| linker.skill_name(skill.id).map(str::to_owned))
+        .unwrap_or_else(|| "(null)".to_owned());
     card.blocks.push(CardBlock::Title {
         text: name,
         color: TEXT_COLOR,
@@ -74,10 +70,11 @@ pub fn skill_card(
         push_markup(&mut card, &resolved, TEXT_COLOR);
     }
 
-    if (level == 0 || level < skill.max_level()) && !skill.disable_next_level_info {
+    let max_level = skill.max_level();
+    if max_level > 0 && level < max_level && !skill.disable_next_level_info {
         let next = if level == 0 { 1 } else { level + 1 };
-        card.centered(format!("[다음레벨 {next}]"), TEXT_COLOR);
         if let Some(summary) = text.and_then(|text| text.summary(next)) {
+            card.centered(format!("[다음레벨 {next}]"), TEXT_COLOR);
             let next_source = LevelSkillSource { skill, level: next };
             let resolved = substitute(summary, next, Some(&next_source), SummaryOptions::default());
             push_markup(&mut card, &resolved, TEXT_COLOR);
@@ -87,14 +84,8 @@ pub fn skill_card(
     // 선행 스킬.
     for (skill_id, required) in &skill.req_skill {
         let name = linker
-            .skill_text(*skill_id)
-            .map(|text| text.name.clone())
-            .or_else(|| {
-                linker
-                    .get(StringTable::Skill, *skill_id)
-                    .map(|entry| entry.name.clone())
-            })
-            .unwrap_or_else(|| skill_id.to_string());
+            .skill_name(*skill_id)
+            .map_or_else(|| skill_id.to_string(), str::to_owned);
         card.line(
             format!("필요 스킬 : {name} {required}레벨 이상"),
             ORANGE_BRIGHT,
@@ -148,27 +139,18 @@ pub fn skill_card(
     ] {
         if skill_id != 0 {
             let name = linker
-                .skill_text(skill_id)
-                .map(|text| text.name.clone())
-                .or_else(|| {
-                    linker
-                        .get(StringTable::Skill, skill_id)
-                        .map(|entry| entry.name.clone())
-                })
-                .unwrap_or_else(|| skill_id.to_string());
+                .skill_name(skill_id)
+                .map_or_else(|| skill_id.to_string(), str::to_owned);
             card.line(format!("[{label}] {name}"), ORANGE);
         }
     }
 
     // 기준 직업(직업별 값이 있을 때).
     if skill.per_job_index() != 0 {
-        card.line(
-            format!(
-                "[기준 직업] {}",
-                crate::chara::text::job_name(skill.per_job_index()).unwrap_or("직업 코드")
-            ),
-            MUTED_COLOR,
-        );
+        let job_id = skill.per_job_index();
+        let job_label =
+            crate::chara::text::job_name(job_id).map_or_else(|| job_id.to_string(), str::to_owned);
+        card.line(format!("[기준 직업] {job_label}"), MUTED_COLOR);
     }
 
     card
@@ -211,7 +193,8 @@ pub fn mob_card(
         flags.push("[선제공격]".to_owned());
     }
     if !mob.body_attack {
-        flags.push("[바디어택]".to_owned());
+        // 원본 `Kagamia` `MobTooltipRenderer`: `无触碰伤害` (`seotbeo`는 "없음"을 빠뜨린 오역).
+        flags.push("[바디어택 없음]".to_owned());
     }
     if mob.damaged_by_mob {
         flags.push("[몬스터의 데미지를 받음]".to_owned());
@@ -383,7 +366,7 @@ pub fn setitem_card(
     });
 
     if set.item_parts.is_empty() {
-        for _ in 0..set.complete_count.max(0) {
+        for _ in 0..set.complete_count.clamp(0, 64) {
             card.blocks.push(CardBlock::Row {
                 left: vec![("(없음)".to_owned(), MUTED_COLOR)],
                 right: vec![("미착용".to_owned(), MUTED_COLOR)],
@@ -509,14 +492,8 @@ pub fn setitem_card(
                 SetItemEffectProp::ActiveSkill(skills) => {
                     for skill in skills {
                         let name = linker
-                            .skill_text(skill.skill_id)
-                            .map(|text| text.name.clone())
-                            .or_else(|| {
-                                linker
-                                    .get(StringTable::Skill, skill.skill_id)
-                                    .map(|entry| entry.name.clone())
-                            })
-                            .unwrap_or_else(|| skill.skill_id.to_string());
+                            .skill_name(skill.skill_id)
+                            .map_or_else(|| skill.skill_id.to_string(), str::to_owned);
                         card.line(
                             format!("<{}> 스킬 사용 가능", name.replace(['\r', '\n'], "")),
                             TEXT_COLOR,
@@ -576,5 +553,188 @@ mod tests {
         let mob = mob_with(&[]);
         let card = mob_card(&mob, &StringLinker::new(), None, &[]);
         assert!(!card.plain_text().contains("고정 데미지"));
+        assert!(card.plain_text().contains("[바디어택 없음]"));
+        let ba_mob = mob_with(&[("bodyAttack", 1)]);
+        let ba_card = mob_card(&ba_mob, &StringLinker::new(), None, &[]);
+        assert!(!ba_card.plain_text().contains("[바디어택 없음]"));
+    }
+
+    #[test]
+    fn issue1_model_and_linker_regressions() {
+        use crate::chara::addition::Addition;
+        use crate::chara::gear::Gear;
+        use crate::chara::potential::Potential;
+        use crate::chara::setitem::SetItem;
+        use crate::chara::skill::Skill;
+        use crate::chara::tooltip::{IconImage, gear_card, setitem_card, skill_card};
+        use crate::chara::value::format_float;
+        use crate::string_linker::SourceArea;
+
+        // 1. format_float large and tiny values
+        assert_ne!(format_float(1e20), "9223372036854775807");
+        assert_ne!(format_float(1e-16), "0");
+
+        // 2. IconImage::is_empty checked_mul overflow
+        let huge = IconImage {
+            width: 1 << 31,
+            height: 1 << 31,
+            scale: 1,
+            rgba: Vec::new(),
+            alt: String::new(),
+        };
+        assert!(huge.is_empty());
+
+        // 3. Potential::from_node without level child -> None
+        let mut pot_node = WzNode::directory("4030000");
+        let mut pinfo = WzNode::directory("info");
+        pinfo.push(WzNode::string("string", "STR : +#incSTR"));
+        pot_node.push(pinfo);
+        assert!(Potential::from_node(4_030_000, &pot_node, 1).is_none());
+
+        // 4. SetItem combine_part i32::MAX + mixed part retention
+        let mut set_node = WzNode::directory("1000");
+        let mut ids = WzNode::directory("ItemID");
+        let mut p = WzNode::directory("2147483647");
+        p.push(WzNode::int("0", 1_300_000));
+        p.push(WzNode::int("1", 1_002_000));
+        ids.push(p);
+        set_node.push(ids);
+        let mut desc = WzNode::directory("Desc");
+        desc.push(WzNode::string("weapon", "무기"));
+        set_node.push(desc);
+        let set = SetItem::from_node(1_000, &set_node);
+        assert!(
+            set.item_parts
+                .iter()
+                .any(|part| part.item_ids.contains(&1_002_000))
+        );
+
+        // 5. setitem_card complete_count bounded
+        let huge_set = SetItem {
+            id: 1,
+            complete_count: i32::MAX,
+            ..SetItem::default()
+        };
+        assert!(
+            setitem_card(&huge_set, &StringLinker::new(), &|_| None)
+                .blocks
+                .len()
+                <= 70
+        );
+
+        // 6. Gear hideDesc=0, NotExtend dedup, FixedGrade, NoPotential dedup
+        let mut gnode = WzNode::directory("01002000.img");
+        let mut ginfo = WzNode::directory("info");
+        ginfo.push(WzNode::int("abilityTimeLimited", 1));
+        ginfo.push(WzNode::int("notExtend", 1));
+        ginfo.push(WzNode::int("fixedGrade", 2));
+        ginfo.push(WzNode::int("noPotential", 1));
+        ginfo.push(WzNode::int("tuc", 0));
+        let mut add = WzNode::directory("addition");
+        add.push(WzNode::int("hideDesc", 0));
+        ginfo.push(add);
+        gnode.push(ginfo);
+        let gear = Gear::from_node(1_002_000, &gnode).expect("gear");
+        assert!(!gear.addition_hide_desc);
+        let attrs = gear.attribute_strings();
+        assert_eq!(
+            attrs
+                .iter()
+                .filter(|text| text.contains("연장 불가"))
+                .count(),
+            1
+        );
+        assert!(attrs.iter().any(|text| text.contains("재설정 불가")));
+        let gcard = gear_card(&gear, &StringLinker::new());
+        assert_eq!(gcard.grade, Some(crate::chara::GearGrade::B));
+        assert_eq!(gcard.plain_text().matches("잠재능력 설정 불가").count(), 1);
+
+        // 7. Addition MobDie mpRatioProp + newline, con multi/unknown, StatInc lowercase, HpMpChange mp
+        let mut md = WzNode::directory("mobdie");
+        md.push(WzNode::int("mpIncRatioOnMobDie", 5));
+        md.push(WzNode::int("mpRatioProp", 30));
+        let md_text = Addition::from_node(&md)
+            .expect("mobdie")
+            .prop_string()
+            .expect("text");
+        assert!(md_text.contains("30%의 확률로"));
+        assert!(md_text.contains("\r\n일부 지역에서는 기능이 제한될 수 있다."));
+
+        let mut boss = WzNode::directory("boss");
+        boss.push(WzNode::int("damage", 10));
+        let mut con = WzNode::directory("con");
+        con.push(WzNode::int("job", 110));
+        con.push(WzNode::int("level", 120));
+        con.push(WzNode::int("unknown", 1));
+        boss.push(con);
+        assert_eq!(
+            Addition::from_node(&boss)
+                .expect("boss")
+                .con_string()
+                .as_deref(),
+            Some("레벨 120 이상일 때")
+        );
+
+        let mut si = WzNode::directory("statinc");
+        si.push(WzNode::int("incstr", 5));
+        assert_eq!(
+            Addition::from_node(&si)
+                .expect("statinc")
+                .prop_string()
+                .as_deref(),
+            Some("STR : +5")
+        );
+
+        let mut hm = WzNode::directory("hpmpchange");
+        hm.push(WzNode::int("mpChangePerTime", 10));
+        assert_eq!(
+            Addition::from_node(&hm)
+                .expect("hpmp")
+                .prop_string()
+                .as_deref(),
+            Some("10초마다 MP 10 회복")
+        );
+
+        // 8. Skill case-insensitive override & empty skill_card next-level suppression
+        let mut skn = WzNode::directory("1001002");
+        let mut c = WzNode::directory("common");
+        c.push(WzNode::string("X", "10"));
+        skn.push(c);
+        let mut lv = WzNode::directory("level");
+        let mut l1 = WzNode::directory("1");
+        l1.push(WzNode::string("x", "20"));
+        lv.push(l1);
+        skn.push(lv);
+        let sk = Skill::from_node(1_001_002, &skn);
+        assert_eq!(sk.property(1, "x").as_deref(), Some("20"));
+        assert!(
+            !skill_card(&Skill::default(), None, 0, &StringLinker::new())
+                .plain_text()
+                .contains("[다음레벨")
+        );
+
+        // 9. StringLinker update=true merges SkillText & h="" falls back to h1
+        let mut linker = StringLinker::new();
+        let mut base = WzNode::directory("Skill.img");
+        let mut e1 = WzNode::directory("1001002");
+        e1.push(WzNode::string("name", "슬래시"));
+        e1.push(WzNode::string("desc", "설명"));
+        e1.push(WzNode::string("h", ""));
+        e1.push(WzNode::string("h1", "공격력 10"));
+        base.push(e1);
+        linker.load_image(SourceArea::String, "Skill.img", &base, false);
+        assert_eq!(
+            linker.skill_text(1_001_002).expect("text").h,
+            vec!["공격력 10".to_owned()]
+        );
+        let mut delta = WzNode::directory("Skill.img");
+        let mut e2 = WzNode::directory("1001002");
+        e2.push(WzNode::string("name", "슬래시2"));
+        delta.push(e2);
+        linker.load_image(SourceArea::String, "Skill.img", &delta, true);
+        let merged = linker.skill_text(1_001_002).expect("merged");
+        assert_eq!(merged.name, "슬래시2");
+        assert_eq!(merged.desc.as_deref(), Some("설명"));
+        assert_eq!(merged.h, vec!["공격력 10".to_owned()]);
     }
 }

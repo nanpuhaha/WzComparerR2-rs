@@ -1,15 +1,15 @@
 # cargo xtask verify-golden --update 로 생성. 직접 고치지 않는다.
 032aefbdab9fbdcb  golden/README.md
-f1274c084f65a1b8  golden/charasim/gear_blocks.txt
-688df283ea417659  golden/charasim/gear_card.txt
+478b1e4abea677ba  golden/charasim/gear_blocks.txt
+b5804cd80b8fa413  golden/charasim/gear_card.txt
 3bc20d72bc848331  golden/charasim/gear_grades.txt
-4a0fc39c50798a84  golden/charasim/gear_potential_card.txt
+e58012c35649c8ec  golden/charasim/gear_potential_card.txt
 e0af998e387eb869  golden/charasim/gear_prop_strings.txt
 273462a37212c9ed  golden/charasim/item_card.txt
-be28cd49008c71eb  golden/charasim/mob_card.txt
+1968b5032831a895  golden/charasim/mob_card.txt
 d1cf1ca04772b471  golden/charasim/npc_card.txt
 3d504ae219fb60ad  golden/charasim/setitem_card.txt
-975772d3de404d86  golden/charasim/skill_card.txt
+0ff058ea14a7251f  golden/charasim/skill_card.txt
 2eeaae04db73dc13  golden/export/rgba8_4x4.png
 e23cc1dde7dd2af2  golden/img/synthetic.bin
 da62b3d862c28ed8  golden/img/synthetic.tree.txt

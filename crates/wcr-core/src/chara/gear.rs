@@ -179,7 +179,7 @@ impl Gear {
                 "addition" => {
                     for entry in &sub.children {
                         if entry.name == "hideDesc" {
-                            gear.addition_hide_desc = true;
+                            gear.addition_hide_desc = read_int(entry).unwrap_or(1) != 0;
                         } else if let Some(addition) = Addition::from_node(entry) {
                             gear.additions.push(addition);
                         }
@@ -386,7 +386,7 @@ impl Gear {
         push_prop(&mut tags, self, GearPropType::BlockGoldHammer);
         push_prop(&mut tags, self, GearPropType::NoPotential);
         if self.flag(GearPropType::FixedPotential) || self.flag(GearPropType::FixedGrade) {
-            let value = self.value(GearPropType::FixedPotential);
+            let value = self.value(GearPropType::FixedPotential).max(1);
             if let Some(text) = gear_prop_string(
                 GearPropType::FixedPotential,
                 i64::from(value),
@@ -395,7 +395,9 @@ impl Gear {
                 tags.push(text);
             }
         }
-        push_prop(&mut tags, self, GearPropType::NotExtend);
+        if !self.flag(GearPropType::AbilityTimeLimited) {
+            push_prop(&mut tags, self, GearPropType::NotExtend);
+        }
         push_prop(&mut tags, self, GearPropType::CantRepair);
         push_prop(&mut tags, self, GearPropType::ReissueBan);
         push_prop(&mut tags, self, GearPropType::NoLookChange);

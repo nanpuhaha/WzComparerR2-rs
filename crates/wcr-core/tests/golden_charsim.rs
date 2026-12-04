@@ -239,16 +239,11 @@ fn skill_tooltip_card_matches_golden() {
     common.push(WzNode::int("maxLevel", 10));
     common.push(WzNode::string("x", "x * 2"));
     node.push(common);
-    let mut levels = WzNode::directory("level");
-    let mut first = WzNode::directory("1");
-    first.push(WzNode::int("x", 2));
-    levels.push(first);
-    node.push(levels);
     let skill = Skill::from_node(1_001_002, &node);
     let text = SkillText {
         name: "슬래시 블러스트".to_owned(),
-        desc: Some("전방을 공격한다.".to_owned()),
-        h: vec!["공격력 #x 증가".to_owned()],
+        desc: Some("#c전방#을 공격한다.".to_owned()),
+        h: vec!["공격력 #x% 증가".to_owned()],
         ..SkillText::default()
     };
     let card = skill_card(&skill, Some(&text), 1, &chara_linker());

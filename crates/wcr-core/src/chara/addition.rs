@@ -91,16 +91,17 @@ impl Addition {
         for sub in &node.children {
             if sub.name == "con" {
                 for con in &sub.children {
-                    match con.name.as_str() {
-                        "job" => addition.con_type = Some(GearPropType::ReqJob),
-                        "level" => addition.con_type = Some(GearPropType::ReqLevel),
-                        "craft" => addition.con_type = Some(GearPropType::ReqCraft),
-                        "weekDay" => addition.con_type = Some(GearPropType::ReqWeekDay),
-                        _ => {
-                            addition.con_type = None;
-                            continue;
-                        }
+                    let parsed_type = match con.name.as_str() {
+                        "job" => GearPropType::ReqJob,
+                        "level" => GearPropType::ReqLevel,
+                        "craft" => GearPropType::ReqCraft,
+                        "weekDay" => GearPropType::ReqWeekDay,
+                        _ => continue,
+                    };
+                    if addition.con_type.is_some() && addition.con_type != Some(parsed_type) {
+                        addition.con_values.clear();
                     }
+                    addition.con_type = Some(parsed_type);
                     if con.children.is_empty() {
                         if let Some(value) = read_int(con) {
                             addition.con_values.push(value);
@@ -133,6 +134,9 @@ impl Addition {
     pub fn con_string(&self) -> Option<String> {
         match self.con_type {
             Some(GearPropType::ReqJob) => {
+                if self.con_values.is_empty() {
+                    return None;
+                }
                 let names: Vec<String> = self
                     .con_values
                     .iter()
@@ -149,6 +153,9 @@ impl Addition {
                 .map(|level| format!("레벨 {level} 이상일 때")),
             Some(GearPropType::ReqCraft) => Some(String::new()),
             Some(GearPropType::ReqWeekDay) => {
+                if self.con_values.is_empty() {
+                    return None;
+                }
                 let names: Vec<&str> = self
                     .con_values
                     .iter()
@@ -194,10 +201,16 @@ impl Addition {
                 };
                 Some(format!("{element}속성 효과 {}% 강화", chars.as_str()))
             }
-            AdditionType::HpMpChange => self
-                .props
-                .get("hpChangePerTime")
-                .map(|value| format!("10초마다 HP {value} 회복")),
+            AdditionType::HpMpChange => {
+                let mut lines = Vec::new();
+                if let Some(value) = self.props.get("hpChangePerTime") {
+                    lines.push(format!("10초마다 HP {value} 회복"));
+                }
+                if let Some(value) = self.props.get("mpChangePerTime") {
+                    lines.push(format!("10초마다 MP {value} 회복"));
+                }
+                (!lines.is_empty()).then(|| lines.join("\r\n"))
+            }
             AdditionType::MobCategory => {
                 let category = self.props.get("category")?.parse::<i32>().ok()?;
                 let damage = self.props.get("damage")?;
@@ -221,16 +234,21 @@ impl Addition {
                     lines.push(format!("몬스터 사망 시 MP {value} 회복"));
                 }
                 if let Some(value) = self.props.get("mpIncRatioOnMobDie") {
+                    let ratio = self
+                        .props
+                        .get("mpRatioProp")
+                        .or_else(|| self.props.get("hpRatioProp"))
+                        .map_or("0", String::as_str);
                     lines.push(format!(
-                        "몬스터 사망 시 {}%의 확률로 데미지의 {value}%의 MP 회복 ( 단 최대 MP의 10%를 넘을 수 없다. )",
-                        self.props.get("hpRatioProp").map(String::as_str).unwrap_or("0")
+                        "몬스터 사망 시 {ratio}%의 확률로 데미지의 {value}%의 MP 회복 ( 단 최대 MP의 10%를 넘을 수 없다. )"
                     ));
                 }
-                (!lines.is_empty()).then(|| {
-                    let mut text = lines.join("\r\n");
-                    text.push_str("일부 지역에서는 기능이 제한될 수 있다.");
-                    text
-                })
+                if lines.is_empty() {
+                    None
+                } else {
+                    lines.push("일부 지역에서는 기능이 제한될 수 있다.".to_owned());
+                    Some(lines.join("\r\n"))
+                }
             }
             AdditionType::Skill => {
                 let id = self.props.get("id")?.parse::<i32>().ok()?;
@@ -246,16 +264,15 @@ impl Addition {
                 Some(text.to_owned())
             }
             AdditionType::StatInc => {
-                let mut props: Vec<GearPropType> = self
+                let mut entries: Vec<(GearPropType, &str)> = self
                     .props
-                    .keys()
-                    .filter_map(|name| GearPropType::from_name(name))
+                    .iter()
+                    .filter_map(|(name, raw)| Some((GearPropType::from_name(name)?, raw.as_str())))
                     .collect();
-                props.sort();
-                let lines: Vec<String> = props
+                entries.sort_by_key(|(prop, _)| *prop);
+                let lines: Vec<String> = entries
                     .into_iter()
-                    .filter_map(|prop| {
-                        let raw = self.props.get(prop.original_name())?;
+                    .filter_map(|(prop, raw)| {
                         let value = raw.parse::<i64>().ok()?;
                         gear_prop_string(prop, value, SignFlag::Auto)
                     })

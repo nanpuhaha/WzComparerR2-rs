@@ -100,9 +100,18 @@ impl IconImage {
     /// 비어 있는가.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.width == 0
-            || self.height == 0
-            || self.rgba.len() != self.width as usize * self.height as usize * 4
+        if self.width == 0 || self.height == 0 {
+            return true;
+        }
+        let expected = usize::try_from(self.width)
+            .ok()
+            .and_then(|width| {
+                usize::try_from(self.height)
+                    .ok()
+                    .and_then(|height| width.checked_mul(height))
+            })
+            .and_then(|pixels| pixels.checked_mul(4));
+        expected != Some(self.rgba.len())
     }
 }
 
@@ -223,6 +232,8 @@ pub enum CardBlock {
 pub struct TooltipCard {
     /// 폭(px).
     pub width: u32,
+    /// 장비 등급 테두리 색(장비 카드일 때만, 캐시 제외).
+    pub grade: Option<GearGrade>,
     /// 블록(위→아래).
     pub blocks: Vec<CardBlock>,
 }
@@ -233,6 +244,7 @@ impl TooltipCard {
     pub fn new() -> Self {
         Self {
             width: CARD_WIDTH,
+            grade: None,
             blocks: Vec::new(),
         }
     }
@@ -404,6 +416,9 @@ pub fn gear_card_with_sources(
 ) -> TooltipCard {
     let mut card = TooltipCard::new();
     let cash = gear.is_cash();
+    if !cash && gear.grade != GearGrade::C {
+        card.grade = Some(gear.grade);
+    }
 
     // 1. 별(원본 DrawStar2). 슬롯 수는 max(GetMaxStar, Star)이고, Star는 로더가 채운다.
     let max_star = gear.max_star().max(gear.star).max(0);
@@ -567,8 +582,8 @@ pub fn gear_card_with_sources(
         any = true;
     }
 
-    // 17. 잠재 불가.
-    if !gear.can_potential && !cash {
+    // 17. 잠재 불가(`NoPotential` 플래그가 있으면 위 속성 줄에 이미 나온다).
+    if !gear.can_potential && !cash && !gear.flag(GearPropType::NoPotential) {
         card.line("잠재능력 설정 불가", TEXT_COLOR);
         any = true;
     }

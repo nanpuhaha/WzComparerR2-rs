@@ -90,6 +90,7 @@ impl Potential {
             code,
             ..Self::default()
         };
+        let mut found_level = false;
         for sub in &node.children {
             match sub.name.as_str() {
                 "info" => {
@@ -107,6 +108,7 @@ impl Potential {
                 }
                 "level" => {
                     let level_node = sub.find(&level.to_string())?;
+                    found_level = true;
                     for prop in &level_node.children {
                         let Some(prop_type) = GearPropType::from_name(&prop.name) else {
                             continue;
@@ -127,7 +129,7 @@ impl Potential {
                 _ => {}
             }
         }
-        Some(potential)
+        found_level.then_some(potential)
     }
 
     /// 카드에 넣을 문구(원본 `ConvertSummary`). `string`이 없으면 `None`.
