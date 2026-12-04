@@ -28,6 +28,10 @@
 * **그리기 순서**는 `MapScene` 생성자의 노드 순서 그대로다: `Back` → `Layers` → `Fly` → `TopObj`
   → `Front` → `Effect`. 층 안은 `Obj` → `Reactor` → `Tile` → `Foothold` 컨테이너 순서이고,
   각 컨테이너 안에서만 `(Z0, Z1)`로 정렬한다. 즉 **타일이 오브젝트보다 나중에** 그려진다.
+  배경은 `Z0 = Index`, `Z1 = -1`이라 **`Index`(노드 이름 숫자) 순서**다 — 파일 순서와 다른 맵이
+  실제 데이터에 많다(샘플 425장 중 211장).
+* **뒤집힘 기준점**: 원본 `MeshBatcher.DrawItem`은 `FlipX`면 기준점을 `(Width - Origin.X, Origin.Y)`로
+  바꾼다(배경·오브젝트 공통). 한쪽만 적용하면 `W - 2·origin.x`만큼 밀린다.
 * **배경 시차**: `GetMeshBack`은 스크롤 모드가 아니면 `position += Camera.Center * (100 + rx) / 100`
   이다. `rx = 0`이면 화면 고정, `rx = -100`이면 월드 고정이다. 실제 데이터의 `rx`는 -1~-15가 흔하다.
   스크롤 모드(`TileMode.ScrollHorizontal/Vertical`)는
@@ -124,6 +128,8 @@ pub fn render_map(data, camera, sprites, options) -> (RasterImage, MapViewStats)
 
 1. 키를 `(이미지 경로, 이미지 안 경로)`로 가른다(`*.img` 경계).
 2. 문서 배치에 맞춰 앞 조각을 떼어 본다(`Map/Back/x.img/…` → `Back/x.img/…`), 없으면 `Map/`을 붙인다.
+   `info/link` 대상도 같은 규칙이다(`MapData::linked_image_candidates`: 원본 `FindMapByID`의
+   `Map/Map/Map{d}` → `Map/Map{d}` → `Map{d}` → 이미지 이름만).
 3. 노드에 `_outlink`(루트 기준)나 `_inlink`(같은 이미지)가 있으면 따라간다(최대 6회).
 4. 캔버스를 디코드한다. `origin`/`z`는 **처음 노드**의 값을 쓴다.
 5. 결과를 `키 → 그림` 캐시(4,096개)에 둔다. `Document`의 LRU(64개)는 맵에 너무 작다.

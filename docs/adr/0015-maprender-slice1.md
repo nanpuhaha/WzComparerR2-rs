@@ -91,3 +91,34 @@ obj   Map/Obj/<oS>.img/<l0>/<l1>/<l2>
 1. 원본에 없는 `fit_all` 초기 배율 — 사용자가 `맞춤`을 누르면 같은 값이 된다.
 2. `screenMode` 비트 2(1024×768 특례)는 원본도 TODO다.
 3. 애니메이션·가산 혼합·몹/NPC는 Slice 2. `SpriteSource::frame(key, time_ms)`가 그 자리다.
+
+## 교차 리뷰 뒤 정정 (2026-12-05, `/interrogate`)
+
+Slice 1 머지 뒤 독립 적대적 교차 리뷰(`b0f8727` 기준)에서 **실행으로 재현된** 결함을 고쳤다.
+수치는 실제 `/workspace/wz-real/Map`(샘플 425장)과 단위·통합 테스트에서 측정했다.
+
+| 결함(재현) | 고친 것 | 회귀 테스트 |
+|---|---|---|
+| 배경을 **파일 순서**로 그렸다. 실제 데이터는 `back` 노드 이름(=`Index`)이 파일 순서와 다른 맵이 **211/425**다(예: `000150000.img` 0,1,…,26,25,…,13,…). 원본은 `Back`/`Front` 컨테이너를 `Z0 = Index`로 정렬하므로 겹치는 배경의 앞뒤가 뒤집혀 있었다 | `Back`/`Front`를 `index` 오름차순으로 그린다(같은 index는 파일 순서 유지) | `map::tests::backs_draw_in_index_order_not_file_order` |
+| `flip`(=`f`)이 켜진 배경을 **뒤집지 않은 기준점**으로 배치했다(샘플에 38개). 원본 `MeshBatcher.DrawItem`은 `(Width - Origin.X, Origin.Y)`를 기준점으로 쓰므로, 폭 4·origin 1이면 2px(=W−2·ox) 밀리고 타일 범위도 어긋난다 | 배경도 `sprite_topleft`(뒤집힘 반영)으로 배치하고 타일 범위를 그 값으로 계산한다 | `flipped_back_uses_mirrored_origin`·`flipped_back_tiling_covers_screen_leftwards` |
+| `fit_all`이 배율 하한 0.1에 걸려 **큰 맵이 좁은 패널에서 잘렸다** — 헤네시스(VR 5830×1764)를 400×240에 넣으려면 0.0686배가 필요하다 | 배율 하한을 0.02로 낮춘다(`MIN_ZOOM`) | `fit_all_keeps_whole_large_map_visible_in_narrow_viewport` |
+| `info/link`를 **문서 루트가 맵 그룹 폴더**(`DATA/Map/Map/Map1`)일 때 못 따라갔다 — `100020501.img → 100020500.img`가 같은 루트에 있는데도 "링크를 찾지 못해 원본을 그린다"로 껍데기 맵(배경·타일 0)을 그렸다 | `MapData::linked_image_candidates`로 앞 조각을 하나씩 떼어 본다(원본 `FindMapByID`의 `Map/Map/Map{d}` 포함 4형태) | `link_map_is_followed_when_document_root_is_a_map_group`·`core::map::tests::linked_image_candidates_cover_every_document_root` |
+
+검증: 워크스페이스 테스트 전건 PASS(clippy `-D warnings`, `cargo fmt --check`, 골든 불변),
+실데이터 `real_wz_map` 재확인(헤네시스 타일 1,439·1:1 104).
+
+**확인했지만 고치지 않은 것(남은 위험)**
+
+- 원본 `GetMeshBack`은 `TileMode.BothTile`일 때만 `cx`/`cy`를 그림 크기로 채운다. 그래서 가로 전용
+  (`type=1`)이고 `cx=0`인 배경 **1,236장**(샘플)에서 원본은 반복하지 않고 한 장만 그린다. 우리는 그림
+  폭으로 반복한다(게임 클라이언트 동작). 원본 충실도와 어긋나는 지점이라 동작을 바꾸지 않고 적어 둔다.
+- `screenMode` 비트 2(1024×768)는 원본이 해상도로 판정하는데 우리 앱은 `options.display_mode`
+  (기본 0=800×600)만 본다 — 해상도 프리셋이 Slice 2다.
+- 스크롤 배경의 모듈로 기준 거리는 원본이 `cx`(양방향이 아니면 0)를, 우리는 그림 폭을 쓴다. 실데이터
+  flow 배경 105장 중 어느 쪽이 눈에 띄게 다른지는 자산(`Back/_Canvas`)이 없어 픽셀로 확인하지 못했다.
+- 링크 해석 우선순위: 원본 `GetLinkedSourceNode`는 `source` → `_inlink` → `_outlink` 순인데 우리는
+  `_outlink` → `_inlink`만 본다(둘이 함께 있는 노드는 실데이터에서 확인하지 않았다). `source`는 미지원.
+- `light` 오브젝트는 원본도 스프라이트로 그리지 않는다(`GetMesh`가 `!obj.Light`를 요구). 실데이터 0건.
+- VR이 없고 발판도 없는 맵에서 원본은 빈 사각형에도 위 250·아래 200 여유를 더한다(`CalcMapSize`).
+  우리는 발판이 있을 때만 더한다 — 샘플에서 VR 없는 맵이 없어 재현하지 못했다.
+
