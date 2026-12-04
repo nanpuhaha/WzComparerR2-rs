@@ -67,3 +67,24 @@ enum도 `#[repr(i32)]`로 같은 값을 갖고, 이름도 C#과 동일하게 둔
 * `Gear.ScrollUp`/`Star`/`Hammer`는 원본에서 로더·UI가 채운다(`CharaSimLoader`). Slice 1은
   `info`에서 읽히는 값만 채우고 나머지는 0으로 두며, 카드에 "+n"을 붙이지 않는다.
 * `Gear.Option`(잠재)은 `Item/ItemOption.img` 조회가 필요하다. Slice 2로 미룬다.
+
+## 교차 리뷰 뒤 정정 (2026-12-04, `/interrogate`)
+
+Slice 1 머지 전 적대적 교차 리뷰에서 **실행으로 재현된** 결함을 고쳤다. 회귀 테스트는
+`crates/wcr-app/tests/charsim_regressions.rs`와 각 모듈 테스트에 있다.
+
+| 결함(재현) | 고친 것 |
+|---|---|
+| 실제 `String.wz` 121,570개 로드가 **5.98초**(디버그) 걸려 첫 장비 선택 프레임이 멈췄다 | 항목마다 `find_path`로 자식을 선형 탐색하던 O(n²) 제거(`resolved_child`) → **1.30초**, 그리고 로드 자체를 워커 스레드로 옮겨 첫 프레임 **0.25ms** |
+| 실제 `Item.wz`는 `0200.img` **안쪽 노드**가 아이템인데 탭이 이미지 노드만 받아 아이템 카드가 절대 나오지 않았다 | 선택 노드 기준으로 모델 루트를 잡고 이미지 안쪽 경로도 받는다 |
+| 실제 장비 아이콘은 `_outlink`(옆 `_Canvas` 세트) + 1×1 자리표시자라 카드에 아이콘이 없었다 | `LinkedCanvasCache`가 옆 `_Canvas/_Canvas.wz`에서 실제 캔버스를 읽는다(실제 `Cap`·`Weapon`·`Coat`·`Cape` 각 200개, 100% 해석) |
+| `info` 키 `reqJob `·`reqLevel `(끝 공백)이 수백 개인데 `.NET Enum.TryParse`와 달리 공백을 지우지 않아 요구 직업·레벨이 0이 됐다 | `from_name`이 앞뒤 공백을 무시한다 |
+| 카드 폭을 넘는 긴 한글 낱말이 줄 끝에서 잘렸다 | 글자 단위 줄바꿈(CJK) 추가 |
+| 이름이 같은 두 카드의 PNG가 같은 파일을 덮어썼다 | `-2`, `-3` … 접미사 |
+| `GearType` 199(`taming3`)이 없어 `장비분류` 줄이 빠졌다 | 상수·원본 이름·한국어 라벨 추가 |
+| `iconRaw`가 없으면 `icon`을 쓰지 않았다 | `info/iconRaw` → `info/icon` 대체 |
+
+**의도적으로 그대로 둔 것**: 139(`barehand`)·160/169(원본에 없는 값)·170(`cashWeapon`)은 원본
+`GetGearTypeString`도 라벨이 없어 비워 둔다. 아이콘을 원본처럼 2배로 늘리는 것(`EnlargeBitmap`)과
+`CharaSimResource` 아이콘 테두리는 Slice 2의 프레임 작업에 함께 넣는다. `_inlink`(같은 파일 안
+캔버스 참조)는 실데이터에 없어(0건) 아직 해석하지 않는다.

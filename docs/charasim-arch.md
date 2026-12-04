@@ -66,6 +66,11 @@ wcr-app       CharaSim 탭·String.wz 발견·미리보기 텍스처·PNG 저장
 * `wcr-core`는 색을 **데이터**로만 갖는다(`Color` 상수, `GearGraphics` 값). 그리기는 모른다.
 * `wcr-render`는 `wcr-core`의 `TooltipCard`/`TooltipLayout`만 받아 픽셀을 만든다. `Document`(WZ)를
   직접 읽지 않는다 — 앱이 모델을 만들어 넘긴다.
+* **아이콘은 `_outlink`일 수 있다.** 최신 `Character.wz`는 캔버스를 `_Canvas` 세트로 분리하고
+  제자리에는 1×1 자리표시자 + `_outlink = "Character/Cap/_Canvas/01000000.img/info/iconRaw"`만 둔다.
+  앱의 `LinkedCanvasCache`가 문서 옆 `_Canvas/_Canvas.wz`를 한 번 열어 실제 캔버스를 디코드한다.
+* **`String.wz` 탐색은 위로 3단계**다(`Character/Cap/Cap.wz` → 루트 `String/String.wz`).
+* **사전 로드는 워커 스레드**다(실제 121,570개, 디버그 1.3초). 탭은 그동안 "읽는 중"을 보여 준다.
 * `wcr-app`은 `Gear::from_node` → `GearTooltip::card(&gear, &linker)` → `paint_card` →
   `encode_rgba8` 순서만 안다. 파일 저장은 EXP-02 인코더를 그대로 쓴다(새 크레이트 없음).
 
@@ -151,7 +156,7 @@ Slice 1에서 **의도적으로 미룬 것**: 잠재능력/에디셔널/플레�
 | 페인트 | 스텁 `GlyphSource`(글자당 사각형)로 픽셀 검사 — 폰트 파일 없이 CI에서 동작 |
 | 폰트 | `ab_glyph`(epaint가 이미 쓰는 크레이트, 순수 Rust). 실폰트는 `WCR_KOREAN_FONT`/시스템 폰트 |
 | UI | `egui_kittest`: 장비 노드 선택 → 탭 표시 → "PNG로 저장" → 파일 생성 |
-| 실데이터 | `/workspace/wz-real/String/String.wz`(KMST1208)로 15표 로드·Eqp 이름 조회. `Item.wz`는 로컬 미보유(다음 단계) |
+| 실데이터 | `/workspace/wz-real/String/String.wz`(KMST1208)·`Character/{Cap,Weapon,Coat,Cape,Face,Hair,…}`·`Item/{Etc,Pet,Special}`로 15표 로드·`Gear`/`Item` 파싱·카드 페인트. 2026-12-04: 장비 8,934 + 아이템 5,952 오류 0, `_outlink` 아이콘 100% 해석 |
 
 `String.wz`는 게임 자산이므로 **커밋하지 않는다**(AGENTS §2.5). 실데이터 검증은 수동 스크립트로
 하고 결과 수치만 보고서·`progress.md`에 남긴다.
