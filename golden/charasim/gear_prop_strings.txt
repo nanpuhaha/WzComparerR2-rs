@@ -1,0 +1,16 @@
+incSTR	STR : +12
+incSTRr	STR : +12%
+incPAD	공격력 : +12
+incMHP	최대 HP : +12
+bdR	보스 몬스터 공격 시 데미지 +12%
+imdR	몬스터 방어율 무시 : +12%
+damR	데미지 : +12%
+incCr	크리티컬 확률 : +12%
+incCDr	크리티컬 데미지 : +12%
+incARC	ARC : +12
+incAUT	AUT : +12
+incAllStat_incMHP25	올스탯: +12, 최대 HP : +300
+tradeBlock	교환 불가
+accountSharable	월드 내 나의 캐릭터 간 이동만 가능
+CuttableCount	가위 사용 가능 횟수：12회
+Etuc	익셉셔널 강화가 가능합니다. (최대 : 12회)

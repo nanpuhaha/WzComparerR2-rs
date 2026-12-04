@@ -6,7 +6,7 @@
 pub mod png;
 pub mod search;
 
-pub use png::{PngError, encode_rgba8};
+pub use png::{PNG_SIGNATURE, PngError, encode_rgba8};
 pub use search::{
     SearchExport, to_json as search_to_json, to_txt as search_to_txt, to_xml as search_to_xml,
 };

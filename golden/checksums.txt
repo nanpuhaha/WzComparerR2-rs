@@ -1,5 +1,10 @@
 # cargo xtask verify-golden --update 로 생성. 직접 고치지 않는다.
 032aefbdab9fbdcb  golden/README.md
+bcfd186489d5b2e7  golden/charasim/gear_blocks.txt
+ea0328d95bbb360d  golden/charasim/gear_card.txt
+3bc20d72bc848331  golden/charasim/gear_grades.txt
+e0af998e387eb869  golden/charasim/gear_prop_strings.txt
+273462a37212c9ed  golden/charasim/item_card.txt
 2eeaae04db73dc13  golden/export/rgba8_4x4.png
 e23cc1dde7dd2af2  golden/img/synthetic.bin
 da62b3d862c28ed8  golden/img/synthetic.tree.txt

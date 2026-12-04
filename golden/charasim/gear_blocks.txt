@@ -1,0 +1,14 @@
+Stars { filled: 0, total: 5 }
+Title { text: "빨간 모자", color: Color { r: 255, g: 255, b: 255, a: 255 } }
+Centered { text: "(레어 아이템)", color: Color { r: 255, g: 255, b: 255, a: 255 } }
+Divider
+Hero { icon: None, req: ReqStats { level: 10, pop: 0, str_: 20, dex: 0, int: 0, luk: 0, reduce: 0 } }
+Job { text: "직업 : 공용" }
+Divider
+Line { text: "장비분류 : 모자", color: Color { r: 255, g: 255, b: 255, a: 255 } }
+Line { text: "STR : +3", color: Color { r: 255, g: 255, b: 255, a: 255 } }
+Line { text: "DEX : +1", color: Color { r: 255, g: 255, b: 255, a: 255 } }
+Line { text: "최대 HP : +15", color: Color { r: 255, g: 255, b: 255, a: 255 } }
+Line { text: "공격력 : +7", color: Color { r: 255, g: 255, b: 255, a: 255 } }
+Line { text: "방어력 : +12", color: Color { r: 255, g: 255, b: 255, a: 255 } }
+Spans { spans: [("업그레이드 가능 횟수 : 7", Color { r: 255, g: 204, b: 0, a: 255 }), (" (복구 가능 횟수 : 0)", Color { r: 255, g: 204, b: 0, a: 255 })] }

@@ -71,6 +71,6 @@ pub use folder::FolderOptions;
 pub use image::{WzImage, checksum_of};
 pub use ms::{MsEntry, MsFile, MsHeader, MsVersion};
 pub use node::{
-    MsImageRef, WzCanvas, WzImageRef, WzNode, WzRawData, WzSound, WzSoundType, WzValue, WzVideo,
-    WzWaveFormat,
+    MsImageRef, UolResolution, WzCanvas, WzImageRef, WzNode, WzRawData, WzSound, WzSoundType,
+    WzValue, WzVideo, WzWaveFormat,
 };

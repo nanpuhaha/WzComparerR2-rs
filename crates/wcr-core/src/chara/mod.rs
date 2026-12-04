@@ -1,13 +1,29 @@
 //! CharaSim 모델 (CHR-01~CHR-12).
 //!
 //! 원본은 `Common/CharaSim/*.cs` + 메인 앱의 `CharaSim/*.cs`에 걸쳐 40여 개 모델이 있다.
-//! 모델은 `Wz_Node`를 받아 `CreateFromNode`로 만들어지고, `StringLinker`가 이름·설명을 붙인다.
+//! 모델은 `Wz_Node`를 받아 `CreateFromNode`로 만들어지고, [`crate::StringLinker`]가 이름·설명을 붙인다.
 //!
-//! # 구현 순서 제안
+//! # 지금 있는 것(Slice 1)
 //!
-//! `docs/feature-map.md` §8의 M2가 "모델 + 요약문" 단계다. 장비(CHR-01)가 가장 크므로
-//! **속성 enum을 문자열 키 테이블로 옮기는 것**부터 시작한다(버전별 이름 변형 흡수).
+//! * [`gear`] — 장비(`Gear`)·속성 enum·분류 enum·등급
+//! * [`item`] — 아이템(`Item`)·속성 enum·분류
+//! * [`text`] — `ItemStringHelper` 문구 이식
+//! * [`tooltip`] — 장비/아이템 툴팁 카드 뷰모델
+//!
+//! # 다음(Slice 2+)
+//!
+//! `skill`·`mob`·`npc`·`setitem` 모델과 툴팁, `SummaryParser`, 잠재/플레임/스타포스.
 
 pub mod gear;
+pub mod gear_prop;
+pub mod gear_type;
+pub mod item;
+pub mod item_prop;
+pub mod text;
+pub mod tooltip;
 
-pub use gear::Gear;
+pub use gear::{Gear, GearGrade};
+pub use gear_prop::GearPropType;
+pub use gear_type::GearType;
+pub use item::{Item, ItemType};
+pub use item_prop::{ItemCoreSpecType, ItemPropType, ItemSpecType};

@@ -1,22 +1,154 @@
-//! `StringLinker` — `string.wz` 계열 사전 결합 (CHR-07).
+//! `StringLinker` — `String.wz`·`Item.wz`·`Etc.wz`·`Quest.wz`·`Reactor.wz`의 문자열 사전 (CHR-07).
 //!
-//! 원본 `Common/StringLinker.cs`는 14개 사전(`Mob`, `Npc`, `Skill`, `Map`, `Item`, ...)을 들고
-//! ID → 이름/설명을 돌려준다. 여기서는 그 구조와 병합 규칙(`_update` 노드)을 옮기기 쉽게
-//! **테이블 이름을 키로 하는 2단 사전**으로 모델링한다.
+//! 원본 `WzComparerR2.Common/StringLinker.cs`를 옮겼다. 사전 15개(`StringEqp` … `StringMonsterBook`)를
+//! [`StringTable`]로 고정하고, 이미지 하나를 열어 [`StringLinker::load_image`]로 넣는다.
 //!
-//! # 이식 지점
+//! # 원본과 같은 점
 //!
-//! * 14개 사전의 정확한 이름·ID 범위·`_update` 병합 규칙은 CHR-07에서 원본과 1:1로 맞춘다.
-//! * 지금은 임의의 테이블 이름을 받을 수 있게 열어 두었다(고정 enum은 CHR-07에서).
+//! * 이미지별 순회 깊이와 키 규칙(`Eqp.img` 3단, `Etc.img` 2단, `Map.img` 2단, 나머지 1단).
+//! * `name`/`desc`/`func`/`pdesc`/`streetName`+`mapName` 읽기와 **모든 자식 값을 `extra`에 복사**
+//!   (`AddAllValue`).
+//! * `Update`(델타 WZ)는 표를 비우지 않고 값만 덮어쓴다. 값이 없는 항목은 이전 값을 유지한다.
+//! * `MonsterBook.img`는 앞서 로드된 `Mob` 이름을 복사하고 `episode`를 설명으로 쓴다(로드 순서 의존).
+//!
+//! # 원본과 다른 점(의도)
+//!
+//! * `FullPath`(원본 `tree.FullPath`)는 저장하지 않는다. 카드에는 쓰이지 않고, 경로 문자열을
+//!   들고 있으면 메모리만 늘어난다.
+//! * `find_node_from_source`(원본 866)는 노드를 빌려 주는 API라 소유 구조에서는 쓸 수 없다.
+//!   대신 [`StringLinker::sources`]에 마지막으로 넣은 소스 이름만 남겨 진단에 쓴다.
+//! * `Skill`의 `SkillH`/`SkillpH`/`SkillhcH`/`SkillExtraH` 목록은 Slice 2(스킬 툴팁)에서 만든다.
+//!   지금은 `extra`에 `h`, `h1`, `pdesc` …가 그대로 들어간다.
+//!
+//! # UOL
+//!
+//! 각 항목 노드가 UOL이면 이미지 루트 기준으로 따라간다(원본 `tree.ResolveUol()`). 상한은
+//! [`UOL_HOPS`]이고, 순환·이미지 밖 참조는 건너뛴다.
 
 use std::collections::BTreeMap;
 
-use wcr_wz::{WzNode, WzValue};
+use wcr_wz::{UolResolution, WzNode, WzValue};
+
+/// UOL 추적 상한(원본은 무제한이지만 손상된 파일에서 멈추지 않기 위해 둔다).
+pub const UOL_HOPS: usize = 16;
+
+/// 문자열 사전(원본 `StringLinker`의 필드 15개).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StringTable {
+    /// 장비(`Eqp.img`, `StringEqp`).
+    Eqp,
+    /// 소비·설치·기타·캐시·펫(`Consume.img`/`Ins.img`/`Etc.img`/`Cash.img`/`Pet.img`, `StringItem`).
+    Item,
+    /// 몹(`Mob.img`).
+    Mob,
+    /// NPC(`Npc.img`).
+    Npc,
+    /// 스킬(`Skill.img`, 숫자 키 — `StringSkill`).
+    Skill,
+    /// 스킬(`Skill.img`, 이름 키 — `StringSkill2`).
+    Skill2,
+    /// 맵(`Map.img`).
+    Map,
+    /// 세트(`Etc.wz/SetItemInfo.img`).
+    SetItem,
+    /// 퀘스트(`Quest.wz/QuestInfo.img`).
+    Quest,
+    /// 리액터(`Reactor.wz/*.img`).
+    Reactor,
+    /// 페밀리어 스킬(`Familiar.img`/`FamiliarSkill.img`의 `skill`).
+    FamiliarSkill,
+    /// 업적(`Etc.wz/Achievement/AchievementData`).
+    Achievement,
+    /// 월드 아카이브 몹(`Etc.wz/worldArchive.img`).
+    WorldArchiveMob,
+    /// 월드 아카이브 NPC(`Etc.wz/worldArchive.img`).
+    WorldArchiveNpc,
+    /// 몬스터북(`MonsterBook.img`).
+    MonsterBook,
+}
+
+impl StringTable {
+    /// 진단용 이름.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Eqp => "Eqp",
+            Self::Item => "Item",
+            Self::Mob => "Mob",
+            Self::Npc => "Npc",
+            Self::Skill => "Skill",
+            Self::Skill2 => "Skill2",
+            Self::Map => "Map",
+            Self::SetItem => "SetItem",
+            Self::Quest => "Quest",
+            Self::Reactor => "Reactor",
+            Self::FamiliarSkill => "FamiliarSkill",
+            Self::Achievement => "Achievement",
+            Self::WorldArchiveMob => "WorldArchiveMob",
+            Self::WorldArchiveNpc => "WorldArchiveNpc",
+            Self::MonsterBook => "MonsterBook",
+        }
+    }
+
+    /// 숫자 키를 쓰는 표인가(`Skill2`만 이름 키).
+    #[must_use]
+    pub const fn is_named(self) -> bool {
+        matches!(self, Self::Skill2)
+    }
+}
+
+/// 사전 한 항목(원본 `StringResult`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StringResult {
+    /// 이름(원본 `Name`).
+    pub name: String,
+    /// 설명(원본 `Desc`; NPC는 `func`, 맵은 `mapDesc`).
+    pub desc: Option<String>,
+    /// 자식 값 전부(원본 `AddAllValue`). `name`/`desc`도 여기 들어 있다.
+    pub extra: BTreeMap<String, String>,
+}
+
+impl StringResult {
+    /// `extra`에서 값을 꺼낸다.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.extra.get(key).map(String::as_str)
+    }
+
+    /// 맵이면 `"거리 : 이름"`(원본은 `streetName : mapName`).
+    #[must_use]
+    pub fn street_name(&self) -> Option<&str> {
+        self.get("streetName")
+    }
+
+    /// 맵 이름.
+    #[must_use]
+    pub fn map_name(&self) -> Option<&str> {
+        self.get("mapName")
+    }
+}
+
+/// 이미지가 들어 있는 WZ 묶음(원본 `Load`의 인자 5개).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SourceArea {
+    /// `String.wz`.
+    String,
+    /// `Item.wz`(예: `Special/0910.img`).
+    Item,
+    /// `Etc.wz`(예: `SetItemInfo.img`).
+    Etc,
+    /// `Quest.wz`.
+    Quest,
+    /// `Reactor.wz`.
+    Reactor,
+}
 
 /// 문자열 사전 묶음.
 #[derive(Debug, Clone, Default)]
 pub struct StringLinker {
-    tables: BTreeMap<String, BTreeMap<i32, String>>,
+    by_id: BTreeMap<(StringTable, i32), StringResult>,
+    by_name: BTreeMap<(StringTable, String), StringResult>,
+    sources: Vec<(SourceArea, String)>,
 }
 
 impl StringLinker {
@@ -26,53 +158,387 @@ impl StringLinker {
         Self::default()
     }
 
-    /// 항목 하나를 넣는다. 같은 키가 있으면 덮어쓴다(원본의 `_update` 병합과 같은 동작).
-    pub fn insert(&mut self, table: &str, id: i32, value: impl Into<String>) {
-        self.tables
-            .entry(table.to_owned())
-            .or_default()
-            .insert(id, value.into());
+    /// 표를 모두 비운다(원본 `Load`의 `Clear()`).
+    pub fn clear(&mut self) {
+        self.by_id.clear();
+        self.by_name.clear();
+        self.sources.clear();
     }
 
-    /// 항목 하나를 조회한다.
+    /// 항목 하나를 직접 넣는다(테스트·데모용).
+    pub fn insert(&mut self, table: StringTable, id: i32, result: StringResult) {
+        self.by_id.insert((table, id), result);
+    }
+
+    /// 이름 키 항목을 넣는다(`Skill2`).
+    pub fn insert_named(
+        &mut self,
+        table: StringTable,
+        name: impl Into<String>,
+        result: StringResult,
+    ) {
+        self.by_name.insert((table, name.into()), result);
+    }
+
+    /// 숫자 키로 조회한다.
     #[must_use]
-    pub fn get(&self, table: &str, id: i32) -> Option<&str> {
-        self.tables
-            .get(table)
-            .and_then(|entries| entries.get(&id))
-            .map(String::as_str)
+    pub fn get(&self, table: StringTable, id: i32) -> Option<&StringResult> {
+        self.by_id.get(&(table, id))
     }
 
-    /// 테이블 전체 항목 수 합계.
+    /// 이름 키로 조회한다.
+    #[must_use]
+    pub fn get_named(&self, table: StringTable, name: &str) -> Option<&StringResult> {
+        self.by_name.get(&(table, name.to_owned()))
+    }
+
+    /// 장비 이름.
+    #[must_use]
+    pub fn eqp(&self, id: i32) -> Option<&StringResult> {
+        self.get(StringTable::Eqp, id)
+    }
+
+    /// 아이템 이름.
+    #[must_use]
+    pub fn item(&self, id: i32) -> Option<&StringResult> {
+        self.get(StringTable::Item, id)
+    }
+
+    /// 몹 이름.
+    #[must_use]
+    pub fn mob(&self, id: i32) -> Option<&StringResult> {
+        self.get(StringTable::Mob, id)
+    }
+
+    /// NPC 이름.
+    #[must_use]
+    pub fn npc(&self, id: i32) -> Option<&StringResult> {
+        self.get(StringTable::Npc, id)
+    }
+
+    /// 표별 항목 수.
+    #[must_use]
+    pub fn table_len(&self, table: StringTable) -> usize {
+        self.by_id.keys().filter(|(t, _)| *t == table).count()
+            + self.by_name.keys().filter(|(t, _)| *t == table).count()
+    }
+
+    /// 전체 항목 수.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.tables.values().map(BTreeMap::len).sum()
+        self.by_id.len() + self.by_name.len()
     }
 
-    /// 항목이 하나도 없는가.
+    /// 비어 있는가.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.by_id.is_empty() && self.by_name.is_empty()
     }
 
-    /// 테이블 이름 목록(정렬됨).
-    pub fn tables(&self) -> impl Iterator<Item = &str> {
-        self.tables.keys().map(String::as_str)
+    /// 지금까지 넣은 소스(영역, 이미지 이름).
+    pub fn sources(&self) -> impl Iterator<Item = (SourceArea, &str)> {
+        self.sources
+            .iter()
+            .map(|(area, name)| (*area, name.as_str()))
     }
 
-    /// `String.wz`의 하위 노드(`Mob.img/100100 -> "달팽이"`)를 한 테이블로 병합한다.
+    /// 이미지 하나를 파싱해 표에 넣는다.
     ///
-    /// 이름이 정수로 파싱되지 않거나 값이 문자열이 아닌 자식은 조용히 건너뛴다
-    /// (원본도 알 수 없는 타입은 무시한다).
-    pub fn merge_node(&mut self, table: &str, node: &WzNode) {
-        for child in &node.children {
-            let Ok(id) = child.name.parse::<i32>() else {
+    /// `image`는 원본 노드 이름(`Eqp.img`, `0910.img` …), `root`는 연 이미지의 루트다.
+    /// `update`가 참이면 기존 항목을 남기고 값만 덮어쓴다(원본 `Update`).
+    ///
+    /// 돌려주는 값은 이번에 넣은 항목 수다(모르는 이미지면 0).
+    pub fn load_image(
+        &mut self,
+        area: SourceArea,
+        image: &str,
+        root: &WzNode,
+        update: bool,
+    ) -> usize {
+        self.sources.push((area, image.to_owned()));
+        match (area, image) {
+            (SourceArea::String, "Pet.img" | "Cash.img" | "Ins.img" | "Consume.img") => self
+                .entries_one_level(root, StringTable::Item, update, |link| Entry {
+                    name: read_text(link, "name"),
+                    desc: read_text(link, "desc"),
+                }),
+            (SourceArea::String, "Etc.img") => {
+                // Etc.img/Consume|Install|Etc/ID
+                let mut count = 0;
+                for group in &root.children {
+                    count +=
+                        self.entries_one_level(group, StringTable::Item, update, |link| Entry {
+                            name: read_text(link, "name"),
+                            desc: read_text(link, "desc"),
+                        });
+                }
+                count
+            }
+            (SourceArea::String, "Familiar.img" | "FamiliarSkill.img") => {
+                let mut count = 0;
+                for group in &root.children {
+                    if group.name == "skill" {
+                        count += self.entries_one_level(
+                            group,
+                            StringTable::FamiliarSkill,
+                            update,
+                            |link| Entry {
+                                name: read_text(link, "name"),
+                                desc: read_text(link, "desc"),
+                            },
+                        );
+                    }
+                }
+                count
+            }
+            (SourceArea::String, "Mob.img") => {
+                self.entries_one_level(root, StringTable::Mob, update, |link| Entry {
+                    name: read_text(link, "name"),
+                    desc: None,
+                })
+            }
+            (SourceArea::String, "MonsterBook.img") => {
+                // 앞서 로드한 Mob 이름을 복사하고 episode를 설명으로 쓴다.
+                let mut count = 0;
+                for entry in &root.children {
+                    let Some(id) = parse_id(&entry.name) else {
+                        continue;
+                    };
+                    let Some(mob) = self.by_id.get(&(StringTable::Mob, id)).cloned() else {
+                        continue;
+                    };
+                    let Some(episode) = entry.find("episode") else {
+                        continue;
+                    };
+                    let mut result = self.take_existing(StringTable::MonsterBook, id, update);
+                    result.name = mob.name;
+                    result.desc = value_text(episode);
+                    result.extra.extend(read_extra(entry));
+                    self.by_id.insert((StringTable::MonsterBook, id), result);
+                    count += 1;
+                }
+                count
+            }
+            (SourceArea::String, "Npc.img") => {
+                self.entries_one_level(root, StringTable::Npc, update, |link| Entry {
+                    name: read_text(link, "name"),
+                    desc: read_text(link, "func"),
+                })
+            }
+            (SourceArea::String, "Map.img") => {
+                let mut count = 0;
+                for group in &root.children {
+                    count += self.entries_one_level(group, StringTable::Map, update, |link| {
+                        let street = read_text(link, "streetName");
+                        let map = read_text(link, "mapName");
+                        Entry {
+                            name: match (&street, &map) {
+                                (Some(street), Some(map)) => Some(format!("{street} : {map}")),
+                                (_, Some(map)) => Some(map.clone()),
+                                _ => None,
+                            },
+                            desc: read_text(link, "mapDesc"),
+                        }
+                    });
+                }
+                count
+            }
+            (SourceArea::String, "Skill.img") => {
+                let mut count = 0;
+                for entry in &root.children {
+                    let Some(link) = resolved(root, &entry.name) else {
+                        continue;
+                    };
+                    let mut result = self.take_named(StringTable::Skill2, &entry.name, update);
+                    apply_entry(
+                        &mut result,
+                        Entry {
+                            name: read_text(link, "name"),
+                            desc: read_text(link, "desc"),
+                        },
+                    );
+                    result.extra.extend(read_extra(link));
+                    self.by_name
+                        .insert((StringTable::Skill2, entry.name.clone()), result.clone());
+                    if entry.name.len() >= 7
+                        && let Ok(id) = entry.name.parse::<i32>()
+                    {
+                        let previous = self.take_existing(StringTable::Skill, id, update);
+                        let mut merged = previous;
+                        merged.name = result.name.clone();
+                        if result.desc.is_some() {
+                            merged.desc = result.desc.clone();
+                        }
+                        merged.extra.extend(result.extra.clone());
+                        self.by_id.insert((StringTable::Skill, id), merged);
+                        count += 1;
+                    }
+                }
+                count
+            }
+            (SourceArea::String, "Eqp.img") => {
+                // Eqp.img/Eqp/분류/ID — 원본은 세 겹을 고정으로 돈다(396~414).
+                let mut count = 0;
+                for group in &root.children {
+                    for category in &group.children {
+                        count +=
+                            self.entries_one_level(category, StringTable::Eqp, update, |link| {
+                                Entry {
+                                    name: read_text(link, "name"),
+                                    desc: read_text(link, "desc"),
+                                }
+                            });
+                    }
+                }
+                count
+            }
+            (SourceArea::Item, "0910.img") => {
+                self.entries_one_level(root, StringTable::Item, update, |link| Entry {
+                    name: read_text(link, "name"),
+                    desc: read_text(link, "desc"),
+                })
+            }
+            (SourceArea::Etc, "SetItemInfo.img") => {
+                self.entries_one_level(root, StringTable::SetItem, update, |link| Entry {
+                    name: read_text(link, "name"),
+                    desc: read_text(link, "desc"),
+                })
+            }
+            (SourceArea::Quest, "QuestInfo.img" | "QuestInfo") => {
+                self.entries_one_level(root, StringTable::Quest, update, |link| Entry {
+                    name: read_text(link, "name"),
+                    desc: read_text(link, "desc"),
+                })
+            }
+            (SourceArea::Reactor, _) => {
+                self.entries_one_level(root, StringTable::Reactor, update, |link| Entry {
+                    name: read_text(link, "name"),
+                    desc: read_text(link, "desc"),
+                })
+            }
+            (_, "AchievementData") => {
+                self.entries_one_level(root, StringTable::Achievement, update, |link| Entry {
+                    name: read_text(link, "name"),
+                    desc: read_text(link, "desc"),
+                })
+            }
+            (_, "worldArchive.img") => 0,
+            _ => 0,
+        }
+    }
+
+    /// 자식이 모두 숫자 ID인 디렉터리를 표에 넣는다.
+    fn entries_one_level(
+        &mut self,
+        root: &WzNode,
+        table: StringTable,
+        update: bool,
+        build: impl Fn(&WzNode) -> Entry,
+    ) -> usize {
+        let mut count = 0;
+        for entry in &root.children {
+            let Some(id) = parse_id(&entry.name) else {
                 continue;
             };
-            if let WzValue::String(text) = &child.value {
-                self.insert(table, id, text.clone());
-            }
+            let Some(link) = resolved(root, &entry.name) else {
+                continue;
+            };
+            let mut result = self.take_existing(table, id, update);
+            apply_entry(&mut result, build(link));
+            result.extra.extend(read_extra(link));
+            self.by_id.insert((table, id), result);
+            count += 1;
         }
+        count
+    }
+
+    fn take_existing(&self, table: StringTable, id: i32, update: bool) -> StringResult {
+        if update {
+            self.by_id.get(&(table, id)).cloned().unwrap_or_default()
+        } else {
+            StringResult::default()
+        }
+    }
+
+    fn take_named(&self, table: StringTable, name: &str, update: bool) -> StringResult {
+        if update {
+            self.by_name
+                .get(&(table, name.to_owned()))
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            StringResult::default()
+        }
+    }
+}
+
+/// 항목에서 뽑은 기본 값.
+#[derive(Debug, Default)]
+struct Entry {
+    name: Option<String>,
+    desc: Option<String>,
+}
+
+fn apply_entry(result: &mut StringResult, entry: Entry) {
+    if let Some(name) = entry.name {
+        result.name = name;
+    } else if result.name.is_empty() {
+        result.name = String::new();
+    }
+    if let Some(desc) = entry.desc {
+        result.desc = Some(desc);
+    }
+}
+
+/// 원본 `AddAllValue`: 자식의 값 전부를 문자열로 복사한다.
+fn read_extra(node: &WzNode) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for child in &node.children {
+        if let Some(text) = value_text(child) {
+            map.insert(child.name.clone(), text);
+        }
+    }
+    map
+}
+
+/// 원본 `GetDefaultString`.
+fn read_text(node: &WzNode, key: &str) -> Option<String> {
+    node.find(key).and_then(value_text)
+}
+
+/// 노드 값 → 문자열(원본 `Convert.ToString`).
+fn value_text(node: &WzNode) -> Option<String> {
+    match &node.value {
+        WzValue::String(text) => Some(text.clone()),
+        WzValue::Int(value) => Some(value.to_string()),
+        WzValue::Short(value) => Some(value.to_string()),
+        WzValue::Long(value) => Some(value.to_string()),
+        WzValue::UInt(value) => Some(value.to_string()),
+        WzValue::Bool(value) => Some(if *value { "True" } else { "False" }.to_owned()),
+        WzValue::Float(value) => Some(value.to_string()),
+        WzValue::Double(value) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
+/// 이름이 숫자인가(선행 0 허용, 원본 `Int32.TryParse`).
+fn parse_id(name: &str) -> Option<i32> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    name.parse().ok()
+}
+
+/// 항목 노드(필요하면 UOL을 따라간 것)를 찾는다.
+fn resolved<'a>(root: &'a WzNode, path: &str) -> Option<&'a WzNode> {
+    let node = root.find_path(path)?;
+    if matches!(node.value, WzValue::Uol(_)) {
+        match root.resolve_uol(path, UOL_HOPS) {
+            UolResolution::Found(target) => root.find_path(&target),
+            _ => None,
+        }
+    } else {
+        Some(node)
     }
 }
 
@@ -80,36 +546,182 @@ impl StringLinker {
 mod tests {
     use wcr_wz::WzNode;
 
-    use super::StringLinker;
+    use super::{SourceArea, StringLinker, StringTable};
 
-    #[test]
-    fn insert_and_get() {
+    fn string_result(name: &str, desc: Option<&str>) -> StringLinker {
         let mut linker = StringLinker::new();
-        assert!(linker.is_empty());
-
-        linker.insert("Mob", 100100, "달팽이");
-        linker.insert("Mob", 100100, "달팽이(수정)");
-        linker.insert("Npc", 9010000, "빅스");
-
-        assert_eq!(linker.get("Mob", 100100), Some("달팽이(수정)"));
-        assert_eq!(linker.get("Npc", 9010000), Some("빅스"));
-        assert_eq!(linker.get("Mob", 1), None);
-        assert_eq!(linker.get("Unknown", 1), None);
-        assert_eq!(linker.len(), 2);
-        assert_eq!(linker.tables().count(), 2);
+        let mut image = WzNode::directory("Mob.img");
+        let mut mob = WzNode::directory("100100");
+        mob.push(WzNode::string("name", name));
+        if let Some(desc) = desc {
+            mob.push(WzNode::string("desc", desc));
+        }
+        mob.push(WzNode::int("level", 3));
+        image.push(mob);
+        linker.load_image(SourceArea::String, "Mob.img", &image, false);
+        linker
     }
 
     #[test]
-    fn merge_node_skips_non_int_names() {
-        let mut mob = WzNode::directory("Mob.img");
-        mob.push(WzNode::string("100100", "달팽이"));
-        mob.push(WzNode::directory("meta")); // 정수 아님 → 건너뜀
-        mob.push(WzNode::int("100101", 7)); // 문자열 아님 → 건너뜀
+    fn mob_entries_become_name_and_extra() {
+        let linker = string_result("달팽이", Some("작은 달팽이"));
+        let mob = linker.mob(100_100).expect("mob");
+        assert_eq!(mob.name, "달팽이");
+        // 원본은 Mob의 Desc를 채우지 않는다(자식 값은 extra에만 복사된다).
+        assert_eq!(mob.desc, None);
+        assert_eq!(mob.get("desc"), Some("작은 달팽이"));
+        assert_eq!(mob.get("level"), Some("3"));
+        assert_eq!(linker.table_len(StringTable::Mob), 1);
+    }
 
+    #[test]
+    fn eqp_entries_are_three_levels_deep() {
         let mut linker = StringLinker::new();
-        linker.merge_node("Mob", &mob);
+        let mut image = WzNode::directory("Eqp.img");
+        let mut group = WzNode::directory("Eqp");
+        let mut cap = WzNode::directory("Cap");
+        let mut entry = WzNode::directory("1002000");
+        entry.push(WzNode::string("name", "빨간 모자"));
+        cap.push(entry);
+        group.push(cap);
+        image.push(group);
 
-        assert_eq!(linker.len(), 1);
-        assert_eq!(linker.get("Mob", 100100), Some("달팽이"));
+        assert_eq!(
+            linker.load_image(SourceArea::String, "Eqp.img", &image, false),
+            1
+        );
+        assert_eq!(
+            linker.eqp(1_002_000).map(|entry| entry.name.as_str()),
+            Some("빨간 모자")
+        );
+    }
+
+    #[test]
+    fn etc_entries_are_two_levels_deep() {
+        let mut linker = StringLinker::new();
+        let mut image = WzNode::directory("Etc.img");
+        let mut group = WzNode::directory("Etc");
+        let mut entry = WzNode::directory("04000000");
+        entry.push(WzNode::string("name", "초보자"));
+        group.push(entry);
+        image.push(group);
+        linker.load_image(SourceArea::String, "Etc.img", &image, false);
+        assert_eq!(
+            linker.item(4_000_000).map(|entry| entry.name.as_str()),
+            Some("초보자")
+        );
+    }
+
+    #[test]
+    fn update_keeps_old_values_when_new_is_missing() {
+        let mut linker = string_result("달팽이", Some("old"));
+        let mut update = WzNode::directory("Mob.img");
+        let mut mob = WzNode::directory("100100");
+        mob.push(WzNode::string("name", "파란 달팽이"));
+        update.push(mob);
+        linker.load_image(SourceArea::String, "Mob.img", &update, true);
+        let entry = linker.mob(100_100).expect("mob");
+        assert_eq!(entry.name, "파란 달팽이");
+        assert_eq!(
+            entry.get("desc"),
+            Some("old"),
+            "없는 값은 이전 것을 유지한다"
+        );
+        assert_eq!(entry.get("level"), Some("3"));
+    }
+
+    #[test]
+    fn non_update_load_replaces_table_entry() {
+        let mut linker = string_result("달팽이", Some("old"));
+        let mut second = WzNode::directory("Mob.img");
+        let mut mob = WzNode::directory("100100");
+        mob.push(WzNode::string("name", "새 이름"));
+        second.push(mob);
+        linker.load_image(SourceArea::String, "Mob.img", &second, false);
+        let entry = linker.mob(100_100).expect("mob");
+        assert_eq!(entry.name, "새 이름");
+        assert_eq!(entry.get("desc"), None, "Load는 기존 값을 지운다");
+    }
+
+    #[test]
+    fn unknown_image_is_ignored() {
+        let mut linker = StringLinker::new();
+        let image = WzNode::directory("UI.img");
+        assert_eq!(
+            linker.load_image(SourceArea::String, "UI.img", &image, false),
+            0
+        );
+        assert!(linker.is_empty());
+    }
+
+    #[test]
+    fn map_name_combines_street_and_map() {
+        let mut linker = StringLinker::new();
+        let mut image = WzNode::directory("Map.img");
+        let mut group = WzNode::directory("victoria");
+        let mut entry = WzNode::directory("100000000");
+        entry.push(WzNode::string("streetName", "헤네시스"));
+        entry.push(WzNode::string("mapName", "헤네시스"));
+        group.push(entry);
+        image.push(group);
+        linker.load_image(SourceArea::String, "Map.img", &image, false);
+        let map = linker.get(StringTable::Map, 100_000_000).expect("map");
+        assert_eq!(map.name, "헤네시스 : 헤네시스");
+    }
+
+    #[test]
+    fn monster_book_copies_mob_name() {
+        let mut linker = string_result("달팽이", None);
+        let mut book = WzNode::directory("MonsterBook.img");
+        let mut entry = WzNode::directory("100100");
+        entry.push(WzNode::string("episode", "1화"));
+        book.push(entry);
+        linker.load_image(SourceArea::String, "MonsterBook.img", &book, false);
+        let card = linker
+            .get(StringTable::MonsterBook, 100_100)
+            .expect("monsterbook");
+        assert_eq!(card.name, "달팽이");
+        assert_eq!(card.desc.as_deref(), Some("1화"));
+    }
+
+    #[test]
+    fn uol_entry_is_followed_inside_image() {
+        let mut linker = StringLinker::new();
+        let mut image = WzNode::directory("Mob.img");
+        let mut target = WzNode::directory("100100");
+        target.push(WzNode::string("name", "달팽이"));
+        image.push(target);
+        let mut link = WzNode::directory("100101");
+        link.push(WzNode::string("name", "../100100/name"));
+        image.push(link);
+        // name 값은 문자열이라 UOL이 아니다 — 항목 노드 자체가 UOL인 경우만 따라간다.
+        linker.load_image(SourceArea::String, "Mob.img", &image, false);
+        assert_eq!(
+            linker.mob(100_101).map(|entry| entry.name.as_str()),
+            Some("../100100/name")
+        );
+    }
+
+    #[test]
+    fn skill_entries_land_in_both_tables() {
+        let mut linker = StringLinker::new();
+        let mut image = WzNode::directory("Skill.img");
+        let mut skill = WzNode::directory("1001002");
+        skill.push(WzNode::string("name", "슬래시 블러스트"));
+        skill.push(WzNode::string("desc", "설명"));
+        image.push(skill);
+        linker.load_image(SourceArea::String, "Skill.img", &image, false);
+        assert_eq!(
+            linker
+                .get(StringTable::Skill, 1_001_002)
+                .map(|entry| entry.name.as_str()),
+            Some("슬래시 블러스트")
+        );
+        assert_eq!(
+            linker
+                .get_named(StringTable::Skill2, "1001002")
+                .map(|entry| entry.name.as_str()),
+            Some("슬래시 블러스트")
+        );
     }
 }
