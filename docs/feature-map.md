@@ -316,16 +316,16 @@ wcr-app/src/
 
 | ID | 기능 | 근거 | Rust | 난이도 | 주의 |
 |---|---|---|---|---|---|
-| CHR-01 | 장비 모델 | `Common/CharaSim/Gear.cs`(1,551), `GearPropType.cs`, `GearGrade/State/Type/LevelInfo/SealedInfo` | `chara::gear` | XL | 속성 enum 수백 개, 버전별 이름 변형 |
-| CHR-02 | 아이템/기타 | `Item.cs`, `ItemBase.cs`, `ItemPropType/SpecType`, `ItemCoreSpecType`(seotbeo) | `chara::item` | L | 30xx/04xx 분할, morph/cash |
+| CHR-01 | 장비 모델 | `Common/CharaSim/Gear.cs`(1,551), `GearPropType.cs`, `GearGrade/State/Type/LevelInfo/SealedInfo` | `chara::gear` | XL | Slice 1(12-04): `GearPropType` 194개·`GearType` 160값을 값 그대로 이식, `info` 이름 파싱·등급·잠재 가능·`max_star`·성별. 잠재(`Info/Option`)·플레임·성장(`level`)·`CharaSimLoader` 보정은 Slice 2. **속성 이름은 버전별로 늘어나므로 `from_name`(대소문자 무시)으로만 읽는다** |
+| CHR-02 | 아이템/기타 | `Item.cs`, `ItemBase.cs`, `ItemPropType/SpecType`, `ItemCoreSpecType`(seotbeo) | `chara::item` | L | Slice 1: `info`·`spec`·`corespec` 파싱. 30xx/04xx 분할·툴팁 상세 문구는 Slice 2. **파일 이름이 장비와 같은 8자리(0 채움)라서 ID 대역(1xxxxxx vs 2~5xxxxxx)으로 구분한다** |
 | CHR-03 | 스킬 | `Skill.cs`, `SkillPropertyResolver.cs`, `HyperSkillType.cs` | `chara::skill` | L | ref/linked skill, 레벨 한계, job별 값 |
 | CHR-04 | 몹/NPC | `Mob.cs`, `Npc.cs`, `NpcQuote.cs`(seotbeo) | `chara::mob,npc` | M | 반감/속성, illust |
 | CHR-05 | 세트/레시피/패밀리어 | `SetItem*.cs`, `Recipe*.cs`, `Familiar.cs` | `chara::setitem,recipe,familiar` | M | 세트 조합 규칙 |
 | CHR-06 | 퀘스트/업적/리액터/모프/맵/월드아카이브(seotbeo) | `Quest.cs`, `QuestReward.cs`, `Achievement.cs`, `Reactor.cs`, `Morph.cs`, `Map.cs`, `WorldArchiveImageType.cs`, `CashPackage.cs`, `Commodity.cs` | `chara::*` | L | 신규 6종은 seotbeo 전용 |
-| CHR-07 | 문자열 결합 | `StringLinker.cs`(886) | `string_linker.rs` | M | 14개 사전, `_update` 노드 병합 |
+| CHR-07 | 문자열 결합 | `StringLinker.cs`(886) | `string_linker.rs` | M | Slice 1 완료: 사전 15개·이미지별 순회·`Update` 병합·UOL 추적. **`Load`는 표를 비우고 `Update`만 병합한다**, `MonsterBook`은 `Mob.img` 다음에 와야 한다(로드 순서 의존) |
 | CHR-08 | 요약문 확장 | `SummaryParser.cs`(507), `ItemStringHelper.cs`(1,924) | `summary.rs` | L | `#c/#fc/#i/#t/#DL/#R/#k` 등 |
 | CHR-09 | 텍스트 마크업 파서 | `Common/Text/Parser.cs`, `DocumentElements.cs` | `text::parser` | M | 색/폰트 스택, 이미지 스팬 |
-| CHR-10 | 툴팁 레이아웃/페인트 | `CharaSimControl/*` — 툴팁 렌더 23파일(장비/아이템/스킬/몹/NPC/레시피/세트/패밀리어/데미지스킨/맵/퀘스트/업적/리액터/모프/월드아카이브/도움말 + 캐시패키지), 최대 `GearTooltipRender2` 2,024줄 | `tooltip/*` + `paint/tooltip_painter` | XL | GDI+ 측정/배치 재현, 폰트 메트릭 |
+| CHR-10 | 툴팁 레이아웃/페인트 | `CharaSimControl/*` — 툴팁 렌더 23파일(장비/아이템/스킬/몹/NPC/레시피/세트/패밀리어/데미지스킨/맵/퀘스트/업적/리액터/모프/월드아카이브/도움말 + 캐시패키지), 최대 `GearTooltipRender2` 2,024줄 | `tooltip/*` + `paint/tooltip_painter` | XL | Slice 1: `TooltipCard` + CPU RGBA8 페인터(261px, 15px 줄, 94px 아이콘 영역). GDI+ `TextRenderer`와 픽셀 1:1은 아니다(`ab_glyph` 회색조). 프레임 텍스처(`CharaSimResource`)·23종·마크업은 Slice 2 |
 | CHR-11 | 비교 하이라이트 툴팁 | `EasyComparer.SaveTooltip`, `Render(true)` | `compare::tooltip_diff` | L | 신·구 렌더를 나란히 + 변경 속성 색 |
 | CHR-12 | 장비 시뮬레이션(캐릭터/능력치) | `CharaSim/{Character,CharacterStatus,CharaEquip,CharaProp,CharaSimLoader}.cs`, `CharaSimControl/{AfrmEquip,AfrmItem,AfrmStat,GearGraphics}.cs` | `chara::sim` | XL | 장비창/능력치 합산, 스킬·세트·잠재 반영, 한글 폰트 |
 
