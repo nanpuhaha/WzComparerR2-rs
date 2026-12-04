@@ -1,0 +1,575 @@
+//! `wcr-app`의 **문서 이미지 캐시 + 트리 상태 기계**를 전수 탐색하는 정형 검증(모델 검사).
+//!
+//! 사람이 쓴 테스트는 "생각해 낸 순서"만 본다. 여기서는 길이 `depth`까지의 **모든 명령 시퀀스**를
+//! 실제 코드(`AppState` · `Document` · `VisibleTree`)에 그대로 실행하고, 매 단계마다 불변식을 본다.
+//! 모델은 따로 만들지 않는다 — 사용자가 누르는 그 함수들을 그대로 부르므로, 통과는 코드에 대한
+//! 통과다(모델과 코드가 어긋날 자리가 없다).
+//!
+//! ```text
+//! cargo test -p wcr-app --test formal_state_model -- --nocapture
+//! WCR_FORMAL_DEPTH=5 cargo test -p wcr-app --test formal_state_model -- --nocapture
+//! ```
+//!
+//! 기본 깊이는 3이다(명령 8종 → 시퀀스 584개, 디버그 빌드에서 약 3초). `cargo xtask gate`의 `cargo test --workspace`에
+//! 들어가므로 별도 도구·네트워크가 필요 없다.
+//!
+//! # 불변식과, 깨졌을 때 사용자가 보는 것
+//!
+//! | # | 불변식 | 깨지면 |
+//! |---|---|---|
+//! | 1 | `Document::set_pinned`가 고정한 이미지는 축출·해제되지 않는다 | 펼쳐 둔 이미지가 접히고 자식 행이 사라진다 |
+//! | 2 | 펼침 집합이 바뀌면 `expanded_rev`가 오르고, 캐시된 행은 같은 입력의 재계산 결과와 같다 | 접은 노드의 자식 행이 화면에 남는다(2단계 리뷰에서 실제로 났던 결함) |
+//! | 3 | 상한을 넘으면 고정되지 않은 이미지부터 축출되고, 남는 수는 `max(상한, 고정 수)` 이하다 | 상한이 무의미해져 메모리가 터지거나, 고정된 화면이 밀려난다 |
+//! | 4 | 검색 결과 점프는 대상을 행으로 보여 주거나, 못 찾았다고 상태 줄에 남긴다 | 결과를 눌러도 아무 일이 없거나 엉뚱한 행이 선택된다 |
+//! | 5 | 이미지 캐시 내용이 바뀌면 `Document::revision`이 오르고, 리비전은 줄지 않는다 | 트리·검색 캐시가 낡은 내용을 계속 보여 준다 |
+//!
+//! # 반례 읽는 법
+//!
+//! 실패 메시지는 `[Toggle(0), Toggle(1), Budget(1)]`처럼 **사용자가 한 동작 순서**로 나온다.
+//! 같은 시퀀스를 `crates/wcr-app/tests/stage2_regressions.rs`의 손 테스트로 옮기면 회귀가 잠긴다.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stdout
+)]
+
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use wcr_app::document::ImageBudget;
+use wcr_app::{AppState, NodePath, VisibleTree};
+use wcr_wz::testkit;
+
+/// 합성 픽스처의 이미지 수. 같은 이름(`dup.img`)이 중복으로 들어간다.
+const IMAGES: usize = 4;
+/// 기본 탐색 깊이(명령 8종 × 길이 3 = 584 시퀀스, 디버그 빌드에서 약 3초).
+///
+/// `WCR_FORMAL_DEPTH=4`로 4,680 시퀀스(약 26초)까지 넓힌다. 시퀀스마다 WZ를 다시 여는 비용이
+/// 대부분이라(디버그 빌드에서 파일 하나 열기가 약 5ms) 기본값은 게이트용으로 짧게 둔다.
+const DEFAULT_DEPTH: usize = 3;
+/// 깊이 상한(오타로 몇 시간짜리 탐색을 시작하지 않게).
+const MAX_DEPTH: usize = 6;
+/// 한 프레임에 열 수 있는 이미지 수 상한(`state::IMAGE_OPENS_PER_FRAME`).
+/// 프레임 동기화를 몇 번 돌릴지 정할 때만 쓴다.
+const SYNC_ROUNDS: usize = 4;
+
+/// 탐색할 명령 하나. 전부 **사용자가 할 수 있는 동작**이다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    /// 트리에서 이미지 행의 펼치기/접기(`AppState::toggle`).
+    Toggle(usize),
+    /// 이미지 안쪽 잎 노드 선택(`AppState::select` — 조상을 펼치고 이미지를 연다).
+    Select(usize),
+    /// 검색 결과 점프(`AppState::jump_to` + `locate_jump`).
+    Jump(usize),
+    /// 트리 모두 펼치기(`AppState::expand_all` — 컨테이너만).
+    ExpandAll,
+    /// 트리 모두 접기(`AppState::collapse_all`).
+    CollapseAll,
+    /// 이미지 캐시 상한을 1개로(`Document::set_image_budget`).
+    Budget(usize),
+    /// 고정되지 않은 이미지 놓아주기(`Document::release_images` — 검색 워커가 부른다).
+    Release,
+}
+
+/// 탐색 명령 집합(순서가 곧 보고되는 반례의 모양이다).
+const ALPHABET: [Op; 8] = [
+    Op::Toggle(0),
+    Op::Toggle(1),
+    Op::Select(2),
+    Op::Jump(1),
+    Op::ExpandAll,
+    Op::CollapseAll,
+    Op::Budget(1),
+    Op::Release,
+];
+
+/// 불변식 위반 하나.
+#[derive(Debug)]
+struct Failure {
+    invariant: &'static str,
+    detail: String,
+    sequence: Vec<Op>,
+}
+
+impl Failure {
+    fn new(invariant: &'static str, detail: impl Into<String>, sequence: &[Op]) -> Self {
+        Self {
+            invariant,
+            detail: detail.into(),
+            sequence: sequence.to_vec(),
+        }
+    }
+
+    /// 사람이 읽는 반례(동작 이름 + 경로 + 이유).
+    fn render(&self) -> String {
+        let steps: Vec<String> = self
+            .sequence
+            .iter()
+            .map(|op| match op {
+                Op::Toggle(index) => format!("Toggle({index})"),
+                Op::Select(index) => format!("Select({index})"),
+                Op::Jump(index) => format!("Jump({index})"),
+                Op::ExpandAll => "ExpandAll".to_owned(),
+                Op::CollapseAll => "CollapseAll".to_owned(),
+                Op::Budget(max) => format!("Budget({max})"),
+                Op::Release => "Release".to_owned(),
+            })
+            .collect();
+        format!(
+            "불변식 '{}' 위반 — {}\n  반례 시퀀스: [{}]\n  (이미지 i = 루트의 i번째 `dup.img` 행, Select/Jump i = 그 이미지 안쪽 노드)",
+            self.invariant,
+            self.detail,
+            steps.join(" → ")
+        )
+    }
+}
+
+/// 탐색 통계(보고용).
+#[derive(Debug, Default)]
+struct Stats {
+    sequences: usize,
+    steps: usize,
+    elapsed: Duration,
+}
+
+/// 임시 폴더 하나(테스트가 끝나면 지운다).
+struct Fixture {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl Fixture {
+    fn new(images: usize) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "wcr-formal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).expect("임시 폴더");
+        let path = dir.join("Formal.wz");
+        std::fs::write(&path, testkit::many_images_wz_bytes(images)).expect("픽스처 쓰기");
+        Self { dir, path }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+/// 루트의 `index`번째 이미지 경로.
+fn image_path(index: usize) -> NodePath {
+    NodePath::root().join(index, "dup.img")
+}
+
+/// 이미지 안쪽 잎 노드 경로(`Item` 이미지의 두 번째 자식).
+fn leaf_path(index: usize) -> NodePath {
+    image_path(index).join(1, "itemIcon")
+}
+
+/// 한 단계 전에 기억해 두는 것(불변식 비교용).
+struct Before {
+    expanded: HashSet<NodePath>,
+    expanded_rev: u64,
+    revision: u64,
+    open: BTreeSet<String>,
+    pins: BTreeSet<String>,
+}
+
+impl Before {
+    fn capture(state: &AppState) -> Self {
+        let document = state.document().expect("문서");
+        Self {
+            expanded: state.expanded.clone(),
+            expanded_rev: state.expanded_rev,
+            revision: document.revision(),
+            open: document.open_image_keys().map(str::to_owned).collect(),
+            pins: document.pinned_keys().map(str::to_owned).collect(),
+        }
+    }
+}
+
+/// 불변식 1: 고정된 이미지가 축출·해제되지 않았다.
+fn check_pin_promise(before: &Before, state: &AppState, sequence: &[Op]) -> Result<(), Failure> {
+    let document = state.document().expect("문서");
+    let open: BTreeSet<&str> = document.open_image_keys().collect();
+    for key in before.pins.iter().filter(|key| before.open.contains(*key)) {
+        if !open.contains(key.as_str()) {
+            return Err(Failure::new(
+                "pinned 이미지는 축출되지 않는다",
+                format!("고정된 이미지 `{key}`가 열린 채였다가 닫혔다(캐시 {open:?})"),
+                sequence,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 불변식 2·5: 펼침 세대와 캐시 리비전.
+fn check_revisions(before: &Before, state: &AppState, sequence: &[Op]) -> Result<(), Failure> {
+    let document = state.document().expect("문서");
+    if document.revision() < before.revision {
+        return Err(Failure::new(
+            "캐시 리비전은 줄지 않는다",
+            format!("revision {} → {}", before.revision, document.revision()),
+            sequence,
+        ));
+    }
+    let open: BTreeSet<&str> = document.open_image_keys().collect();
+    let before_open: BTreeSet<&str> = before.open.iter().map(String::as_str).collect();
+    if open != before_open && document.revision() == before.revision {
+        return Err(Failure::new(
+            "캐시 내용이 바뀌면 revision이 오른다",
+            format!(
+                "열린 이미지 {before_open:?} → {open:?} 인데 revision이 {} 그대로다",
+                document.revision()
+            ),
+            sequence,
+        ));
+    }
+    if state.expanded != before.expanded && state.expanded_rev == before.expanded_rev {
+        return Err(Failure::new(
+            "펼침 집합이 바뀌면 expanded_rev가 오른다",
+            format!(
+                "펼침 {}개 → {}개 인데 expanded_rev가 {} 그대로다(평탄화 캐시가 낡은 채로 남는다)",
+                before.expanded.len(),
+                state.expanded.len(),
+                state.expanded_rev
+            ),
+            sequence,
+        ));
+    }
+    Ok(())
+}
+
+/// 프레임 동기화: 앱의 트리 탭이 매 프레임 하는 일(이미지 열기 → 행 재계산).
+fn frame_sync(state: &mut AppState) {
+    for _ in 0..SYNC_ROUNDS {
+        if !state.ensure_expanded_images() {
+            break;
+        }
+    }
+    state.ensure_tree_rows();
+}
+
+/// 불변식 1(프레임 뒤): 펼쳐 둔 이미지는 열려 있어야 한다(화면이 접히지 않는다).
+fn check_expanded_images_open(state: &AppState, sequence: &[Op]) -> Result<(), Failure> {
+    let document = state.document().expect("문서");
+    for path in &state.expanded {
+        if !document.is_image_node(path) {
+            continue;
+        }
+        if document.image_error(path).is_some() {
+            continue;
+        }
+        if !document.is_open(path) {
+            return Err(Failure::new(
+                "펼친 이미지는 열려 있다",
+                format!(
+                    "`{}`가 펼쳐져 있는데 이미지 캐시에 없다(캐시 {:?})",
+                    path.display(),
+                    document.open_image_keys().collect::<Vec<_>>()
+                ),
+                sequence,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 불변식 2(프레임 뒤): 캐시된 행은 같은 입력의 재계산 결과와 같다.
+fn check_tree_cache(state: &AppState, sequence: &[Op]) -> Result<(), Failure> {
+    let document = state.document().expect("문서");
+    let mut fresh = VisibleTree::default();
+    fresh.rebuild(
+        document,
+        &state.expanded,
+        &state.filter,
+        state.expanded_rev,
+        document.revision(),
+    );
+    if fresh.rows() != state.tree.rows() {
+        let cached: Vec<String> = state
+            .tree
+            .rows()
+            .iter()
+            .map(|row| row.label.clone())
+            .collect();
+        let expected: Vec<String> = fresh.rows().iter().map(|row| row.label.clone()).collect();
+        return Err(Failure::new(
+            "캐시된 트리 행 == 같은 입력의 재계산",
+            format!("캐시 {cached:?} 와 재계산 {expected:?} 가 다르다(평탄화 캐시가 낡았다)"),
+            sequence,
+        ));
+    }
+    Ok(())
+}
+
+/// 불변식 3: 상한을 넘으면 고정되지 않은 것부터 축출하고, 남는 수는 `max(상한, 고정 수)` 이하.
+fn check_budget(
+    before: &Before,
+    state: &AppState,
+    max_images: usize,
+    sequence: &[Op],
+) -> Result<(), Failure> {
+    let document = state.document().expect("문서");
+    let open: BTreeSet<&str> = document.open_image_keys().collect();
+    let pinned_open = open
+        .iter()
+        .filter(|key| document.pinned_keys().any(|pin| pin == **key))
+        .count();
+    let allowed = max_images.max(pinned_open);
+    if open.len() > allowed {
+        return Err(Failure::new(
+            "상한을 넘으면 고정되지 않은 이미지부터 축출한다",
+            format!(
+                "상한 {max_images} · 고정 {pinned_open} 인데 {}개가 열려 있다: {open:?}",
+                open.len()
+            ),
+            sequence,
+        ));
+    }
+    let unpinned_before = before.open.len().saturating_sub(
+        before
+            .open
+            .iter()
+            .filter(|key| before.pins.contains(*key))
+            .count(),
+    );
+    if before.open.len() > max_images && unpinned_before > 0 && open.len() >= before.open.len() {
+        return Err(Failure::new(
+            "상한을 넘으면 고정되지 않은 이미지부터 축출한다",
+            format!(
+                "상한 {max_images} · 열림 {}개(고정 안 된 것 {unpinned_before}개)인데 하나도 축출하지 않았다",
+                before.open.len()
+            ),
+            sequence,
+        ));
+    }
+    Ok(())
+}
+
+/// 불변식 4: 점프는 대상을 보여 주거나, 못 찾았다고 남긴다.
+fn check_jump(state: &mut AppState, sequence: &[Op]) -> Result<(), Failure> {
+    let mut located = None;
+    for _ in 0..3 {
+        located = state.locate_jump();
+        if located.is_some() {
+            break;
+        }
+    }
+    state.ensure_tree_rows();
+
+    match located {
+        Some(index) => {
+            let Some(row) = state.tree.rows().get(index) else {
+                return Err(Failure::new(
+                    "점프한 행이 트리에 있다",
+                    format!("행 색인 {index}가 행 수 {}를 벗어났다", state.tree.len()),
+                    sequence,
+                ));
+            };
+            let target = state
+                .pending_jump
+                .clone()
+                .or_else(|| state.selected.clone())
+                .expect("선택");
+            if row.path != target {
+                return Err(Failure::new(
+                    "점프한 행이 트리에 있다",
+                    format!(
+                        "색인 {index}의 행이 `{}`인데 대상은 `{}`다",
+                        row.path.display(),
+                        target.display()
+                    ),
+                    sequence,
+                ));
+            }
+        }
+        None => {
+            if state.pending_jump.is_some() {
+                return Err(Failure::new(
+                    "점프를 조용히 잃지 않는다",
+                    "점프를 세 번 시도했는데 대기 상태가 남아 있다".to_owned(),
+                    sequence,
+                ));
+            }
+            if state.filter.is_empty() && !state.status.contains("찾지 못했다") {
+                return Err(Failure::new(
+                    "점프를 조용히 잃지 않는다",
+                    format!(
+                        "대상을 못 찾았는데 상태 줄이 알리지 않는다: {}",
+                        state.status
+                    ),
+                    sequence,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 명령 하나를 실제 코드로 실행한다(모델 없이 그대로).
+fn apply(state: &mut AppState, op: Op, sequence: &[Op]) -> Result<(), Failure> {
+    match op {
+        Op::Toggle(index) => state.toggle(&image_path(index)),
+        Op::Select(index) => state.select(&leaf_path(index)),
+        Op::Jump(index) => {
+            state.jump_to(&leaf_path(index));
+            return check_jump(state, sequence);
+        }
+        Op::ExpandAll => state.expand_all(),
+        Op::CollapseAll => state.collapse_all(),
+        Op::Budget(max_images) => {
+            let document = state.document.as_mut().expect("문서");
+            document.set_image_budget(ImageBudget {
+                max_images,
+                max_bytes: usize::MAX,
+            });
+        }
+        Op::Release => {
+            let document = state.document.as_mut().expect("문서");
+            document.release_images();
+        }
+    }
+    Ok(())
+}
+
+/// 한 시퀀스를 처음부터 재생하며 매 단계의 불변식을 본다.
+fn replay(path: &Path, sequence: &[Op]) -> Result<usize, Failure> {
+    let mut state = AppState::empty();
+    state
+        .open_path(path)
+        .map_err(|error| Failure::new("픽스처를 연다", error, sequence))?;
+
+    let mut steps = 0;
+    for (position, op) in sequence.iter().enumerate() {
+        let prefix = &sequence[..=position];
+        let before = Before::capture(&state);
+        apply(&mut state, *op, prefix)?;
+        check_pin_promise(&before, &state, prefix)?;
+        check_revisions(&before, &state, prefix)?;
+        if let Op::Budget(max_images) = op {
+            check_budget(&before, &state, *max_images, prefix)?;
+        }
+        frame_sync(&mut state);
+        check_expanded_images_open(&state, prefix)?;
+        check_tree_cache(&state, prefix)?;
+        steps += 1;
+    }
+    Ok(steps)
+}
+
+/// 길이 `depth`까지의 모든 시퀀스를 사전 순으로 탐색한다(DFS, 결정적).
+fn explore(path: &Path, depth: usize) -> Result<Stats, (Failure, Stats)> {
+    let started = Instant::now();
+    let mut stats = Stats::default();
+    let mut sequence: Vec<Op> = Vec::new();
+
+    fn walk(
+        path: &Path,
+        depth: usize,
+        sequence: &mut Vec<Op>,
+        stats: &mut Stats,
+    ) -> Result<(), Failure> {
+        if sequence.len() == depth {
+            return Ok(());
+        }
+        for op in ALPHABET {
+            sequence.push(op);
+            stats.sequences += 1;
+            stats.steps += replay(path, sequence)?;
+            walk(path, depth, sequence, stats)?;
+            sequence.pop();
+        }
+        Ok(())
+    }
+
+    match walk(path, depth, &mut sequence, &mut stats) {
+        Ok(()) => {
+            stats.elapsed = started.elapsed();
+            Ok(stats)
+        }
+        Err(failure) => {
+            stats.elapsed = started.elapsed();
+            Err((failure, stats))
+        }
+    }
+}
+
+fn depth_from_env() -> usize {
+    match std::env::var("WCR_FORMAL_DEPTH") {
+        Ok(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|depth| (1..=MAX_DEPTH).contains(depth))
+            .unwrap_or(DEFAULT_DEPTH),
+        Err(_) => DEFAULT_DEPTH,
+    }
+}
+
+#[test]
+fn every_command_sequence_keeps_document_and_tree_invariants() {
+    let depth = depth_from_env();
+    let fixture = Fixture::new(IMAGES);
+    match explore(&fixture.path, depth) {
+        Ok(stats) => {
+            println!(
+                "정형 검증 PASS: 깊이 {depth} · 시퀀스 {} · 단계 {} · {:?}",
+                stats.sequences, stats.steps, stats.elapsed
+            );
+            assert!(stats.sequences > 0);
+        }
+        Err((failure, stats)) => {
+            panic!(
+                "{}\n\n탐색: 깊이 {depth} · {} 시퀀스 · {} 단계 · {:?}",
+                failure.render(),
+                stats.sequences,
+                stats.steps,
+                stats.elapsed
+            );
+        }
+    }
+}
+
+/// 모델이 가정한 픽스처 모양(경로 색인·이름)이 실제와 같은지 먼저 확인한다.
+///
+/// 픽스처가 바뀌면 위의 경로가 조용히 다른 노드를 가리킬 수 있으므로, 탐색 전에 여기서 실패한다.
+#[test]
+fn fixture_matches_the_explored_paths() {
+    let fixture = Fixture::new(IMAGES);
+    let mut state = AppState::empty();
+    state.open_path(&fixture.path).expect("픽스처 열기");
+
+    {
+        let document = state.document().expect("문서");
+        assert_eq!(document.root().children.len(), IMAGES);
+        for index in 0..IMAGES {
+            let path = image_path(index);
+            assert!(document.is_image_node(&path), "{}", path.display());
+            assert!(
+                !document.is_open(&path),
+                "처음에는 어떤 이미지도 열려 있지 않다"
+            );
+        }
+    }
+
+    state.toggle(&image_path(1));
+    let document = state.document().expect("문서");
+    let children = document
+        .children(&image_path(1))
+        .expect("이미지를 펼치면 안이 보인다");
+    assert_eq!(
+        children.get(1).map(|node| node.name.as_str()),
+        Some("itemIcon"),
+        "Jump가 가리키는 두 번째 자식이 itemIcon이어야 한다"
+    );
+}

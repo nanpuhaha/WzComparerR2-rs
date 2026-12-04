@@ -12,3 +12,8 @@
 .pstack/
 .claude/settings.local.json
 .DS_Store
+
+# 검증 증거(로컬 보존용 — 산출물·로그는 커밋하지 않는다)
+.verify-evidence/
+# Claude Code 전용 스킬 미러(로컬 전용, 정본은 .agents/skills/)
+.claude/skills/

@@ -365,6 +365,20 @@ impl Document {
         self.images.contains_key(&path.key())
     }
 
+    /// 지금 열려 있는 이미지 키(`NodePath::key`)들.
+    ///
+    /// 상태 검사·정형 검증(`tests/formal_state_model.rs`)이 캐시 내용을 직접 본다.
+    pub fn open_image_keys(&self) -> impl Iterator<Item = &str> {
+        self.images.keys().map(String::as_str)
+    }
+
+    /// 축출·해제에서 지켜야 하는 키(`NodePath::key`)들 — [`Document::set_pinned`]이 넣은 그대로다.
+    ///
+    /// "고정된 이미지는 축출되지 않는다"를 코드 밖에서 확인할 수 있게 열어 둔다.
+    pub fn pinned_keys(&self) -> impl Iterator<Item = &str> {
+        self.pinned.iter().map(String::as_str)
+    }
+
     /// 노드가 이미지(또는 MS 이미지) 노드인가.
     #[must_use]
     pub fn is_image_node(&self, path: &NodePath) -> bool {

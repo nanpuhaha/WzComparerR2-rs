@@ -19,6 +19,9 @@ GUI는 **`egui` + `eframe` + `egui_dock`**, 렌더러는 **`wgpu`** 입니다.
 ├─ Cargo.toml                  # 워크스페이스 + [workspace.lints]
 ├─ .cargo/config.toml          # `cargo xtask ...` 별칭
 ├─ CLAUDE.md / AGENTS.md       # Claude Code · Codex · Antigravity 공용 규칙
+├─ .agents/skills/             # 프로젝트 로컬 스킬(검증·정형 검증)
+│  ├─ verify-wzcomparerr2-rs/  #   앱을 사용자 경로로 구동하고 증거를 남기는 절차 + features/ 지도
+│  └─ formal-verify-wcr/       #   문서 캐시·pin·트리 상태 기계 길이 k 전수 탐색
 ├─ docs/
 │  ├─ feature-map.md           # 원본 조사(계보·크레이트 설계·기능 ID·함정) — v0.1 스냅샷
 │  └─ progress.md              # 기능 ID별 진행 상태(체크리스트)
@@ -82,22 +85,36 @@ cargo run -p wcr-app
 ./scripts/setup-agents.sh --install  # npx 설치까지
 
 # (b) 또는 직접 (claude/codex/agy CLI가 PATH에 있어야 한다)
+npx open-pstack --list                              # 하네스 id와 감지 여부
 npx open-pstack --only claude,codex,agy --dry-run   # 계획 확인
 npx open-pstack --only claude,codex,agy
 ```
 
-> Antigravity의 하네스 id는 `antigravity`가 아니라 **`agy`** 입니다(open-pstack 0.9.163 확인).
-> 설치는 저장소가 아니라 사용자 PC의 각 도구(플러그인/스킬)에 들어갑니다.
+> Antigravity의 하네스 id는 `antigravity`가 아니라 **`agy`** 입니다(open-pstack 0.9.163에서 확인,
+> 0.9.175(2026-12-04)에서도 같습니다). 설치는 저장소가 아니라 사용자 PC의 각 도구(플러그인/스킬)에 들어갑니다.
+> Claude Code·Codex는 네이티브 플러그인으로도 설치할 수 있고(`/plugin marketplace add michael-denyer/pstack-claude`,
+> `codex plugin add pstack@pstack-claude`), open-pstack은 `pi`·`copilot`·`muse`·`kimi`·`grok`·`opencode`·`vibe`
+> 같은 하네스도 압니다(`--list`). 공유 `~/.agents/skills`(id `skills`)는 기본 선택이 아니며, 이 저장소의
+> 프로젝트 로컬 `.agents/skills/`와는 다른 것입니다(우리 스킬은 저장소 안에 있어 중복 로드가 없습니다).
 
-설치 후 각 도구에서 `/setup-pstack`을 한 번 실행합니다. 그다음부터는
-`/architect` → `/poteto-mode` → `/interrogate` 순서로 씁니다.
-
+설치 후 각 도구에서 `/setup-pstack`을 한 번 실행합니다(자동 라우팅·모델·추론 강도 설정도 여기서 합니다).
+그다음부터는 `/architect` → `/poteto-mode` → `/interrogate` 순서로 씁니다.
 | 명령 | 역할 |
 |---|---|
 | `/architect` | 설계·ADR·경계 확정 (코드 금지) |
 | `/poteto-mode` | 작은 단위 구현 + 테스트 |
 | `/arena` | 같은 문제를 후보 2~3개로 비교 |
 | `/interrogate` | 완료 전 자기 반박(엣지케이스 → 테스트) |
+
+### 프로젝트 로컬 스킬
+
+검증 절차는 저장소 안에 스킬로 들어 있습니다(정본: `.agents/skills/`, Codex·Cursor·Antigravity가
+그대로 읽고, Claude Code는 `.claude/skills/`만 스캔하므로 경로를 직접 읽거나 로컬 미러를 만듭니다).
+
+* `verify-wzcomparerr2-rs` — 앱을 사용자가 하는 그대로 구동(Launch → Doctor → Drive → Evidence → Cleanup),
+  기능별 지도 `features/`(문서 열기, 트리, 이미지 내부 검색, 뷰어/내보내기, 오디오).
+* `formal-verify-wcr` — `Document` 이미지 LRU·pin과 `TreeState`(펼침 세대)를 길이 k까지 전수 탐색해
+  불변식을 증명(`cargo test -p wcr-app --test formal_state_model`).
 
 **머지 규칙**: 코드를 작성한 에이전트/모델은 단독으로 머지 판정을 내리지 않습니다.
 `AGENTS.md` §2와 §8을 참고하세요.
@@ -134,6 +151,8 @@ npx open-pstack --only claude,codex,agy
 | **SRCH-02 이미지 내부 검색**: 백그라운드 순회(진행률·취소·상한)·결과 점프·TXT/JSON/XML 내보내기·조건 저장 | 구현 + 실제 `String.wz`/`QuestData.wz` 확인 |
 | **APP-01 3차: 거대 트리 가상화**: 평탄화 캐시 + `show_rows`, 이미지 LRU 캐시 | 구현 + 실측(`Mob_00000.ms` 18,123행 34.9ms) |
 | `egui_kittest` UI 스모크 테스트 | 구현 (31건) |
+| **정형 검증**: 문서 이미지 캐시·`pin`·트리 펼침 세대·점프 불변식 | 구현 + `tests/formal_state_model.rs`(명령 8종 · 깊이 3 전수 = 584 시퀀스, 약 3초) |
+| 프로젝트 로컬 검증 스킬 | 구현 (`.agents/skills/verify-wzcomparerr2-rs`, `.agents/skills/formal-verify-wcr`) |
 | List.wz(WZ-02 일부)·비디오(WZ-09), 이미지 스캐너 폴백(WZ-12), 요약문, 툴팁 렌더, 맵/아바타 | **미구현** — `docs/progress.md`의 TODO |
 | 툴팁 렌더·CharaSim 탭, 맵/아바타 렌더, WzQuery 조건 트리(필수/선택) | **미구현** — `docs/progress.md`의 TODO |
 

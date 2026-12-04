@@ -17,6 +17,21 @@ if [[ "${1:-}" == "--install" ]]; then
   INSTALL=1
 fi
 
+# Claude Code 전용 미러(.claude/skills)를 로컬에만 만든다(커밋하지 않는다 — .gitignore 참고).
+if [[ "${1:-}" == "--mirror-skills" ]]; then
+  mkdir -p .claude/skills
+  for skill in verify-wzcomparerr2-rs formal-verify-wcr; do
+    if [[ -L ".claude/skills/$skill" || -e ".claude/skills/$skill" ]]; then
+      echo "  [skip] .claude/skills/$skill 이미 있음"
+    else
+      ln -s "../../.agents/skills/$skill" ".claude/skills/$skill"
+      echo "  [link] .claude/skills/$skill -> ../../.agents/skills/$skill"
+    fi
+  done
+  echo "Claude Code를 다시 시작하면 스킬이 목록에 나온다."
+  exit 0
+fi
+
 echo "== WzComparerR2 Rust 스타터: 에이전트 설정 점검 =="
 echo "   저장소: $ROOT"
 
@@ -36,6 +51,15 @@ check "CLAUDE.md" "Claude Code 진입점"
 check "docs/feature-map.md" "기능 지도"
 check "docs/progress.md" "진행 상태"
 check "xtask/Cargo.toml" "검증 CLI"
+check ".agents/skills/verify-wzcomparerr2-rs/SKILL.md" "검증 스킬(앱을 사용자 경로로 구동)"
+check ".agents/skills/formal-verify-wcr/SKILL.md" "정형 검증 스킬(문서 캐시·트리 상태 기계)"
+
+# Claude Code는 .claude/skills/만 스캔한다. 로컬 미러가 있으면 알려 준다(커밋 금지).
+if [[ -d .claude/skills ]]; then
+  echo "  [ok]   .claude/skills 미러 있음 (Claude Code가 슬래시 명령으로 부를 수 있다)"
+else
+  echo "  [info] Claude Code에서 슬래시 명령으로 쓰려면: ./scripts/setup-agents.sh --mirror-skills"
+fi
 
 # CLAUDE.md가 AGENTS.md를 실제로 가져오는지
 if grep -q "@AGENTS.md" CLAUDE.md 2>/dev/null; then
@@ -87,7 +111,8 @@ else
   echo "다음 단계:"
   echo "  1) ./scripts/setup-agents.sh --install     # pstack 설치"
   echo "  2) 각 도구에서 /setup-pstack 실행"
-  echo "  3) cargo xtask gate                        # 검증"
+  echo "  3) 검증 스킬 읽기: .agents/skills/verify-wzcomparerr2-rs/SKILL.md"
+  echo "  4) cargo xtask gate                        # 검증"
 fi
 
 if [[ "$fail" != "0" ]]; then

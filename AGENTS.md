@@ -43,12 +43,18 @@ GUI는 **`egui` + `eframe` + `egui_dock`**, 렌더는 **`wgpu`** 를 쓴다.
 ## 3. pstack 워크플로 (`/poteto-mode`, `/architect`, `/arena`, `/interrogate`)
 
 `npx open-pstack --only claude,codex,agy` 로 설치하고, 각 도구에서 `/setup-pstack`을
-한 번 실행한다(`scripts/setup-agents.sh`가 이 과정을 안내한다).
+한 번 실행한다(`scripts/setup-agents.sh`가 이 과정을 안내한다). `setup-pstack`은 자동 라우팅·
+모델·추론 강도 설정도 맡는다(open-pstack 0.9.175, 2026-12-04 확인).
 
 * 설치 전에 `claude`, `codex`, `agy`(Antigravity CLI)가 PATH에 있어야 한다. 하나라도 없으면
   open-pstack이 그 하네스에서 실패한다. `npx open-pstack --list`와 `--dry-run`으로 먼저 확인한다.
-* Antigravity의 하네스 id는 `antigravity`가 아니라 **`agy`** 다(open-pstack 0.9.163에서 확인).
+* Antigravity의 하네스 id는 `antigravity`가 아니라 **`agy`** 다(open-pstack 0.9.163에서 확인,
+  0.9.175에서도 같다).
 * 이 설치는 **사용자 PC의 각 도구(플러그인/스킬)**에 들어가며, 저장소에 커밋할 파일을 만들지 않는다.
+  Claude Code·Codex는 네이티브 플러그인으로도 설치할 수 있고(`/plugin marketplace add michael-denyer/pstack-claude`,
+  `codex plugin add pstack@pstack-claude`), `pi`·`copilot`·`muse`·`kimi`·`grok`·`opencode`·`vibe` 하네스도 있다.
+* 공유 `~/.agents/skills`(id `skills`)는 기본 선택이 아니다(Codex·OpenCode가 두 번 읽는 것을 피하려고).
+  이 저장소의 **프로젝트 로컬** `.agents/skills/`와는 다른 위치다.
 
 | 명령 | 역할 | 입력 | 산출물 | 하지 않는 것 |
 |---|---|---|---|---|
@@ -63,6 +69,33 @@ GUI는 **`egui` + `eframe` + `egui_dock`**, 렌더는 **`wgpu`** 를 쓴다.
 * `/arena`의 결과는 표로 남긴다. 채택하지 않은 후보도 왜 버렸는지 한 줄씩 적는다.
 * `/interrogate`에서 나온 엣지케이스는 **테스트로 바꾼 뒤** 완료를 선언한다.
   테스트로 못 만드는 것은 PR 본문 "남은 위험"에 적는다.
+
+### 프로젝트 로컬 스킬 (`.agents/skills/`)
+
+이 저장소는 검증 절차를 **프로젝트 로컬 스킬**로 들고 있다. 정본 위치는 `.agents/skills/`다.
+
+| 스킬 | 언제 읽나 |
+|---|---|
+| `.agents/skills/verify-wzcomparerr2-rs/SKILL.md` | UI·파서·내보내기를 건드려 **화면에서 실제로 되는지** 증명해야 할 때. Launch → Doctor → Drive → Evidence → Cleanup 순서와 `features/` 지도(문서 열기·트리·검색·뷰어/내보내기·오디오)가 있다. |
+| `.agents/skills/formal-verify-wcr/SKILL.md` | `document.rs`·`state.rs`·`tree.rs`(이미지 LRU·pin·펼침 세대·점프)를 건드렸거나 "어떤 순서로 눌러도 안전한가"를 증명해야 할 때. 길이 k까지 전수 탐색하는 `cargo test -p wcr-app --test formal_state_model`. |
+
+도구별 발견 위치(2026-12 확인):
+
+* **Codex · Cursor · Antigravity · Gemini CLI 등**: `.agents/skills/`를 그대로 읽는다(Agent Skills 표준).
+* **Claude Code**: 프로젝트 스킬은 `.claude/skills/`만 읽는다. 저장소에는 `.agents/skills/`만 두고,
+  Claude Code에서는 아래처럼 SKILL.md 경로를 직접 읽히거나(권장), 로컬에만 미러를 만든다
+  (미러는 커밋하지 않는다 — Windows 체크아웃에서 심볼릭 링크가 깨진다).
+
+  ```bash
+  # Claude Code에서 /verify-... 로 부르고 싶을 때, 로컬에만(커밋 금지)
+  mkdir -p .claude/skills
+  ln -s ../../.agents/skills/verify-wzcomparerr2-rs .claude/skills/verify-wzcomparerr2-rs
+  ln -s ../../.agents/skills/formal-verify-wcr .claude/skills/formal-verify-wcr
+  ```
+
+스킬을 고치면 그 변경도 한 커밋으로 남기고, 검증 절차가 바뀌었으면 실제로 한 번 돌려 본다
+(`verify-wzcomparerr2-rs`는 자기 Launch→Cleanup을 한 번 돌린 뒤에만 완성이고,
+`formal-verify-wcr`는 `sync commit`을 확인한 커밋으로 옮긴다).
 
 ---
 
@@ -120,6 +153,8 @@ let _ = ui.button("🔁");
 | `cargo xtask gate` | 전체(fmt·clippy·test·arch·golden) | 커밋 전, PR 전 |
 | `cargo xtask verify-arch` | 크레이트 경계 | 매니페스트/`use` 수정 시 |
 | `cargo xtask verify-ui` | `egui_kittest` UI 테스트 | 위젯 추가·변경 시 |
+| `cargo test -p wcr-app --test formal_state_model` | 문서 캐시·pin·트리 세대·점프 불변식(길이 k 전수) | `document.rs`·`state.rs`·`tree.rs` 수정 시 |
+| `cargo test -p wcr-app --test stage2_regressions` | 2단계 리뷰에서 실제로 났던 결함 9건 | 트리·검색·점프·내보내기 수정 시 |
 | `cargo xtask verify-golden` | 골든 체크섬 | 파서/렌더 출력 변경 시 |
 | `cargo test -p wcr-wz` | 파서 단위 테스트만 | 빠른 반복 |
 | `cargo build -p wcr-app` | 실제 앱 빌드 | UI 수동 확인 전 |
