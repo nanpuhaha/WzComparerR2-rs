@@ -436,3 +436,184 @@ fn first_image_path(document: &Document) -> Option<NodePath> {
     }
     visit(document.root(), &NodePath::root())
 }
+
+/// CharaSim 탭: **실제 `String.wz`**(KMST1208)의 이름으로 합성 장비 카드를 만든다.
+///
+/// 문자 사전은 워커 스레드가 읽으므로 첫 프레임은 즉시 돌아오고, 카드는 다음 프레임들에 나온다.
+/// 실제 세트가 없으면 즉시 반환한다(`WCR_REAL_WZ_DIR`). 게임 자산은 복사하지 않고 **심볼릭 링크**로
+/// 임시 폴더에 붙인다(unix만 — Windows에서는 건너뛴다).
+#[cfg(unix)]
+#[test]
+fn charsim_names_come_from_the_real_string_wz() {
+    let Some(root) = real_root() else {
+        return;
+    };
+    let string_folder = root.join("String");
+    if !string_folder.join("String.wz").exists() {
+        println!("String/String.wz가 없어 건너뛴다");
+        return;
+    }
+
+    // 합성 장비 + 실제 String.wz(분할 조각 포함)를 같은 폴더에 링크한다.
+    let dir = std::env::temp_dir().join(format!("wcr-real-charsim-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("임시 폴더");
+    let item = dir.join("Item.wz");
+    std::fs::write(&item, wcr_wz::testkit::sample_gear_wz_bytes()).expect("합성 장비");
+    for name in ["String.wz", "String_000.wz", "String.ini"] {
+        let source = string_folder.join(name);
+        if source.exists() {
+            std::os::unix::fs::symlink(&source, dir.join(name)).expect("String.wz 링크");
+        }
+    }
+
+    let mut state = AppState::empty();
+    state.open_path(&item).expect("합성 장비 열기");
+    state.expand_all();
+    state.ensure_tree_rows();
+    let images: Vec<NodePath> = state
+        .tree
+        .rows()
+        .iter()
+        .filter(|row| {
+            state
+                .document()
+                .is_some_and(|document| document.is_image_node(&row.path))
+        })
+        .map(|row| row.path.clone())
+        .collect();
+    for path in images {
+        state.toggle(&path);
+    }
+    while state.ensure_expanded_images() {}
+    state.ensure_tree_rows();
+    let gear = state
+        .tree
+        .rows()
+        .iter()
+        .map(|row| row.path.clone())
+        .find(|candidate| {
+            state
+                .document()
+                .and_then(|document| document.node(candidate))
+                .is_some_and(|node| node.name == "01002000.img")
+        })
+        .expect("장비 노드");
+    state.select(&gear);
+
+    let context = egui::Context::default();
+    let started = std::time::Instant::now();
+    state.refresh_charsim(&context);
+    let first_frame = started.elapsed();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while state.charsim.preview.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "문자열 사전이 준비되지 않았다: {:?}",
+            state.charsim.linker_error
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        state.refresh_charsim(&context);
+    }
+    let elapsed = started.elapsed();
+    {
+        let preview = state.charsim.preview.as_ref().expect("미리보기");
+        println!(
+            "실제 String.wz 카드: {:?} · {}x{} · 첫 프레임 {first_frame:?} · 사전까지 {elapsed:?}",
+            preview.title, preview.width, preview.height
+        );
+        assert_eq!(preview.title, "갈색 항공 모자");
+    }
+    assert!(
+        first_frame < std::time::Duration::from_millis(500),
+        "첫 프레임이 {first_frame:?} 멈췄다"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// CharaSim 탭: **실제 `Character/Cap`**의 장비 하나(갈색 항공 모자)를 카드로 그린다.
+///
+/// 이름은 루트의 `String/String.wz`(상위 폴더 탐색), 아이콘은 옆 `_Canvas` 세트의 `_outlink`에서
+/// 온다. 실제 세트가 없으면 즉시 반환한다.
+#[test]
+fn charsim_renders_a_real_cap_card_with_name_and_icon() {
+    let Some(root) = real_root() else {
+        return;
+    };
+    let path = root.join("Character").join("Cap").join("Cap.wz");
+    if !path.exists() || !root.join("String").join("String.wz").exists() {
+        println!("Character/Cap 세트가 없어 건너뛴다");
+        return;
+    }
+
+    let mut state = AppState::empty();
+    state.open_path(&path).expect("Cap.wz 열기");
+    state.expand_all();
+    state.ensure_tree_rows();
+    let images: Vec<NodePath> = state
+        .tree
+        .rows()
+        .iter()
+        .filter(|row| {
+            state
+                .document()
+                .is_some_and(|document| document.is_image_node(&row.path))
+        })
+        .map(|row| row.path.clone())
+        .collect();
+    for path in images {
+        state.toggle(&path);
+    }
+    while state.ensure_expanded_images() {}
+    state.ensure_tree_rows();
+    let gear = state
+        .tree
+        .rows()
+        .iter()
+        .map(|row| row.path.clone())
+        .find(|candidate| {
+            state
+                .document()
+                .and_then(|document| document.node(candidate))
+                .is_some_and(|node| node.name == "01002000.img")
+        })
+        .expect("01002000.img 노드");
+    state.select(&gear);
+
+    let context = egui::Context::default();
+    let started = std::time::Instant::now();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+    while state.charsim.preview.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "카드가 나오지 않았다: {:?} / {:?}",
+            state.charsim.error,
+            state.charsim.linker_error
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        state.refresh_charsim(&context);
+    }
+    let elapsed = started.elapsed();
+    let preview = state.charsim.preview.as_ref().expect("미리보기");
+    println!(
+        "실제 Cap 카드: {:?} · {}x{} · {elapsed:?} · 사전 {:?}",
+        preview.title, preview.width, preview.height, state.charsim.linker_source
+    );
+    println!("{}", preview.plain);
+    assert_eq!(preview.title, "갈색 항공 모자");
+    assert!(
+        preview.plain.contains("장비분류 : 모자"),
+        "{}",
+        preview.plain
+    );
+    assert!(
+        preview.plain.contains("[아이콘: iconRaw]"),
+        "아이콘이 없다: {}",
+        preview.plain
+    );
+    assert!(
+        state.charsim.icon_error().is_none(),
+        "_outlink 아이콘 해석 실패: {:?}",
+        state.charsim.icon_error()
+    );
+}

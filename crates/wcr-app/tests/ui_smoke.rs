@@ -1026,6 +1026,21 @@ fn gear_fixture() -> (Fixture, PathBuf, NodePath) {
     (fixture, path, gear)
 }
 
+/// `String.wz` 사전은 워커 스레드가 읽으므로, 미리보기가 나올 때까지 프레임을 돌린다.
+fn run_until_charsim_preview(harness: &mut Harness<'static, AppState>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while harness.state().charsim.preview.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "CharaSim 미리보기가 나오지 않았다: {:?} / {:?}",
+            harness.state().charsim.error,
+            harness.state().charsim.linker_error
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        harness.run();
+    }
+}
+
 #[test]
 fn charsim_tab_renders_gear_tooltip_card() {
     let (_fixture, _path, gear) = gear_fixture();
@@ -1041,6 +1056,7 @@ fn charsim_tab_renders_gear_tooltip_card() {
             state,
         );
     harness.run();
+    run_until_charsim_preview(&mut harness);
 
     let preview = harness
         .state()
@@ -1077,6 +1093,7 @@ fn charsim_png_export_writes_file() {
             state,
         );
     harness.run();
+    run_until_charsim_preview(&mut harness);
     harness.get_by_label("PNG로 저장").click();
     harness.run();
 

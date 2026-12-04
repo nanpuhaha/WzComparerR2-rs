@@ -34,7 +34,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     }
 
     let Some(preview) = state.charsim.preview.as_ref() else {
-        ui.label("왼쪽 트리에서 장비(예: 01002000.img)나 아이템(예: 02000000.img)을 선택하세요.");
+        if state.charsim.linker_loading() {
+            ui.label("문자열 사전(String.wz)을 읽는 중…");
+            ui.weak("이미 열어 둔 문서는 그대로 쓸 수 있다 — 읽기가 끝나면 카드가 나온다.");
+        } else {
+            ui.label(
+                "왼쪽 트리에서 장비(예: 01002000.img)나 아이템(예: 02000000.img)을 선택하세요.",
+            );
+        }
         return;
     };
     // 미리보기에서 필요한 값만 복사해 빌림을 끝낸다(아래에서 `state`를 다시 빌린다).

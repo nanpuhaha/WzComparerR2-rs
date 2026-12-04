@@ -858,9 +858,11 @@ impl AppState {
         }
     }
 
-    /// CharaSim 탭의 미리보기를 최신 선택에 맞춘다(장비/아이템 `.img`만).
+    /// CharaSim 탭의 미리보기를 최신 선택에 맞춘다(장비/아이템 노드만).
     ///
     /// 같은 선택이면 다시 그리지 않는다. 장비/아이템이 아니면 미리보기를 비우고 조용히 돌아간다.
+    /// 문자열 사전은 워커 스레드가 읽으며(`CharaSimState::ensure_linker`), 아직 준비되지 않았으면
+    /// 이번 프레임은 비우고 돌아간다(다음 프레임에 이어서 만든다).
     pub fn refresh_charsim(&mut self, ctx: &egui::Context) {
         let Some(path) = self.selected.clone() else {
             self.charsim.clear();
@@ -871,29 +873,26 @@ impl AppState {
             return;
         }
         self.charsim.clear();
+        self.charsim.poll_linker();
 
-        let (name, is_image, document_path) = {
+        let (name, document_path) = {
             let Some(document) = self.document.as_ref() else {
                 return;
             };
             let Some(node) = document.node(&path) else {
                 return;
             };
-            (
-                node.name.clone(),
-                matches!(node.value, WzValue::Image(_)),
-                document.path().to_path_buf(),
-            )
+            (node.name.clone(), document.path().to_path_buf())
         };
         let Some((kind, id)) = charsim::classify(&name) else {
             return;
         };
-        if !is_image {
-            return;
-        }
 
         self.charsim.ensure_linker(&document_path);
         self.charsim.ensure_font();
+        if self.charsim.linker_loading() {
+            return;
+        }
 
         let Self {
             document, charsim, ..
@@ -902,13 +901,31 @@ impl AppState {
             return;
         };
 
+        // 아이템은 실제 `Item.wz`에서 분류 이미지(`0200.img`) **안쪽 노드**다. 선택 노드가 이미지면
+        // 이미지 루트가, 이미지 안쪽 노드면 그 노드가 모델의 루트다.
+        let document_dir = document
+            .path()
+            .parent()
+            .map_or_else(std::path::PathBuf::new, Path::to_path_buf);
         let built = (|| -> Result<(wcr_core::chara::tooltip::TooltipCard, String), String> {
-            document.ensure_open(&path)?;
+            let (image_path, inner) = document
+                .image_ancestor(&path)
+                .ok_or_else(|| "이미지 노드가 아니다".to_owned())?;
+            document.ensure_open(&image_path)?;
             let image = document.open_image_for(&path)?;
-            let icon = charsim::icon_from(&image.root, "info/iconRaw", image);
+            let inner_path = inner.name_path();
+            let root = if inner_path.is_empty() {
+                &image.root
+            } else {
+                image
+                    .root
+                    .find_path(&inner_path)
+                    .ok_or_else(|| format!("이미지 안에서 {inner_path}를 찾지 못했다"))?
+            };
+            let icon = charsim.icon(&document_dir, root, image);
             match kind {
                 CharaSimKind::Gear => {
-                    let gear = wcr_core::chara::Gear::from_node(id, &image.root)
+                    let gear = wcr_core::chara::Gear::from_node(id, root)
                         .map_err(|error| format!("장비를 읽지 못했다: {error}"))?;
                     let title = charsim
                         .linker
@@ -921,7 +938,7 @@ impl AppState {
                     ))
                 }
                 CharaSimKind::Item => {
-                    let item = wcr_core::chara::Item::from_node(id, &image.root)
+                    let item = wcr_core::chara::Item::from_node(id, root)
                         .map_err(|error| format!("아이템을 읽지 못했다: {error}"))?;
                     let title = charsim
                         .linker
@@ -948,6 +965,8 @@ impl AppState {
 
     /// CharaSim 미리보기를 `export_dir/<이름>.png`로 저장한다(EXP-02).
     ///
+    /// 이름이 같은 카드가 이미 있으면 `-2`, `-3` …을 붙여 **앞 파일을 덮어쓰지 않는다**.
+    ///
     /// # Errors
     ///
     /// 미리보기가 없거나 인코드·파일 쓰기가 실패하면 메시지.
@@ -965,7 +984,7 @@ impl AppState {
 
         std::fs::create_dir_all(&self.export_dir)
             .map_err(|error| format!("저장 폴더를 만들지 못했다: {error}"))?;
-        let target = self.export_dir.join(name);
+        let target = unique_export_path(&self.export_dir, &name);
         std::fs::write(&target, &bytes)
             .map_err(|error| format!("PNG를 저장하지 못했다: {error}"))?;
 
@@ -1121,6 +1140,26 @@ impl AppState {
         self.differences = wcr_core::diff(&self.base, &self.target);
         self.status = format!("비교 완료: 차이 {}건", self.differences.len());
     }
+}
+
+/// 같은 이름의 파일이 있으면 `-2`, `-3` …을 붙인 경로를 고른다(앞 파일을 덮어쓰지 않는다).
+fn unique_export_path(dir: &std::path::Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let stem = name.strip_suffix(".png").unwrap_or(name);
+    for sequence in 2..=9999 {
+        let candidate = dir.join(format!("{stem}-{sequence}.png"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    dir.join(format!("{stem}-{stamp}.png"))
 }
 
 /// `/`·공백·따옴표를 파일 이름에 안전한 글자로 바꾼다.
