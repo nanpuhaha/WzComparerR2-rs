@@ -46,12 +46,26 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     };
     // 미리보기에서 필요한 값만 복사해 빌림을 끝낸다(아래에서 `state`를 다시 빌린다).
     let kind = preview.kind.label();
+    let card_kind = preview.kind;
     let (width, height) = (preview.width, preview.height);
     let title = preview.title.clone();
     let texture = preview.handle.id();
     let plain = preview.plain.clone();
 
     ui.label(format!("{kind} · {width}×{height}"));
+    if card_kind == crate::CharaSimKind::Skill {
+        let max = state.charsim.skill_max.max(1);
+        let mut level = state.charsim.skill_level.clamp(0, max);
+        ui.horizontal(|ui| {
+            ui.label("스킬 레벨");
+            let response = ui.add(egui::DragValue::new(&mut level).range(0..=max));
+            let _ = access::ensure_label(response, "스킬 레벨 입력");
+            if level != state.charsim.skill_level {
+                state.charsim.skill_level = level;
+                state.charsim.invalidate();
+            }
+        });
+    }
     ui.label(format!("이름: {title}"));
 
     ui.horizontal(|ui| {

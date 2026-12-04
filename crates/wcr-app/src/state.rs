@@ -875,19 +875,43 @@ impl AppState {
         self.charsim.clear();
         self.charsim.poll_linker();
 
-        let (name, document_path) = {
+        let (name, document_title, document_path, root_name) = {
             let Some(document) = self.document.as_ref() else {
                 return;
             };
             let Some(node) = document.node(&path) else {
                 return;
             };
-            (node.name.clone(), document.path().to_path_buf())
-        };
-        let Some((kind, id)) = charsim::classify(&name) else {
-            return;
+            let root_name = path.steps().next().map(|step| step.name.clone());
+            (
+                node.name.clone(),
+                document.title().to_owned(),
+                document.path().to_path_buf(),
+                root_name,
+            )
         };
 
+        let image_name = self
+            .document
+            .as_ref()
+            .and_then(|document| document.image_ancestor(&path))
+            .and_then(|(image_path, _)| {
+                self.document
+                    .as_ref()
+                    .and_then(|document| document.node(&image_path))
+                    .map(|node| node.name.clone())
+            });
+        let Some(area) =
+            charsim::detect_area(&document_title, root_name.as_deref(), image_name.as_deref())
+        else {
+            return;
+        };
+        // 세트가 종류를 정본으로 정하되, `Item` 세트 안의 1xxxxxx(픽스처)만 장비로 되돌린다.
+        // 이름이 숫자가 아닌 깊은 노드(예: `info/price`)는 위로 올라가 모델을 찾으므로 그대로 둔다.
+        let kind =
+            charsim::classify_in_area(area, &name).map_or_else(|| area.kind(), |(kind, _)| kind);
+
+        self.charsim.ensure_data_root(&document_path);
         self.charsim.ensure_linker(&document_path);
         self.charsim.ensure_font();
         if self.charsim.linker_loading() {
@@ -901,12 +925,6 @@ impl AppState {
             return;
         };
 
-        // 아이템은 실제 `Item.wz`에서 분류 이미지(`0200.img`) **안쪽 노드**다. 선택 노드가 이미지면
-        // 이미지 루트가, 이미지 안쪽 노드면 그 노드가 모델의 루트다.
-        let document_dir = document
-            .path()
-            .parent()
-            .map_or_else(std::path::PathBuf::new, Path::to_path_buf);
         let built = (|| -> Result<(wcr_core::chara::tooltip::TooltipCard, String), String> {
             let (image_path, inner) = document
                 .image_ancestor(&path)
@@ -914,39 +932,173 @@ impl AppState {
             document.ensure_open(&image_path)?;
             let image = document.open_image_for(&path)?;
             let inner_path = inner.name_path();
-            let root = if inner_path.is_empty() {
+            let image_name = image_path
+                .last()
+                .map_or(String::new(), |step| step.name.clone());
+            let Some((model_path, id)) =
+                charsim::find_model_root(kind, &image.root, &image_name, &inner_path)
+            else {
+                return Err(format!(
+                    "{}에서 {} 모델을 찾지 못했다 (선택: {}, 이미지 루트 '{}({}자식)', 안쪽 '{}')",
+                    image_path.key(),
+                    kind.label(),
+                    name,
+                    image.root.name,
+                    image.root.children.len(),
+                    inner_path
+                ));
+            };
+            let root = if model_path.is_empty() {
                 &image.root
             } else {
                 image
                     .root
-                    .find_path(&inner_path)
-                    .ok_or_else(|| format!("이미지 안에서 {inner_path}를 찾지 못했다"))?
+                    .find_path(&model_path)
+                    .ok_or_else(|| format!("이미지 안에서 {model_path}를 찾지 못했다"))?
             };
-            let icon = charsim.icon(&document_dir, root, image);
+
             match kind {
                 CharaSimKind::Gear => {
                     let gear = wcr_core::chara::Gear::from_node(id, root)
                         .map_err(|error| format!("장비를 읽지 못했다: {error}"))?;
+                    let icon = charsim.icon(&document_path, root, image);
+                    let req_level = gear.value(wcr_core::chara::GearPropType::ReqLevel);
+                    let mut potentials = Vec::new();
+                    for slot in &gear.option_slots {
+                        if slot.option == 0 {
+                            continue;
+                        }
+                        if let Some(potential) = charsim.potential(*slot, req_level)
+                            && potential.applies_to(gear.gear_type)
+                        {
+                            potentials.push(potential);
+                        }
+                    }
+                    let sources = wcr_core::chara::tooltip::GearCardSources {
+                        icon,
+                        potentials,
+                        additional_potentials: Vec::new(),
+                    };
                     let title = charsim
                         .linker
                         .eqp(id)
-                        .map(|entry| entry.name.clone())
-                        .unwrap_or_else(|| format!("{id}"));
+                        .map_or_else(|| format!("{id}"), |entry| entry.name.clone());
                     Ok((
-                        wcr_core::chara::tooltip::gear_card_with_icon(&gear, &charsim.linker, icon),
+                        wcr_core::chara::tooltip::gear_card_with_sources(
+                            &gear,
+                            &charsim.linker,
+                            &sources,
+                        ),
                         title,
                     ))
                 }
                 CharaSimKind::Item => {
                     let item = wcr_core::chara::Item::from_node(id, root)
                         .map_err(|error| format!("아이템을 읽지 못했다: {error}"))?;
+                    let icon = charsim.icon(&document_path, root, image);
                     let title = charsim
                         .linker
                         .item(id)
-                        .map(|entry| entry.name.clone())
+                        .map_or_else(|| format!("{id}"), |entry| entry.name.clone());
+                    Ok((
+                        wcr_core::chara::tooltip::item_card_with_icon(&item, &charsim.linker, icon),
+                        title,
+                    ))
+                }
+                CharaSimKind::Skill => {
+                    let skill = wcr_core::chara::Skill::from_node(id, root);
+                    let max = skill.max_level().max(1);
+                    charsim.skill_max = max;
+                    if charsim.skill_level <= 0 {
+                        charsim.skill_level = 1;
+                    }
+                    if charsim.skill_level > max {
+                        charsim.skill_level = max;
+                    }
+                    let level = charsim.skill_level;
+                    let text = charsim.linker.skill_text(id);
+                    let title = text
+                        .map(|text| text.name.clone())
+                        .or_else(|| {
+                            charsim
+                                .linker
+                                .get(wcr_core::string_linker::StringTable::Skill, id)
+                                .map(|entry| entry.name.clone())
+                        })
                         .unwrap_or_else(|| format!("{id}"));
                     Ok((
-                        wcr_core::chara::tooltip::item_card(&item, &charsim.linker),
+                        wcr_core::chara::tooltip::skill_card(&skill, text, level, &charsim.linker),
+                        title,
+                    ))
+                }
+                CharaSimKind::Mob => {
+                    let mob = wcr_core::chara::Mob::from_node(id, root);
+                    let portrait = charsim.mob_portrait(&document_path, root, image);
+                    let locations = charsim.mob_locations(id);
+                    let title = charsim
+                        .linker
+                        .mob(id)
+                        .map_or_else(|| format!("{id}"), |entry| entry.name.clone());
+                    Ok((
+                        wcr_core::chara::tooltip::mob_card(
+                            &mob,
+                            &charsim.linker,
+                            portrait,
+                            &locations,
+                        ),
+                        title,
+                    ))
+                }
+                CharaSimKind::Npc => {
+                    let npc = wcr_core::chara::Npc::from_node(id, root);
+                    let portrait = charsim.npc_portrait(&document_path, root, image);
+                    let locations = charsim.npc_locations(id);
+                    let title = charsim
+                        .linker
+                        .npc(id)
+                        .map_or_else(|| format!("{id}"), |entry| entry.name.clone());
+                    Ok((
+                        wcr_core::chara::tooltip::npc_card(
+                            &npc,
+                            &charsim.linker,
+                            portrait,
+                            &locations,
+                        ),
+                        title,
+                    ))
+                }
+                CharaSimKind::SetItem => {
+                    let set = wcr_core::chara::SetItem::from_node(id, root);
+                    // 세트 효과의 잠재 옵션 참조를 먼저 전부 해석한다(카드 빌더는 콜백만 쓴다).
+                    let mut resolved = std::collections::BTreeMap::new();
+                    for effect in set.effects.values() {
+                        for prop in &effect.props {
+                            let wcr_core::chara::setitem::SetItemEffectProp::Option(options) = prop
+                            else {
+                                continue;
+                            };
+                            for option in options {
+                                if let Some(potential) = charsim.potential(*option, 0) {
+                                    resolved.insert((option.option, option.level), potential);
+                                }
+                            }
+                        }
+                    }
+                    let lookup = |option: wcr_core::chara::setitem::OptionRef| {
+                        resolved.get(&(option.option, option.level)).cloned()
+                    };
+                    let title = set
+                        .name
+                        .clone()
+                        .or_else(|| {
+                            charsim
+                                .linker
+                                .get(wcr_core::string_linker::StringTable::SetItem, id)
+                                .map(|entry| entry.name.clone())
+                        })
+                        .unwrap_or_else(|| format!("세트 {id}"));
+                    Ok((
+                        wcr_core::chara::tooltip::setitem_card(&set, &charsim.linker, &lookup),
                         title,
                     ))
                 }
