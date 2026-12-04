@@ -115,6 +115,24 @@ pub fn sample_wz_bytes() -> Vec<u8> {
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
 
+/// 이미지가 많은 합성 WZ(PKG1/KMS) 바이트 — `QuestData.wz` 같은 "이미지 수천 개" 파일을 흉내 낸다.
+///
+/// 모든 이미지는 이름과 내용이 같다(중복 이름 허용). `모두 펼치기`가 이미지를 **열지 않는지**
+/// (한 프레임에 수천 이미지를 열지 않는지) `wcr-app` 회귀 테스트가 검사한다.
+#[must_use]
+pub fn many_images_wz_bytes(count: usize) -> Vec<u8> {
+    let item = leak(build_item_image());
+    let entries: Vec<Spec> = (0..count)
+        .map(|_| Spec::Image {
+            name: "dup.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: item,
+        })
+        .collect();
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
 /// UI 테스트용 합성 MS(v2) 바이트.
 #[must_use]
 pub fn sample_ms_bytes() -> Vec<u8> {
