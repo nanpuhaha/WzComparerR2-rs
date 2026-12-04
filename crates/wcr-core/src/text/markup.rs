@@ -156,75 +156,78 @@ pub fn parse_with(input: &str, default_color: Color, names: &dyn NameResolver) -
                 }
             }
             '#' => {
-                let rest: String = chars[index..].iter().collect();
-                if rest.starts_with('c') {
+                let tail = &chars[index..];
+                if tail.first() == Some(&'c') {
                     flush(&mut buffer, &colors, &mut line);
                     colors.push(SKILL_ORANGE);
                     index += 1;
-                } else if rest.starts_with("fc") {
+                } else if tail.len() >= 2 && tail[0] == 'f' && tail[1] == 'c' {
                     flush(&mut buffer, &colors, &mut line);
                     let mut offset = 2;
-                    let mut tail = &rest[offset..];
-                    if tail.starts_with("0x") {
+                    if tail.get(offset) == Some(&'0') && tail.get(offset + 1) == Some(&'x') {
                         offset += 2;
-                        tail = &rest[offset..];
                     }
-                    if tail.len() >= 8 && tail.chars().nth(8) == Some('#') {
-                        let hex: String = tail.chars().take(8).collect();
+                    let hex_slice = tail.get(offset..offset + 8);
+                    if let Some(hex_chars) = hex_slice
+                        && tail.get(offset + 8) == Some(&'#')
+                        && hex_chars.iter().all(char::is_ascii_hexdigit)
+                    {
+                        let hex: String = hex_chars.iter().collect();
                         if let Some(color) = parse_argb(&hex) {
                             colors.push(color);
+                            index += offset + 9;
                         }
-                        index += offset + 9;
                     }
                     // 형식이 아니면 `#`만 소비한다(원본 `break`).
-                } else if rest.starts_with('k') {
+                } else if tail.first() == Some(&'k') {
                     flush(&mut buffer, &colors, &mut line);
                     if colors.len() > 1 {
                         colors.pop();
                     }
                     index += 1;
-                } else if rest.starts_with('$') && rest.chars().nth(1).is_some() {
-                    let key: String = rest.chars().take(2).collect();
-                    if key == "$^" || key == "$$" {
+                } else if tail.len() >= 2 && tail[0] == '$' {
+                    let key_char = tail[1];
+                    if key_char == '^' {
+                        // `#$^<폰트키>` — 폰트 키 1글자까지 소비한다.
+                        index += usize::from(tail.len() >= 3) + 2;
+                    } else if key_char == '$' {
                         index += 2;
                     } else {
                         flush(&mut buffer, &colors, &mut line);
+                        let key = format!("${key_char}");
                         colors.push(color_for_key(&key, default_color));
                         index += 2;
                     }
-                } else if rest.starts_with('@') {
-                    flush(&mut buffer, &colors, &mut line);
-                    let mut consumed = 1;
-                    let mut spec = String::new();
-                    for next in &chars[index + 1..] {
-                        consumed += 1;
-                        if *next == '@' {
-                            break;
-                        }
-                        spec.push(*next);
-                    }
-                    if let Some(image) = parse_image_spec(&spec) {
-                        rich.images.push(image);
-                    }
-                    index = (index + consumed).min(chars.len());
-                } else if rest.starts_with('t') {
-                    // `#t<id>...#` — 1~9자리 ID.
-                    let digits: String = rest
-                        .chars()
-                        .skip(1)
-                        .take_while(char::is_ascii_digit)
-                        .collect();
-                    if !digits.is_empty()
-                        && rest.chars().nth(1 + digits.len()) == Some('#')
-                        && let Ok(id) = digits.parse::<i32>()
-                    {
+                } else if tail.first() == Some(&'@') {
+                    if let Some(close_offset) = tail[1..].iter().position(|next| *next == '@') {
                         flush(&mut buffer, &colors, &mut line);
-                        if let Some(name) = names.item_name(id) {
-                            buffer.push_str(&name);
-                        } else {
-                            buffer.push_str(&id.to_string());
+                        let spec: String = tail[1..1 + close_offset].iter().collect();
+                        if let Some(image) = parse_image_spec(&spec) {
+                            rich.images.push(image);
                         }
-                        index += 1 + digits.len() + 1;
+                        index += 1 + close_offset + 1;
+                    } else {
+                        buffer.push('#');
+                    }
+                } else if tail.first() == Some(&'t') {
+                    // `#t<id>#` — 숫자 ID.
+                    let digit_len = tail[1..]
+                        .iter()
+                        .take_while(|ch| ch.is_ascii_digit())
+                        .count();
+                    if digit_len > 0 && tail.get(1 + digit_len) == Some(&'#') {
+                        let digits: String = tail[1..1 + digit_len].iter().collect();
+                        if let Ok(id) = digits.parse::<i32>() {
+                            flush(&mut buffer, &colors, &mut line);
+                            if let Some(name) = names.item_name(id) {
+                                buffer.push_str(&name);
+                            } else {
+                                buffer.push_str(&id.to_string());
+                            }
+                            index += 1 + digit_len + 1;
+                        } else {
+                            buffer.push('#');
+                        }
                     } else {
                         buffer.push('#');
                     }
@@ -264,7 +267,7 @@ fn flush(buffer: &mut String, colors: &[Color], line: &mut Vec<RichSpan>) {
 }
 
 fn parse_argb(hex: &str) -> Option<Color> {
-    if hex.len() != 8 {
+    if hex.len() != 8 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let value = u32::from_str_radix(hex, 16).ok()?;
@@ -358,5 +361,24 @@ mod tests {
         assert_eq!(line[1].color, SKILL_ORANGE);
         assert_eq!(line[2].text, "z");
         assert_eq!(line[2].color, Color::WHITE);
+    }
+
+    #[test]
+    fn font_tag_invalid_fc_and_unclosed_image_are_safe() {
+        assert_eq!(
+            parse_with("#$^b굵게#$$", Color::WHITE, &NoNames).plain_text(),
+            "굵게"
+        );
+        assert_eq!(
+            parse_with("#fcZZZZZZZZ#hi", Color::WHITE, &NoNames).plain_text(),
+            "fcZZZZZZZZhi"
+        );
+        assert_eq!(
+            parse_with("#fc+00FF000#hi", Color::WHITE, &NoNames).plain_text(),
+            "fc+00FF000hi"
+        );
+        let unclosed = parse_with("가격 #@100원", Color::WHITE, &NoNames);
+        assert_eq!(unclosed.plain_text(), "가격 #@100원");
+        assert!(unclosed.images.is_empty());
     }
 }

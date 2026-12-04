@@ -58,14 +58,21 @@ pub struct ResolvedProperty {
 pub trait SkillPropertySource {
     /// 속성 이름(대소문자 무시)의 식과 평가 레벨.
     fn resolve(&self, name: &str) -> Option<ResolvedProperty>;
+
+    /// 명시 레벨로 속성을 찾는다(기본 구현은 [`Self::resolve`]에 위임).
+    fn resolve_at(&self, name: &str, _level: i32) -> Option<ResolvedProperty> {
+        self.resolve(name)
+    }
 }
 
 impl SkillPropertySource for Skill {
     fn resolve(&self, name: &str) -> Option<ResolvedProperty> {
-        self.property(1, name).map(|expression| ResolvedProperty {
-            expression,
-            level: 1,
-        })
+        self.resolve_at(name, 1)
+    }
+
+    fn resolve_at(&self, name: &str, level: i32) -> Option<ResolvedProperty> {
+        self.property(level, name)
+            .map(|expression| ResolvedProperty { expression, level })
     }
 }
 
@@ -116,17 +123,18 @@ impl Default for SummaryOptions {
 /// 원본 `SummaryParser.GetSkillSummary(string, level, resolver, param)`.
 ///
 /// `#속성` 토큰을 값으로 바꾸고, 값을 `#c…#`로 감싼 마크업 문자열을 돌려준다.
-/// `#c`·`#fc…` 같은 태그는 그대로 남아 [`parse_markup`]이 해석한다.
+/// `#c`·`#fc…`·`#k`·`#t…#`·`#@…@` 같은 태그는 그대로 남아 [`parse_markup`]이 해석한다.
 #[must_use]
 pub fn substitute(
     input: &str,
-    _level: i32,
+    level: i32,
     source: Option<&dyn SkillPropertySource>,
     options: SummaryOptions,
 ) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::new();
     let mut index = 0_usize;
+    let mut color_depth = 0_usize;
     while index < chars.len() {
         let ch = chars[index];
         if ch != '#' {
@@ -134,10 +142,19 @@ pub fn substitute(
             index += 1;
             continue;
         }
+        // 1. 다른 스킬 참조(`#[id]prop`) — 원문 유지.
         if let Some((end, skill_id, property)) = read_reference(&chars, index) {
-            // 다른 스킬 참조는 여기서 해석하지 않는다(참조 스킬을 찾는 함수가 없으면 원문 유지).
             let _ = (skill_id, property);
             out.extend(chars[index..end].iter());
+            index = end;
+            continue;
+        }
+        // 2. 명확한 마크업 태그(`#fc…#`, `#t<id>#`, `#@…@`, `#$<ch>`).
+        if let Some((end, delta)) = explicit_markup_tag(&chars, index) {
+            if end > index + 1 {
+                out.extend(chars[index..end].iter());
+            }
+            color_depth = color_depth.saturating_add_signed(delta);
             index = end;
             continue;
         }
@@ -149,95 +166,190 @@ pub fn substitute(
             token_end += 1;
         }
         if token_end == token_start {
+            // 단독 `#`(색 닫기 또는 열기).
             out.push(ch);
+            color_depth = if color_depth > 0 { color_depth - 1 } else { 1 };
             index += 1;
             continue;
         }
         let token: String = chars[token_start..token_end].iter().collect();
-        if let Some((value, matched)) = resolve_longest(&token, source, options) {
-            // 원본은 **맞은 접두까지만** 소비한다(`#x2`는 `x` 뒤의 `2`를 남긴다).
-            let after = token_start + matched;
-            let percent = chars.get(after) == Some(&'%');
-            let _ = write!(out, "#c{value}{}#", if percent { "%" } else { "" });
-            index = after + usize::from(percent);
+
+        // 3. `#k` 닫기 태그(단독 토큰일 때만 — `#knockback` 같은 속성을 자르지 않는다).
+        if token == "k" && source.and_then(|s| s.resolve_at("k", level)).is_none() {
+            out.push_str("#k");
+            color_depth = color_depth.saturating_sub(1);
+            index = token_end;
             continue;
         }
-        // 전역 변수(`comboConAran` → `aranComboCon`).
+
+        // 4. `#c` 색 열기 태그 vs 속성 이름(`#c공격력#`, `#c10%#`, `#cMP 100#`, `#cooltime`).
+        //    두 글자 이상 속성(`cooltime`, `cr` 등)이 먼저 맞으면 속성 치환을 우선하고,
+        //    그렇지 않을 때 `#c` + (비ASCII/대문자/숫자/`#`) + 뒤에 닫는 `#`이 있으면 색 태그다.
+        let is_c_color_shape = token == "c"
+            || (token.starts_with('c')
+                && chars
+                    .get(token_start + 1)
+                    .is_some_and(|next| next.is_ascii_uppercase() || next.is_ascii_digit()));
+        if is_c_color_shape {
+            let multi_char_prop = if token.len() >= 2 {
+                resolve_longest(&token, level, source, options, 2)
+            } else {
+                ResolveOutcome::Missing
+            };
+            match multi_char_prop {
+                ResolveOutcome::Value(value, matched) => {
+                    let after = token_start + matched;
+                    let percent = chars.get(after) == Some(&'%');
+                    let _ = write!(out, "#c{value}{}#", if percent { "%" } else { "" });
+                    index = after + usize::from(percent);
+                    continue;
+                }
+                ResolveOutcome::KeepRaw(matched) => {
+                    let after = token_start + matched;
+                    out.extend(chars[index..after].iter());
+                    index = after;
+                    continue;
+                }
+                ResolveOutcome::Missing => {
+                    let has_closing_hash = chars[index + 2..].contains(&'#');
+                    let has_prop_c = source.and_then(|s| s.resolve_at("c", level)).is_some();
+                    if has_closing_hash || !has_prop_c {
+                        out.push_str("#c");
+                        color_depth += 1;
+                        index += 2;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // 5. 속성 토큰 치환(가장 긴 접두 우선).
+        match resolve_longest(&token, level, source, options, 1) {
+            ResolveOutcome::Value(value, matched) => {
+                let after = token_start + matched;
+                let percent = chars.get(after) == Some(&'%');
+                let _ = write!(out, "#c{value}{}#", if percent { "%" } else { "" });
+                index = after + usize::from(percent);
+                continue;
+            }
+            ResolveOutcome::KeepRaw(matched) => {
+                let after = token_start + matched;
+                out.extend(chars[index..after].iter());
+                index = after;
+                continue;
+            }
+            ResolveOutcome::Missing => {}
+        }
+
+        // 6. 전역 변수(`comboConAran` → `aranComboCon`).
         if token.eq_ignore_ascii_case("comboConAran")
             && let Some(source) = source
-            && let Some(resolved) = source.resolve("aranComboCon")
+            && let Some(resolved) = source.resolve_at("aranComboCon", level)
         {
             let value = evaluate(&resolved.expression, resolved.level).map_or_else(
                 || format!("[{token}]"),
                 |value| format_value(value, "aranComboCon", options),
             );
             let _ = write!(out, "#c{value}#");
-        } else if let Some(end) = markup_tag_end(&chars, index) {
-            // 해석하지 못한 토큰이 **마크업 태그**면 원문을 남긴다(원본 `SummaryParser`의
-            // `#c`/`#$g`/`#$x`/`#fc…`/`#k` 분기). 이걸 지우면 색이 사라지고, 남은 `#`이
-            // 마크업 파서에서 색을 밀어 넣어 **뒤 문장까지 물든다**(실데이터 5,333건).
-            // `#` 한 글자만 소비하는 경우(형식이 깨진 `#fc`)는 아무것도 남기지 않는다.
-            if end > index + 1 {
-                out.extend(chars[index..end].iter());
-            }
-            index = end;
+            index = token_end;
             continue;
-        } else if token.chars().all(|ch| ch.is_ascii_digit()) {
-            // 해석하지 못한 숫자 토큰은 그대로 둔다(원본과 같다).
+        }
+
+        // 7. 열린 색 태그가 있고 속성이 아니면 `#`은 색 닫기다(`#c10%#HP 회복`, `#cHello#World`).
+        if color_depth > 0 {
+            out.push('#');
+            color_depth -= 1;
+            index += 1;
+            continue;
+        }
+
+        // 8. 해석하지 못한 숫자 토큰은 그대로 둔다(원본과 같다). 그 밖의 미해석 속성은 비운다.
+        if token.chars().all(|ch| ch.is_ascii_digit()) {
             out.push_str(&token);
         }
         index = token_end;
     }
     let mut text = out.replace('\t', "");
     // 원본 `Regex.Replace(…, @"(\\r|\\n)+$", "")` — 끝의 **이스케이프** 개행(`\r`·`\n` 두 글자)을
-    // 지운다. 실제 개행 문자는 남긴다(원본도 남긴다 — 마크업이 줄바꿈으로 쓴다).
-    while text.ends_with("\\r") || text.ends_with("\\n") {
+    // 지우되, `\\n`(역슬래시 자체가 이스케이프된 뒤의 `n`)은 건드리지 않는다.
+    while ends_with_escaped_newline(&text) {
         text.truncate(text.len() - 2);
     }
     text
 }
 
-/// 가장 긴 해석 가능한 접두의 (값, 접두 길이).
+fn ends_with_escaped_newline(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    if len < 2 || !matches!(bytes[len - 1], b'r' | b'n') {
+        return false;
+    }
+    let mut slashes = 0_usize;
+    let mut cursor = len - 1;
+    while cursor > 0 && bytes[cursor - 1] == b'\\' {
+        slashes += 1;
+        cursor -= 1;
+    }
+    slashes % 2 == 1
+}
+
+enum ResolveOutcome {
+    Value(String, usize),
+    KeepRaw(usize),
+    Missing,
+}
+
+/// 가장 긴 해석 가능한 접두의 결과.
 fn resolve_longest(
     token: &str,
+    level: i32,
     source: Option<&dyn SkillPropertySource>,
     options: SummaryOptions,
-) -> Option<(String, usize)> {
-    let source = source?;
-    for length in (1..=token.len()).rev() {
+    min_len: usize,
+) -> ResolveOutcome {
+    let Some(source) = source else {
+        return ResolveOutcome::Missing;
+    };
+    for length in (min_len..=token.len()).rev() {
         if !token.is_char_boundary(length) {
             continue;
         }
         let candidate = &token[..length];
-        if let Some(resolved) = source.resolve(candidate) {
-            let value = match evaluate(&resolved.expression, resolved.level) {
-                Some(value) => format_value(value, candidate, options),
-                None => {
-                    if options.ignore_eval_error {
-                        "NaN".to_owned()
-                    } else {
-                        return None;
-                    }
+        if let Some(resolved) = source.resolve_at(candidate, level) {
+            return match evaluate(&resolved.expression, resolved.level) {
+                Some(value) => {
+                    ResolveOutcome::Value(format_value(value, candidate, options), length)
                 }
+                None if options.ignore_eval_error => {
+                    ResolveOutcome::Value("NaN".to_owned(), length)
+                }
+                None => ResolveOutcome::KeepRaw(length),
             };
-            return Some((value, length));
         }
     }
-    None
+    ResolveOutcome::Missing
 }
 
-/// `#`(start)부터 시작하는 **마크업 태그**의 끝 위치(없으면 `None`).
+/// `#`(start)부터 시작하는 명확한 마크업 태그의 `(끝 위치, 색 스택 변화량)`.
 ///
-/// 원본 `SummaryParser.GetSkillSummary`가 값 해석에 실패한 뒤 처리하는 분기와 같다.
-/// `#c`/`#k`/`#$x`는 두세 글자, `#fc(0x)AARRGGBB#`는 닫는 `#`까지다. 형식이 깨진 `#fc`는
+/// `#fc(0x)AARRGGBB#`, `#t<id>#`, `#@…@`, `#$<ch>`를 처리한다. 형식이 깨진 `#fc`는
 /// `#`만 소비하고 나머지(`fc…`)를 글자로 남긴다(원본 `else idx++`).
-fn markup_tag_end(chars: &[char], start: usize) -> Option<usize> {
+fn explicit_markup_tag(chars: &[char], start: usize) -> Option<(usize, isize)> {
     if chars.get(start) != Some(&'#') {
         return None;
     }
     match chars.get(start + 1)? {
-        'c' | 'k' => Some(start + 2),
-        '$' if start + 2 < chars.len() => Some(start + 3),
+        '$' => {
+            let key = *chars.get(start + 2)?;
+            if key == '^' {
+                let end = (start + 4).min(chars.len());
+                Some((end, 0))
+            } else if key == '$' {
+                Some((start + 3, 0))
+            } else {
+                Some((start + 3, 1))
+            }
+        }
         'f' if chars.get(start + 2) == Some(&'c') => {
             let mut cursor = start + 3;
             if chars.get(cursor) == Some(&'0') && chars.get(cursor + 1) == Some(&'x') {
@@ -251,11 +363,32 @@ fn markup_tag_end(chars: &[char], start: usize) -> Option<usize> {
                 cursor += 1;
             }
             if cursor - hex_start == 8 && chars.get(cursor) == Some(&'#') {
-                Some(cursor + 1)
+                Some((cursor + 1, 1))
             } else {
                 // 형식이 아니다 — `#`만 소비한다(원본과 같다).
-                Some(start + 1)
+                Some((start + 1, 0))
             }
+        }
+        't' => {
+            let mut cursor = start + 2;
+            while cursor < chars.len() && chars[cursor].is_ascii_digit() {
+                cursor += 1;
+            }
+            if cursor > start + 2 && chars.get(cursor) == Some(&'#') {
+                Some((cursor + 1, 0))
+            } else {
+                None
+            }
+        }
+        '@' => {
+            let mut cursor = start + 2;
+            while cursor < chars.len() {
+                if chars[cursor] == '@' {
+                    return Some((cursor + 1, 0));
+                }
+                cursor += 1;
+            }
+            None
         }
         _ => None,
     }
@@ -307,6 +440,9 @@ fn format_value(value: f64, property: &str, options: SummaryOptions) -> String {
 // 식 계산 (Calculator)
 // ---------------------------------------------------------------------------
 
+/// 식 중첩 깊이 상한(악의적/깨진 식에서 스택 오버플로 방지).
+const MAX_EXPR_DEPTH: usize = 128;
+
 /// 식을 레벨 하나로 계산한다(원본 `Calculator.Parse(expr, level)`).
 ///
 /// 지원: 숫자, `x`(레벨), `+ - * /`, 괄호, 단항 부호, `u`(올림), `d`(내림), `min(a,b)`, `logN(x)`.
@@ -317,8 +453,12 @@ pub fn evaluate(expression: &str, level: i32) -> Option<f64> {
         tokens: &tokens,
         index: 0,
         level: f64::from(level),
+        depth: 0,
     };
     let value = parser.expression()?;
+    if !value.is_finite() {
+        return None;
+    }
     // 원본은 식 끝의 **짝 없는 닫는 괄호**를 무시한다(`Calculator.Suffix`의 주석 — 스킬
     // 80003671·80003672·80003677의 식이 `…)`로 끝난다). 그대로 두면 그 스킬들이 NaN이 된다.
     while parser.peek() == Some(&Token::Close) {
@@ -347,7 +487,7 @@ fn tokenize(expression: &str) -> Option<Vec<Token>> {
     while index < chars.len() {
         let ch = chars[index];
         match ch {
-            ' ' | '\t' | '%' => index += 1,
+            ' ' | '\t' => index += 1,
             '+' => {
                 tokens.push(Token::Plus);
                 index += 1;
@@ -392,7 +532,11 @@ fn tokenize(expression: &str) -> Option<Vec<Token>> {
                     }
                 }
                 let text: String = chars[start..index].iter().collect();
-                tokens.push(Token::Number(text.parse().ok()?));
+                let parsed: f64 = text.parse().ok()?;
+                if !parsed.is_finite() {
+                    return None;
+                }
+                tokens.push(Token::Number(parsed));
             }
             letter if letter.is_ascii_alphabetic() || letter == '_' => {
                 let start = index;
@@ -413,9 +557,22 @@ struct ExprParser<'a> {
     tokens: &'a [Token],
     index: usize,
     level: f64,
+    depth: usize,
 }
 
 impl ExprParser<'_> {
+    fn enter(&mut self) -> Option<()> {
+        if self.depth >= MAX_EXPR_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        Some(())
+    }
+
+    fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.index)
     }
@@ -427,21 +584,26 @@ impl ExprParser<'_> {
     }
 
     fn expression(&mut self) -> Option<f64> {
-        let mut value = self.term()?;
-        loop {
-            match self.peek() {
-                Some(Token::Plus) => {
-                    self.index += 1;
-                    value += self.term()?;
+        self.enter()?;
+        let result = (|| {
+            let mut value = self.term()?;
+            loop {
+                match self.peek() {
+                    Some(Token::Plus) => {
+                        self.index += 1;
+                        value += self.term()?;
+                    }
+                    Some(Token::Minus) => {
+                        self.index += 1;
+                        value -= self.term()?;
+                    }
+                    _ => break,
                 }
-                Some(Token::Minus) => {
-                    self.index += 1;
-                    value -= self.term()?;
-                }
-                _ => break,
             }
-        }
-        Some(value)
+            Some(value)
+        })();
+        self.leave();
+        result
     }
 
     fn term(&mut self) -> Option<f64> {
@@ -467,17 +629,21 @@ impl ExprParser<'_> {
     }
 
     fn unary(&mut self) -> Option<f64> {
-        match self.peek() {
-            Some(Token::Minus) => {
-                self.index += 1;
-                Some(-self.unary()?)
+        let mut negate = false;
+        loop {
+            match self.peek() {
+                Some(Token::Minus) => {
+                    self.index += 1;
+                    negate = !negate;
+                }
+                Some(Token::Plus) => {
+                    self.index += 1;
+                }
+                _ => break,
             }
-            Some(Token::Plus) => {
-                self.index += 1;
-                self.unary()
-            }
-            _ => self.primary(),
         }
+        let value = self.primary()?;
+        Some(if negate { -value } else { value })
     }
 
     fn primary(&mut self) -> Option<f64> {
@@ -506,14 +672,22 @@ impl ExprParser<'_> {
                     }
                     _ => {
                         let base: f64 = lower.strip_prefix("log")?.parse().ok()?;
-                        // 밑이 1 이하면 원본은 `decimal` 캐스팅에서 예외가 나 **NaN**이 된다.
-                        // f64로 계산하면 `inf`/`-0`이 나와 카드에 그대로 찍힌다(실측).
-                        if base.is_nan() || base <= 1.0 {
+                        // 밑이 1 이하거나 유한하지 않으면 NaN(원본 decimal 예외).
+                        if !base.is_finite() || base <= 1.0 {
                             return None;
                         }
                         let args = self.arguments()?;
                         match args.as_slice() {
-                            [value] if *value > 0.0 => Some((value.log(base)).floor()),
+                            [value] if *value > 0.0 => {
+                                let raw = value.log(base);
+                                // `1000.0_f64.log(10.0) == 2.9999999999999996` 오차 보정.
+                                let rounded = raw.round();
+                                if (raw - rounded).abs() < 1e-12 {
+                                    Some(rounded)
+                                } else {
+                                    Some(raw.floor())
+                                }
+                            }
                             [_] => Some(0.0),
                             _ => None,
                         }
@@ -765,5 +939,84 @@ mod tests {
                 level: 1,
             })
         }
+    }
+
+    #[test]
+    fn closing_hash_before_ascii_and_markup_tags_survive_substitution() {
+        let options = SummaryOptions::default();
+        assert_eq!(
+            substitute("#c10%#HP 회복", 1, None, options),
+            "#c10%#HP 회복"
+        );
+        assert_eq!(
+            substitute("#cHello#World", 1, None, options),
+            "#cHello#World"
+        );
+        assert_eq!(
+            substitute("#t2000000# 사용", 1, None, options),
+            "#t2000000# 사용"
+        );
+        assert_eq!(substitute("#$g강조# 끝", 1, None, options), "#$g강조# 끝");
+        // 미해석 `#cr%`는 `#c` 색 태그로 쪼개지지 않고 빈 값으로 제거된다.
+        assert_eq!(
+            substitute("공격력 #cr% 증가", 1, None, options),
+            "공격력 % 증가"
+        );
+        // 끝이 `\\n`(역슬래시 이스케이프 뒤 문자 n)이면 지우지 않는다.
+        assert_eq!(substitute("path\\\\n", 1, None, options), "path\\\\n");
+    }
+
+    #[test]
+    fn property_c_does_not_corrupt_c_color_tags_and_level_arg_works() {
+        let mut node = WzNode::directory("1001002");
+        let mut common = WzNode::directory("common");
+        common.push(WzNode::string("c", "5"));
+        common.push(WzNode::string("x", "x * 2"));
+        common.push(WzNode::string("bad", "1 / 0"));
+        node.push(common);
+        let sk = Skill::from_node(1_001_002, &node);
+        let source = LevelSkillSource {
+            skill: &sk,
+            level: 3,
+        };
+        let options = SummaryOptions::default();
+        // 닫는 `#`이 있는 `#c…#`는 색 태그다.
+        assert_eq!(
+            substitute("#c공격력 증가#", 3, Some(&source), options),
+            "#c공격력 증가#"
+        );
+        // 닫는 `#`이 없는 `#c`는 속성 `c`로 치환된다.
+        assert_eq!(
+            substitute("최대 #c회 공격", 3, Some(&source), options),
+            "최대 #c5#회 공격"
+        );
+        // `Skill`을 직접 넘겨도 `level` 인자가 적용된다.
+        assert_eq!(substitute("#x", 5, Some(&sk), options), "#c10#");
+        // `ignore_eval_error: false`면 원문을 유지한다.
+        assert_eq!(
+            substitute(
+                "데미지 #bad%",
+                3,
+                Some(&source),
+                SummaryOptions {
+                    ignore_eval_error: false,
+                    ..options
+                }
+            ),
+            "데미지 #bad%"
+        );
+    }
+
+    #[test]
+    fn evaluate_bounds_depth_precision_and_invalid_tokens() {
+        let deep_parens = format!("{}1{}", "(".repeat(20_000), ")".repeat(20_000));
+        assert_eq!(evaluate(&deep_parens, 1), None);
+        let deep_unary = format!("{}1", "-".repeat(100_000));
+        assert_eq!(evaluate(&deep_unary, 1), Some(1.0));
+        assert_eq!(evaluate("log10(1000)", 0), Some(3.0));
+        assert_eq!(evaluate("log3(243)", 0), Some(5.0));
+        assert_eq!(evaluate("log1e309(8)", 0), None);
+        assert_eq!(evaluate("10 % -3", 0), None);
+        assert_eq!(evaluate(&"9".repeat(400), 0), None);
     }
 }
