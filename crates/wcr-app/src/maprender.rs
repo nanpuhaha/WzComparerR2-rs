@@ -431,10 +431,8 @@ impl crate::state::AppState {
 
         // `info/link`가 있으면 그 맵을 대신 읽는다(원본 `MapData.Load`).
         if let Some(link) = data.link {
-            let linked = MapData::linked_image_path(link);
-            let candidates = [linked.clone(), linked.trim_start_matches("Map/").to_owned()];
             let mut loaded = false;
-            for candidate in candidates {
+            for candidate in MapData::linked_image_candidates(link) {
                 if document.node_by_path(&candidate).is_none() {
                     continue;
                 }

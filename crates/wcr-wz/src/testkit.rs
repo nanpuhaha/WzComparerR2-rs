@@ -1098,6 +1098,91 @@ pub fn sample_map_wz_bytes() -> Vec<u8> {
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
 
+/// 맵 그룹 폴더(`DATA/Map/Map/Map1`)를 연 것과 같은 모양의 합성 WZ 바이트.
+///
+/// 루트에 맵 이미지가 바로 있고, 그중 하나가 `info/link`로 다른 맵을 가리킨다. 문서를 깊은
+/// 폴더로 열었을 때 링크를 찾아가는지(`MapData::linked_image_candidates`)를 검증한다.
+///
+/// ```text
+/// 100020501.img   info/link = 100020500 (껍데기)
+/// 100020500.img   info(VR) · foothold · portal (진짜 맵)
+/// ```
+#[must_use]
+pub fn sample_link_map_group_bytes() -> Vec<u8> {
+    let shell = leak(build_link_shell_image());
+    let target = leak(build_link_target_image());
+    let entries = vec![
+        Spec::Image {
+            name: "100020501.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: shell,
+        },
+        Spec::Image {
+            name: "100020500.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: target,
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_link_shell_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "info",
+        ImgValue::Object(vec![("link", ImgValue::Int(100_020_500))]),
+    )]);
+    builder.finish()
+}
+
+fn build_link_target_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("VRLeft", ImgValue::Int(0)),
+                ("VRTop", ImgValue::Int(0)),
+                ("VRRight", ImgValue::Int(40)),
+                ("VRBottom", ImgValue::Int(30)),
+            ]),
+        ),
+        (
+            "foothold",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![(
+                    "0",
+                    ImgValue::Object(vec![(
+                        "1",
+                        ImgValue::Object(vec![
+                            ("x1", ImgValue::Int(0)),
+                            ("y1", ImgValue::Int(20)),
+                            ("x2", ImgValue::Int(40)),
+                            ("y2", ImgValue::Int(20)),
+                        ]),
+                    )]),
+                )]),
+            )]),
+        ),
+        (
+            "portal",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![
+                    ("pn", ImgValue::String("sp")),
+                    ("pt", ImgValue::Int(0)),
+                    ("x", ImgValue::Int(5)),
+                    ("y", ImgValue::Int(5)),
+                ]),
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
 fn build_map_image() -> Vec<u8> {
     let mut builder = ImgBuilder::new(KeyKind::Kms);
     builder.property(&[

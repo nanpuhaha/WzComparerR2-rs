@@ -373,10 +373,32 @@ impl MapData {
     }
 
     /// `info/link`가 가리키는 맵 이미지의 경로(`Map/Map{0..9}/<9자리>.img`).
+    ///
+    /// 문서를 `DATA/Map` 폴더로 연 경우의 경로다. 원본 `FindMapByID`는 `DATA` 루트 기준으로
+    /// `Map/Map/Map{0..9}/<9자리>.img`를 찾으므로, 실제로는 [`MapData::linked_image_candidates`]로
+    /// 문서 배치에 맞는 것을 고른다.
     #[must_use]
     pub fn linked_image_path(id: i32) -> String {
         let directory = id / 100_000_000;
         format!("Map/Map{directory}/{id:09}.img")
+    }
+
+    /// `info/link` 대상의 후보 경로(문서를 어디서 열었는지에 따라 앞부분이 다르다).
+    ///
+    /// 원본 `FindMapByID`는 WZ 루트(`DATA`) 기준 `Map/Map/Map{d}/<id>.img`를 찾는다. 우리 앱은
+    /// `DATA/Map` 폴더, 맵 그룹 폴더(`Map/Map/Map1`)를 문서 루트로 열 수도 있으므로 앞 조각을
+    /// 하나씩 떼어 본다(스프라이트 키 해석기와 같은 규칙 — ADR 0015 D4).
+    #[must_use]
+    pub fn linked_image_candidates(id: i32) -> Vec<String> {
+        let directory = id / 100_000_000;
+        let mut candidates = vec![
+            format!("Map/Map/Map{directory}/{id:09}.img"),
+            format!("Map/Map{directory}/{id:09}.img"),
+            format!("Map{directory}/{id:09}.img"),
+            format!("{id:09}.img"),
+        ];
+        candidates.dedup();
+        candidates
     }
 
     /// 배경 중 뒤쪽(층보다 먼저 그리는 것).
@@ -789,6 +811,20 @@ mod tests {
         assert_eq!(
             MapData::linked_image_path(999_999_999),
             "Map/Map9/999999999.img"
+        );
+    }
+
+    #[test]
+    fn linked_image_candidates_cover_every_document_root() {
+        // DATA 루트(원본 `FindMapByID`) · DATA/Map 폴더 · 맵 그룹 폴더 · 맵 이미지가 루트인 문서.
+        assert_eq!(
+            MapData::linked_image_candidates(100_020_500),
+            vec![
+                "Map/Map/Map1/100020500.img".to_owned(),
+                "Map/Map1/100020500.img".to_owned(),
+                "Map1/100020500.img".to_owned(),
+                "100020500.img".to_owned(),
+            ]
         );
     }
 }

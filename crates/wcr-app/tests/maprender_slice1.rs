@@ -217,6 +217,33 @@ fn toggles_camera_and_png_export() {
 }
 
 #[test]
+fn link_map_is_followed_when_document_root_is_a_map_group() {
+    // 맵 그룹 폴더(`DATA/Map/Map/Map1`)를 문서 루트로 열면 맵 이미지가 루트에 바로 있다.
+    // 이때 `info/link` 대상은 `100020500.img`처럼 이름만으로 찾아야 한다 — 예전에는
+    // `Map/Map1/...` 경로만 찾아 링크를 못 따라가고 빈 껍데기 맵을 그렸다.
+    let dir = std::env::temp_dir().join(format!("wcr-link-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("임시 폴더");
+    let path = dir.join("Map1.wz");
+    std::fs::write(&path, testkit::sample_link_map_group_bytes()).expect("픽스처 쓰기");
+
+    let mut state = AppState::empty();
+    state.open_path(&path).expect("픽스처 열기");
+    state.expand_all();
+    state.ensure_tree_rows();
+    let row = find_row(&state, "100020501.img").expect("링크 껍데기 맵");
+    state.select(&row);
+    state.refresh_maprender(&egui::Context::default(), (80.0, 60.0));
+
+    let data = state.maprender.data.as_ref().expect("맵 데이터");
+    assert_eq!(data.id, Some(100_020_500), "링크 대상을 읽어야 한다");
+    assert_eq!(data.footholds.len(), 1);
+    assert_eq!(data.portals.len(), 1);
+    let note = state.maprender.note.clone().unwrap_or_default();
+    assert!(note.contains("링크 100020500 (100020500.img)"), "{note}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn non_map_selection_clears_preview() {
     let (_fixture, path) = Fixture::map();
     let mut state = expanded_state(&path);

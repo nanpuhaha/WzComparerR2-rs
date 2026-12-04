@@ -71,7 +71,10 @@ pub struct MapCamera {
 }
 
 /// 확대 허용 범위(원본은 1.1^zoomLevel, 여기서는 연속 값).
-pub const MIN_ZOOM: f32 = 0.1;
+///
+/// 하한이 0.1이면 5830px 폭의 실제 맵(헤네시스)이 583px보다 좁은 패널에서 `fit_all`로도
+/// 다 들어오지 않는다(400px 패널은 0.069배가 필요하다). 그래서 0.02까지 허용한다.
+pub const MIN_ZOOM: f32 = 0.02;
 /// 확대 허용 범위.
 pub const MAX_ZOOM: f32 = 4.0;
 
@@ -359,7 +362,7 @@ struct FramePainter<'a> {
 impl FramePainter<'_> {
     fn draw(&mut self, data: &MapData, sprites: &mut dyn SpriteSource, options: &MapViewOptions) {
         if options.show_back {
-            for back in data.backs.iter().filter(|back| !back.is_front) {
+            for back in ordered_backs(data, false) {
                 if self.draw_back(back, sprites, options) {
                     self.stats.backs += 1;
                 }
@@ -392,7 +395,7 @@ impl FramePainter<'_> {
             }
         }
         if options.show_front {
-            for back in data.backs.iter().filter(|back| back.is_front) {
+            for back in ordered_backs(data, true) {
                 if self.draw_back(back, sprites, options) {
                     self.stats.fronts += 1;
                 }
@@ -528,9 +531,11 @@ impl FramePainter<'_> {
             .camera
             .world_to_screen(world_x.floor(), world_y.floor());
 
+        // 기준점은 뒤집힘도 반영한다(원본 `MeshBatcher.DrawItem`의 `FlipX` 기준점 =
+        // `(Width - Origin.X, Origin.Y)`). 배경도 `flip`이면 같은 규칙이다.
+        let (left, top) = self.sprite_topleft(screen_x, screen_y, &sprite, back.flip);
+
         // 타일 범위: 화면 사각형을 덮는 인덱스.
-        let left = screen_x - sprite.origin.0 as f32 * self.camera.zoom();
-        let top = screen_y - sprite.origin.1 as f32 * self.camera.zoom();
         let repeat_x = back.tile_mode.horizontal() && step_x > 0.0;
         let repeat_y = back.tile_mode.vertical() && step_y > 0.0;
         if !repeat_x && !repeat_y && !self.sprite_visible(left, top, &sprite) {
@@ -721,6 +726,20 @@ impl FramePainter<'_> {
             }
         }
     }
+}
+
+/// 배경을 그리는 순서 — 원본은 `Back`/`Front` 컨테이너를 각각 `(Z0, Z1)`로 정렬하고
+/// `Z0 = Index`, `Z1 = -1`이다(=`Index` 오름차순). 실제 데이터는 파일 순서와 `Index`가
+/// 다른 맵이 많아(샘플 425장 중 211장) 파일 순서로 그리면 겹치는 배경의 앞뒤가 뒤집힌다.
+/// 같은 `Index`는 파일 순서를 지킨다(안정 정렬).
+fn ordered_backs(data: &MapData, front: bool) -> Vec<&Back> {
+    let mut backs: Vec<&Back> = data
+        .backs
+        .iter()
+        .filter(|back| back.is_front == front)
+        .collect();
+    backs.sort_by_key(|back| back.index);
+    backs
 }
 
 /// 타일의 그리기 z(원본 `MeshItem.Z0` = 프레임의 `z`).
@@ -1063,6 +1082,117 @@ mod tests {
         assert_eq!(pixel(&image, 13, 13), [0, 255, 0, 255]);
         // 오브젝트만 있는 곳.
         assert_eq!(pixel(&image, 15, 15), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn backs_draw_in_index_order_not_file_order() {
+        // 실제 데이터는 `back` 노드 이름(=`Index`)이 파일 순서와 다른 맵이 많다
+        // (예: 0,1,2,5,4,6,7,3…). 원본은 컨테이너를 `Z0 = Index`로 정렬하므로 파일 순서가
+        // 아니라 Index 순서로 그린다 — 나중에 그린 배경이 위에 온다.
+        let mut map = empty_map();
+        let later = Back {
+            index: 1,
+            set: Some("bg".to_owned()),
+            no: Some("1".to_owned()),
+            x: 0,
+            y: 0,
+            rx: -100,
+            ry: -100,
+            alpha: 255,
+            ..Back::default()
+        };
+        map.backs.push(later); // 파일에서 먼저 나오지만 Index=1
+        let earlier = Back {
+            index: 0,
+            set: Some("bg".to_owned()),
+            no: Some("0".to_owned()),
+            rx: -100,
+            ry: -100,
+            alpha: 255,
+            ..Back::default()
+        };
+        map.backs.push(earlier);
+
+        let mut sprites = SolidSprites::default();
+        sprites.add("Map/Back/bg.img/back/0", [0, 0, 200, 255], (8, 8), (0, 0));
+        sprites.add("Map/Back/bg.img/back/1", [200, 0, 0, 255], (8, 8), (0, 0));
+        let camera = MapCamera::new((4.0, 4.0), 1.0, 8, 8, MapRect::new(0, 0, 8, 8));
+        let (image, stats) = render_map(&map, &camera, &mut sprites, &MapViewOptions::default());
+        assert_eq!(stats.backs, 2);
+        // Index=1(빨강)이 나중에 그려져 이긴다.
+        assert_eq!(pixel(&image, 2, 2), [200, 0, 0, 255]);
+    }
+
+    #[test]
+    fn flipped_back_uses_mirrored_origin() {
+        // 배경도 뒤집히면 기준점이 `(폭 - origin.x, origin.y)`가 된다
+        // (원본 `MeshBatcher.DrawItem`). 4×2 그림, origin (1,2), 위치 (20,20)이면
+        // 뒤집힌 왼쪽 = 20 - (4-1) = 17 (안 뒤집힌 왼쪽 = 19).
+        let mut map = empty_map();
+        let mut back = Back {
+            index: 0,
+            set: Some("bg".to_owned()),
+            no: Some("0".to_owned()),
+            x: 20,
+            y: 20,
+            rx: -100,
+            ry: -100,
+            alpha: 255,
+            flip: true,
+            ..Back::default()
+        };
+        back.is_front = false;
+        map.backs.push(back);
+        let mut sprites = SolidSprites::default();
+        sprites.add("Map/Back/bg.img/back/0", [200, 0, 0, 255], (4, 2), (1, 2));
+        let camera = MapCamera::new((20.0, 20.0), 1.0, 40, 40, MapRect::new(0, 0, 40, 40));
+        let (image, _) = render_map(&map, &camera, &mut sprites, &MapViewOptions::default());
+        assert_eq!(pixel(&image, 17, 18), [200, 0, 0, 255]);
+        assert_eq!(pixel(&image, 16, 18), [0, 0, 0, 0]);
+        // 뒤집지 않았을 때의 자리(19..22)는 비어 있어야 한다.
+        assert_eq!(pixel(&image, 22, 18), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn flipped_back_tiling_covers_screen_leftwards() {
+        // 뒤집힌 배경의 타일도 뒤집힌 기준점을 따라 왼쪽으로 이어진다(화면을 빈틈없이 덮는다).
+        let mut map = empty_map();
+        map.backs.push(Back {
+            index: 0,
+            set: Some("bg".to_owned()),
+            no: Some("0".to_owned()),
+            x: 0,
+            y: 0,
+            cx: 4,
+            cy: 0,
+            rx: -100,
+            ry: -100,
+            tile_mode: TileMode::HORIZONTAL,
+            alpha: 255,
+            flip: true,
+            ..Back::default()
+        });
+        let mut sprites = SolidSprites::default();
+        sprites.add("Map/Back/bg.img/back/0", [10, 20, 30, 255], (4, 4), (0, 0));
+        let camera = MapCamera::new((20.0, 2.0), 1.0, 40, 10, MapRect::new(0, 0, 40, 10));
+        let (image, stats) = render_map(&map, &camera, &mut sprites, &MapViewOptions::default());
+        assert_eq!(stats.backs, 1);
+        for x in 0..40 {
+            assert_eq!(pixel(&image, x, 4), [10, 20, 30, 255], "x={x}");
+        }
+    }
+
+    #[test]
+    fn fit_all_keeps_whole_large_map_visible_in_narrow_viewport() {
+        // 헤네시스(VR 370,-1100 ~ 6200,664 = 5830×1764)를 400×240 패널에 넣으려면 0.0686배가
+        // 필요하다. 배율 하한이 0.1이면 `맞춤`인데도 지도 양옆이 잘린다.
+        let world = MapRect::new(370, -1100, 6200, 664);
+        let camera = MapCamera::fit_all(world, 400, 240);
+        assert!(camera.zoom() < 0.1, "배율 {}", camera.zoom());
+        let (left, top) = camera.world_to_screen(370.0, -1100.0);
+        let (right, bottom) = camera.world_to_screen(6200.0, 664.0);
+        assert!(left >= -1.0 && top >= -1.0, "{left},{top}");
+        assert!(right <= 401.0 && bottom <= 241.0, "{right},{bottom}");
     }
 
     #[test]
