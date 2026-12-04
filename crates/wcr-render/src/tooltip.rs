@@ -30,6 +30,15 @@ const REQ_DISABLED: Color = Color::rgb(120, 120, 120);
 /// 요구 라벨 색.
 const REQ_LABEL: Color = Color::rgb(200, 200, 200);
 
+/// 이미지 한 변 최대 크기(과도한 할당·오버플로 방지).
+const MAX_IMAGE_SIDE: u32 = 4096;
+/// 이미지 총 픽셀 상한(64 MiB RGBA8).
+const MAX_IMAGE_PIXELS: usize = 4096 * 4096;
+/// `enlarge_nearest` 배율 상한.
+const MAX_ENLARGE_FACTOR: u32 = 64;
+/// 툴팁 카드 최대 높이.
+const MAX_CARD_HEIGHT: u32 = 8192;
+
 /// RGBA8 이미지.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rgba8Image {
@@ -42,13 +51,22 @@ pub struct Rgba8Image {
 }
 
 impl Rgba8Image {
-    /// 투명 이미지.
+    /// 투명 이미지(비정상 크기는 안전 상한으로 클램프한다).
     #[must_use]
     pub fn new(width: u32, height: u32) -> Self {
+        let width = width.min(MAX_IMAGE_SIDE);
+        let mut height = height.min(MAX_IMAGE_SIDE);
+        if width > 0 {
+            let max_height = (MAX_IMAGE_PIXELS / width as usize) as u32;
+            height = height.min(max_height);
+        }
+        let byte_len = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
         Self {
             width,
             height,
-            pixels: vec![0; width as usize * height as usize * 4],
+            pixels: vec![0; byte_len],
         }
     }
 
@@ -73,31 +91,58 @@ impl Rgba8Image {
         wcr_core::encode_rgba8(self.width, self.height, &self.pixels)
     }
 
+    /// 스트레이트(비프리멀티플라이드) 알파 Porter-Duff over 합성.
     fn blend(&mut self, x: i32, y: i32, color: Color, coverage: f32) {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
             return;
         }
-        let alpha = (f32::from(color.a) * coverage.clamp(0.0, 1.0)).round() as u32;
-        if alpha == 0 {
+        let src_a = (f32::from(color.a) * coverage.clamp(0.0, 1.0)).round() as u32;
+        if src_a == 0 {
             return;
         }
         let index = (y as usize * self.width as usize + x as usize) * 4;
         let Some(pixel) = self.pixels.get_mut(index..index + 4) else {
             return;
         };
+        let dst_a = u32::from(pixel[3]);
+        if src_a == 255 || dst_a == 0 {
+            pixel[0] = color.r;
+            pixel[1] = color.g;
+            pixel[2] = color.b;
+            pixel[3] = src_a as u8;
+            return;
+        }
+        let inv_src_a = 255 - src_a;
+        let src_weight = src_a * 255;
+        let dst_weight = dst_a * inv_src_a;
+        let out_a_num = src_weight + dst_weight;
+        if out_a_num == 0 {
+            return;
+        }
         let src = [u32::from(color.r), u32::from(color.g), u32::from(color.b)];
         for channel in 0..3 {
             let dst = u32::from(pixel[channel]);
-            pixel[channel] = ((src[channel] * alpha + dst * (255 - alpha)) / 255) as u8;
+            pixel[channel] =
+                ((src[channel] * src_weight + dst * dst_weight + out_a_num / 2) / out_a_num) as u8;
         }
-        let dst_alpha = u32::from(pixel[3]);
-        pixel[3] = (alpha + dst_alpha * (255 - alpha) / 255) as u8;
+        pixel[3] = ((out_a_num + 127) / 255) as u8;
     }
 
     /// 단색 사각형(알파 합성).
     pub fn fill_rect(&mut self, x: i32, y: i32, width: u32, height: u32, color: Color) {
-        for py in y..y + height as i32 {
-            for px in x..x + width as i32 {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = x
+            .saturating_add(i32::try_from(width).unwrap_or(i32::MAX))
+            .min(self.width as i32);
+        let y1 = y
+            .saturating_add(i32::try_from(height).unwrap_or(i32::MAX))
+            .min(self.height as i32);
+        for py in y0..y1 {
+            for px in x0..x1 {
                 self.blend(px, py, color, 1.0);
             }
         }
@@ -119,8 +164,8 @@ impl Rgba8Image {
                     continue;
                 }
                 self.blend(
-                    x + sx as i32,
-                    y + sy as i32,
+                    x.saturating_add(i32::try_from(sx).unwrap_or(i32::MAX)),
+                    y.saturating_add(i32::try_from(sy).unwrap_or(i32::MAX)),
                     Color { r, g, b, a: 255 },
                     f32::from(a) / 255.0,
                 );
@@ -133,7 +178,12 @@ impl Rgba8Image {
     /// 보간하지 않고 같은 픽셀을 복제한다(픽셀 아트가 뭉개지지 않는다).
     #[must_use]
     pub fn enlarge_nearest(&self, factor: u32) -> Self {
-        let factor = factor.max(1);
+        if self.width == 0 || self.height == 0 {
+            return Self::new(0, 0);
+        }
+        let max_w_factor = (MAX_IMAGE_SIDE / self.width).max(1);
+        let max_h_factor = (MAX_IMAGE_SIDE / self.height).max(1);
+        let factor = factor.clamp(1, MAX_ENLARGE_FACTOR.min(max_w_factor).min(max_h_factor));
         let width = self.width.saturating_mul(factor);
         let height = self.height.saturating_mul(factor);
         let mut out = Self::new(width, height);
@@ -144,12 +194,16 @@ impl Rgba8Image {
                     continue;
                 };
                 for dy in 0..factor {
+                    let out_y = y as usize * factor as usize + dy as usize;
+                    if out_y >= out.height as usize {
+                        continue;
+                    }
                     for dx in 0..factor {
-                        let target = ((y as usize * factor as usize + dy as usize)
-                            * width as usize
-                            + x as usize * factor as usize
-                            + dx as usize)
-                            * 4;
+                        let out_x = x as usize * factor as usize + dx as usize;
+                        if out_x >= out.width as usize {
+                            continue;
+                        }
+                        let target = (out_y * out.width as usize + out_x) * 4;
                         if let Some(slot) = out.pixels.get_mut(target..target + 4) {
                             slot.copy_from_slice(pixel);
                         }
@@ -161,13 +215,30 @@ impl Rgba8Image {
     }
 
     fn stroke_rect(&mut self, x: i32, y: i32, width: u32, height: u32, color: Color) {
-        for px in x..x + width as i32 {
-            self.blend(px, y, color, 1.0);
-            self.blend(px, y + height as i32 - 1, color, 1.0);
+        if width == 0 || height == 0 || self.width == 0 || self.height == 0 {
+            return;
         }
-        for py in y..y + height as i32 {
+        let right = x
+            .saturating_add(i32::try_from(width).unwrap_or(i32::MAX))
+            .saturating_sub(1);
+        let bottom = y
+            .saturating_add(i32::try_from(height).unwrap_or(i32::MAX))
+            .saturating_sub(1);
+        let x0 = x.max(0);
+        let x1 = right.min(self.width as i32 - 1);
+        for px in x0..=x1 {
+            self.blend(px, y, color, 1.0);
+            if bottom != y {
+                self.blend(px, bottom, color, 1.0);
+            }
+        }
+        let y0 = y.saturating_add(1).max(0);
+        let y1 = bottom.saturating_sub(1).min(self.height as i32 - 1);
+        for py in y0..=y1 {
             self.blend(x, py, color, 1.0);
-            self.blend(x + width as i32 - 1, py, color, 1.0);
+            if right != x {
+                self.blend(right, py, color, 1.0);
+            }
         }
     }
 }
@@ -251,6 +322,18 @@ pub struct PaintOptions {
     pub frame: FrameStyle,
 }
 
+impl PaintOptions {
+    /// 카드 메타데이터(장비 등급 테두리 등)에 맞춘 기본 옵션.
+    #[must_use]
+    pub fn for_card(card: &TooltipCard) -> Self {
+        let frame = card.grade.map(FrameStyle::for_grade).unwrap_or_default();
+        Self {
+            frame,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for PaintOptions {
     fn default() -> Self {
         Self {
@@ -262,6 +345,11 @@ impl Default for PaintOptions {
     }
 }
 
+struct PreparedBlock {
+    lines: Vec<Vec<(String, Color)>>,
+    height: u32,
+}
+
 /// 카드 한 장을 그린다.
 #[must_use]
 pub fn paint_card(
@@ -269,45 +357,69 @@ pub fn paint_card(
     glyphs: &dyn GlyphSource,
     options: &PaintOptions,
 ) -> Rgba8Image {
-    let width = if card.width == 0 {
-        options.width
+    let card_width = if card.width == 0 {
+        CARD_WIDTH
     } else {
         card.width
     };
-    let width = options.width.min(width.max(1));
+    let option_width = if options.width == 0 {
+        CARD_WIDTH
+    } else {
+        options.width
+    };
+    let width = option_width.min(card_width).clamp(1, MAX_IMAGE_SIDE);
 
-    // 1패스: 높이 계산.
+    let frame = if options.frame == FrameStyle::default() {
+        card.grade
+            .map(FrameStyle::for_grade)
+            .unwrap_or(options.frame)
+    } else {
+        options.frame
+    };
+
+    // 1패스: 줄 접기와 높이 계산을 한 번만 수행한다.
+    let mut prepared = Vec::with_capacity(card.blocks.len());
     let mut height: u32 = 9; // 위 여백
     for block in &card.blocks {
-        height += block_height(block, glyphs, options, width);
+        let lines = block_lines(block, glyphs, options, width);
+        let block_h = prepared_block_height(block, lines.len(), width);
+        height = height.saturating_add(block_h);
+        prepared.push(PreparedBlock {
+            lines,
+            height: block_h,
+        });
     }
-    height += 9; // 아래 여백
-    height = height.max(20);
+    height = height.saturating_add(9).clamp(20, MAX_CARD_HEIGHT);
 
     let mut image = Rgba8Image::new(width, height);
-    image.fill_rect_over(0, 0, width, height, options.frame.background);
+    let draw_w = image.width;
+    let draw_h = image.height;
+    image.fill_rect_over(0, 0, draw_w, draw_h, frame.background);
     // 바깥 테두리 → 안쪽 밝은 테두리 → 모서리 강조(원본 프레임 텍스처의 3겹 근사).
-    image.stroke_rect(0, 0, width, height, options.frame.border);
-    if width > 2 && height > 2 {
-        image.stroke_rect(1, 1, width - 2, height - 2, options.frame.inner);
+    image.stroke_rect(0, 0, draw_w, draw_h, frame.border);
+    if draw_w > 2 && draw_h > 2 {
+        image.stroke_rect(1, 1, draw_w - 2, draw_h - 2, frame.inner);
     }
-    if options.frame.corners && width > 4 && height > 4 {
+    if frame.corners && draw_w > 4 && draw_h > 4 {
         for (x, y) in [
             (1_i32, 1_i32),
-            (width as i32 - 2, 1),
-            (1, height as i32 - 2),
-            (width as i32 - 2, height as i32 - 2),
+            (draw_w as i32 - 2, 1),
+            (1, draw_h as i32 - 2),
+            (draw_w as i32 - 2, draw_h as i32 - 2),
         ] {
-            image.fill_rect(x, y, 1, 1, options.frame.border);
+            image.fill_rect(x, y, 1, 1, frame.border);
         }
     }
 
-    // 2패스: 그리기.
+    // 2패스: 미리 계산한 줄·높이로 그린다.
     let mut y: i32 = 9;
-    for block in &card.blocks {
-        let block_height = block_height(block, glyphs, options, width) as i32;
-        paint_block(&mut image, block, y, width, glyphs, options);
-        y += block_height;
+    let max_y = image.height as i32;
+    for (block, prep) in card.blocks.iter().zip(&prepared) {
+        if y >= max_y {
+            break;
+        }
+        paint_block(&mut image, block, prep, y, draw_w, glyphs, options);
+        y = y.saturating_add(i32::try_from(prep.height).unwrap_or(i32::MAX));
     }
     image
 }
@@ -350,36 +462,40 @@ fn block_lines(
 }
 
 fn text_block_height(lines: usize) -> u32 {
-    lines.max(1) as u32 * LINE_HEIGHT
+    let count = u32::try_from(lines.max(1)).unwrap_or(u32::MAX);
+    count.saturating_mul(LINE_HEIGHT)
 }
 
-fn block_height(
-    block: &CardBlock,
-    glyphs: &dyn GlyphSource,
-    options: &PaintOptions,
-    width: u32,
-) -> u32 {
+fn clamped_portrait_size(
+    image: Option<&wcr_core::chara::tooltip::IconImage>,
+    max_width: u32,
+    max_height: u32,
+    card_width: u32,
+) -> (u32, u32) {
+    let safe_w = max_width.min(inner_width(card_width) as u32);
+    let safe_h = max_height.min(MAX_CARD_HEIGHT.saturating_sub(32));
+    portrait_size(image, safe_w, safe_h)
+}
+
+fn prepared_block_height(block: &CardBlock, lines_len: usize, width: u32) -> u32 {
     match block {
-        CardBlock::Title { .. } => {
-            let lines = block_lines(block, glyphs, options, width).len();
-            TITLE_HEIGHT.max(text_block_height(lines) + 8)
-        }
+        CardBlock::Title { .. } => TITLE_HEIGHT.max(text_block_height(lines_len).saturating_add(8)),
         CardBlock::Centered { .. }
         | CardBlock::Line { .. }
         | CardBlock::Spans { .. }
         | CardBlock::Section { .. }
-        | CardBlock::Job { .. } => {
-            text_block_height(block_lines(block, glyphs, options, width).len())
-        }
+        | CardBlock::Job { .. } => text_block_height(lines_len),
         CardBlock::Row { .. } => LINE_HEIGHT,
         CardBlock::Portrait {
             image,
             max_width,
             max_height,
-        } => portrait_size(image.as_ref(), *max_width, *max_height).1 + 8,
+        } => clamped_portrait_size(image.as_ref(), *max_width, *max_height, width)
+            .1
+            .saturating_add(8),
         CardBlock::Divider => 1,
-        CardBlock::Spacer { height } => *height,
-        CardBlock::Stars { total, .. } => total.div_ceil(15).max(1) * 18,
+        CardBlock::Spacer { height } => (*height).min(MAX_CARD_HEIGHT),
+        CardBlock::Stars { total, .. } => total.div_ceil(15).max(1).saturating_mul(18),
         CardBlock::Hero { .. } => HERO_HEIGHT,
     }
 }
@@ -387,6 +503,7 @@ fn block_height(
 fn paint_block(
     image: &mut Rgba8Image,
     block: &CardBlock,
+    prepared: &PreparedBlock,
     y: i32,
     width: u32,
     glyphs: &dyn GlyphSource,
@@ -405,15 +522,21 @@ fn paint_block(
             } else {
                 options.font_size
             };
-            let lines = block_lines(block, glyphs, options, width);
-            let total_h = block_height(block, glyphs, options, width) as i32;
-            let text_h = total_h.min(LINE_HEIGHT as i32 * lines.len().max(1) as i32);
+            let total_h = i32::try_from(prepared.height).unwrap_or(i32::MAX);
+            let lines_h =
+                i32::try_from(text_block_height(prepared.lines.len())).unwrap_or(i32::MAX);
+            let text_h = total_h.min(lines_h);
             let mut line_top = y
-                + ((total_h - text_h) / 2).max(0)
-                + ((LINE_HEIGHT as f32 - glyphs.line_height(size)) / 2.0)
-                    .round()
-                    .max(0.0) as i32;
-            for spans in lines {
+                .saturating_add(((total_h - text_h) / 2).max(0))
+                .saturating_add(
+                    ((LINE_HEIGHT as f32 - glyphs.line_height(size)) / 2.0)
+                        .round()
+                        .max(0.0) as i32,
+                );
+            for spans in &prepared.lines {
+                if line_top >= image.height as i32 {
+                    break;
+                }
                 let total: f32 = spans
                     .iter()
                     .map(|(text, _)| glyphs.measure(text, size))
@@ -423,38 +546,40 @@ fn paint_block(
                 } else {
                     PADDING_X as i32
                 };
-                for (text, color) in &spans {
+                for (text, color) in spans {
                     glyphs.draw(image, x, line_top, text, size, *color);
-                    x += glyphs.measure(text, size).ceil() as i32;
+                    x = x.saturating_add(glyphs.measure(text, size).ceil() as i32);
                 }
-                line_top += LINE_HEIGHT as i32;
+                line_top = line_top.saturating_add(LINE_HEIGHT as i32);
             }
         }
         CardBlock::Row { left, right } => {
             let size = options.font_size;
-            let top = y
-                + ((LINE_HEIGHT as f32 - glyphs.line_height(size)) / 2.0)
+            let top = y.saturating_add(
+                ((LINE_HEIGHT as f32 - glyphs.line_height(size)) / 2.0)
                     .round()
-                    .max(0.0) as i32;
+                    .max(0.0) as i32,
+            );
+            let right = compact_spans(right, glyphs, size, inner_width(width));
             let right_width: f32 = right
                 .iter()
                 .map(|(text, _)| glyphs.measure(text, size))
                 .sum();
             let right_x =
                 (width as f32 - PADDING_X as f32 - right_width).max(PADDING_X as f32) as i32;
-            // 왼쪽 칸은 오른쪽 칸을 **칩범하지 않는다** — 원본 `SetItemTooltipRender`은
+            // 왼쪽 칸은 오른쪽 칸을 침범하지 않는다 — 원본 `SetItemTooltipRender`은
             // `Compact`(끝에 `..`)로 잘라 오른쪽 칸 앞에 갖다 놓는다.
             let available = (right_x - PADDING_X as i32 - 4).max(0) as f32;
             let left = compact_spans(left, glyphs, size, available);
             let mut x = PADDING_X as i32;
             for (text, color) in &left {
                 glyphs.draw(image, x, top, text, size, *color);
-                x += glyphs.measure(text, size).ceil() as i32;
+                x = x.saturating_add(glyphs.measure(text, size).ceil() as i32);
             }
             let mut right_x = right_x;
-            for (text, color) in right {
+            for (text, color) in &right {
                 glyphs.draw(image, right_x, top, text, size, *color);
-                right_x += glyphs.measure(text, size).ceil() as i32;
+                right_x = right_x.saturating_add(glyphs.measure(text, size).ceil() as i32);
             }
         }
         CardBlock::Portrait {
@@ -465,14 +590,16 @@ fn paint_block(
             if let Some(icon) = portrait
                 && !icon.is_empty()
             {
-                let (draw_width, draw_height) = portrait_size(Some(icon), *max_width, *max_height);
+                let (draw_width, draw_height) =
+                    clamped_portrait_size(Some(icon), *max_width, *max_height, width);
                 let x = PADDING_X as i32
                     + ((inner_width(width) as u32).saturating_sub(draw_width) / 2) as i32;
-                blit_icon(image, icon, x, y + 4, draw_width, draw_height);
+                blit_icon(image, icon, x, y.saturating_add(4), draw_width, draw_height);
             }
         }
         CardBlock::Divider => {
-            for x in (PADDING_X as i32..width as i32 - PADDING_X as i32).step_by(2) {
+            let end = (width as i32 - PADDING_X as i32).max(PADDING_X as i32);
+            for x in (PADDING_X as i32..end).step_by(2) {
                 image.fill_rect(x, y, 1, 1, DIVIDER);
             }
         }
@@ -481,42 +608,40 @@ fn paint_block(
             let size = options.font_size;
             let mut row_top = y;
             let mut remaining = *total;
-            let mut index = 0;
-            while remaining > 0 {
+            let mut index = 0_u32;
+            while remaining > 0 && row_top < image.height as i32 {
                 let count = remaining.min(15);
                 let mut x = PADDING_X as i32;
                 for slot in 0..count {
-                    let text = if index + slot < *filled { "★" } else { "☆" };
+                    let text = if index.saturating_add(slot) < *filled {
+                        "★"
+                    } else {
+                        "☆"
+                    };
                     glyphs.draw(image, x, row_top, text, size, ORANGE_BRIGHT);
-                    x += 12;
+                    x = x.saturating_add(12);
                 }
                 remaining -= count;
-                index += count;
-                row_top += 18;
+                index = index.saturating_add(count);
+                row_top = row_top.saturating_add(18);
             }
         }
         CardBlock::Hero { icon, req } => {
             if let Some(icon) = icon
                 && !icon.is_empty()
             {
-                let scale = icon.scale.max(1);
                 let max_side = 68_u32;
-                let mut draw_width = icon.width.saturating_mul(scale);
-                let mut draw_height = icon.height.saturating_mul(scale);
-                if draw_width > max_side || draw_height > max_side {
-                    draw_width = draw_width.min(max_side);
-                    draw_height = draw_height.min(max_side);
-                }
+                let (draw_width, draw_height) = portrait_size(Some(icon), max_side, max_side);
                 blit_icon(
                     image,
                     icon,
                     PADDING_X as i32,
-                    y + 8,
+                    y.saturating_add(8),
                     draw_width,
                     draw_height,
                 );
             }
-            draw_req(image, req, 97, y + 56, glyphs, options);
+            draw_req(image, req, 97, y.saturating_add(56), glyphs, options);
         }
     }
 }
@@ -533,14 +658,15 @@ fn portrait_size(
     if image.is_empty() || max_width == 0 || max_height == 0 {
         return (0, 0);
     }
-    let scale = image.scale.max(1);
-    let width = image.width.saturating_mul(scale);
-    let height = image.height.saturating_mul(scale);
-    let factor = (max_width as f64 / width as f64).min(max_height as f64 / height as f64);
-    let factor = factor.min(1.0);
+    let scale = f64::from(image.scale.max(1));
+    let width = f64::from(image.width) * scale;
+    let height = f64::from(image.height) * scale;
+    let factor = (f64::from(max_width) / width)
+        .min(f64::from(max_height) / height)
+        .min(1.0);
     (
-        ((width as f64 * factor) as u32).max(1),
-        ((height as f64 * factor) as u32).max(1),
+        ((width * factor).round() as u32).clamp(1, max_width),
+        ((height * factor).round() as u32).clamp(1, max_height),
     )
 }
 
@@ -623,7 +749,7 @@ fn push_char(line: &mut Vec<(String, Color)>, ch: char, color: Color) {
     }
 }
 
-/// 왼쪽 칸을 `max_width`에 맞게 줄인다 — 원본 GDI+ `Compact`처럼 끝에 `..`을 붙인다.
+/// 칸을 `max_width`에 맞게 줄인다 — 원본 GDI+ `Compact`처럼 끝에 `..`을 붙인다.
 ///
 /// 두 칸 줄(Row)은 접지 않으므로, 이름이 길면 오른쪽 분류 칸과 겹쳐 둘 다 읽을 수 없게 된다.
 fn compact_spans(
@@ -633,6 +759,9 @@ fn compact_spans(
     max_width: f32,
 ) -> Vec<(String, Color)> {
     const ELLIPSIS: &str = "..";
+    if max_width <= 0.0 || spans.is_empty() {
+        return Vec::new();
+    }
     let total: f32 = spans
         .iter()
         .map(|(text, _)| glyphs.measure(text, size))
@@ -640,7 +769,11 @@ fn compact_spans(
     if total <= max_width {
         return spans.to_vec();
     }
-    let budget = (max_width - glyphs.measure(ELLIPSIS, size)).max(0.0);
+    let ellipsis_width = glyphs.measure(ELLIPSIS, size);
+    if max_width < ellipsis_width {
+        return Vec::new();
+    }
+    let budget = max_width - ellipsis_width;
     let mut out: Vec<(String, Color)> = Vec::new();
     let mut used = 0.0_f32;
     'spans: for (text, color) in spans {
@@ -658,11 +791,19 @@ fn compact_spans(
             piece.push(ch);
             used += width;
         }
-        out.push((piece, *color));
+        if !piece.is_empty() {
+            out.push((piece, *color));
+        }
     }
     match out.last_mut() {
         Some(last) => last.0.push_str(ELLIPSIS),
-        None => out.push((ELLIPSIS.to_owned(), MUTED_COLOR)),
+        None => {
+            let color = spans
+                .iter()
+                .find(|(text, _)| !text.is_empty())
+                .map_or(MUTED_COLOR, |(_, color)| *color);
+            out.push((ELLIPSIS.to_owned(), color));
+        }
     }
     out
 }
@@ -688,8 +829,8 @@ fn blit_icon(
                 continue;
             }
             image.blend(
-                x + dx as i32,
-                y + dy as i32,
+                x.saturating_add(i32::try_from(dx).unwrap_or(i32::MAX)),
+                y.saturating_add(i32::try_from(dy).unwrap_or(i32::MAX)),
                 Color {
                     r: pixel[0],
                     g: pixel[1],
@@ -1077,5 +1218,159 @@ mod tests {
         let mut doc = Document::new();
         doc.push_text("hello", wcr_core::tooltip::Color::WHITE);
         assert_eq!(doc.plain_text(), "hello");
+    }
+
+    #[test]
+    fn straight_alpha_background_is_not_double_premultiplied() {
+        let image = paint_card(
+            &TooltipCard::new(),
+            &StubGlyphSource,
+            &PaintOptions::default(),
+        );
+        // 배경은 스트레이트 RGBA(0, 51, 85, 204)로 유지되어야 한다.
+        assert_eq!(image.pixel(5, 5), Some([0, 51, 85, 204]));
+    }
+
+    #[test]
+    fn zero_option_width_and_extreme_block_sizes_do_not_panic() {
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::Spacer { height: u32::MAX });
+        card.blocks.push(CardBlock::Stars {
+            filled: u32::MAX,
+            total: u32::MAX,
+        });
+        card.blocks.push(CardBlock::Portrait {
+            image: Some(IconImage {
+                width: 4,
+                height: 2,
+                scale: u32::MAX,
+                rgba: [0, 255, 0, 255].repeat(8),
+                alt: "극단".to_owned(),
+            }),
+            max_width: u32::MAX,
+            max_height: u32::MAX,
+        });
+
+        let options = PaintOptions {
+            width: 0,
+            ..PaintOptions::default()
+        };
+        let image = paint_card(&card, &StubGlyphSource, &options);
+        assert!(image.width > 0 && image.height > 0);
+        assert!(image.to_png().is_ok());
+
+        let tiny = Rgba8Image::new(2, 2);
+        let enlarged = tiny.enlarge_nearest(u32::MAX);
+        assert!(enlarged.width > 0 && enlarged.height > 0);
+        assert_eq!(
+            enlarged.pixels.len(),
+            enlarged.width as usize * enlarged.height as usize * 4
+        );
+    }
+
+    #[test]
+    fn row_full_width_right_does_not_overlap_or_overwrite_border() {
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::Row {
+            left: vec![(
+                "왼쪽이름".to_owned(),
+                wcr_core::tooltip::Color::rgb(255, 0, 0),
+            )],
+            right: vec![(
+                "오른쪽긴분류문자열".repeat(8),
+                wcr_core::tooltip::Color::rgb(0, 0, 255),
+            )],
+        });
+        let options = PaintOptions::default();
+        let image = paint_card(&card, &StubGlyphSource, &options);
+        // 오른쪽 테두리가 덮어쓰이지 않는다.
+        let border = options.frame.border;
+        assert_eq!(
+            image.pixel(image.width - 1, 14),
+            Some([border.r, border.g, border.b, border.a])
+        );
+        // 공간이 없을 때 왼쪽 ".."이 오른쪽 텍스트 위에 겹쳐 그려지지 않는다.
+        for y in 0..image.height {
+            for x in 0..image.width {
+                let Some([r, g, b, a]) = image.pixel(x, y) else {
+                    continue;
+                };
+                assert!(
+                    !(a > 200 && r > 200 && g < 60 && b < 60),
+                    "공간이 없는 왼쪽 칸이 ({x}, {y})에 그려졌다"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wide_portrait_respects_card_border_and_aspect_ratio() {
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::Portrait {
+            image: Some(IconImage {
+                width: 400,
+                height: 40,
+                scale: 1,
+                rgba: [0, 255, 0, 255].repeat(400 * 40),
+                alt: "넓은초상".to_owned(),
+            }),
+            max_width: 400,
+            max_height: 200,
+        });
+        let options = PaintOptions::default();
+        let image = paint_card(&card, &StubGlyphSource, &options);
+        let border = options.frame.border;
+        assert_eq!(
+            image.pixel(image.width - 1, 20),
+            Some([border.r, border.g, border.b, border.a]),
+            "넓은 초상이 오른쪽 테두리를 덮어썼다"
+        );
+        assert_eq!(
+            image.pixel(0, 20),
+            Some([border.r, border.g, border.b, border.a]),
+            "넓은 초상이 왼쪽 테두리를 덮어썼다"
+        );
+    }
+
+    #[test]
+    fn card_grade_applies_frame_border_automatically() {
+        use wcr_core::chara::GearGrade;
+        let mut card = TooltipCard::new();
+        card.grade = Some(GearGrade::S);
+        let expected = super::FrameStyle::for_grade(GearGrade::S).border;
+
+        let by_default = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        assert_eq!(
+            by_default.pixel(0, 0),
+            Some([expected.r, expected.g, expected.b, expected.a])
+        );
+
+        let by_for_card = paint_card(&card, &StubGlyphSource, &PaintOptions::for_card(&card));
+        assert_eq!(
+            by_for_card.pixel(0, 0),
+            Some([expected.r, expected.g, expected.b, expected.a])
+        );
+    }
+
+    #[test]
+    fn hero_large_nonsquare_icon_preserves_aspect_ratio() {
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::Hero {
+            icon: Some(IconImage {
+                width: 100,
+                height: 20,
+                scale: 1,
+                rgba: [255, 0, 0, 255].repeat(2000),
+                alt: "긴아이콘".to_owned(),
+            }),
+            req: ReqStats::default(),
+        });
+        let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        // 100x20 -> 68x14로 비율 유지. y = 9 + 8 + 20 지점은 아이콘 아래여야 한다.
+        let below = image.pixel(13, 9 + 8 + 20).expect("pixel");
+        assert!(
+            !(below[0] > 200 && below[1] < 60 && below[2] < 60),
+            "비율이 찌그러져 세로로 20px 이상 그려졌다: {below:?}"
+        );
     }
 }
