@@ -17,7 +17,9 @@
 //!   기본색.
 //! * `\n`은 줄바꿈, `\r`은 무시, `\c`는 무시, `\\`는 역슬래시.
 //! * 값 계산은 `Calculator`의 부분집합: 숫자·`x`(레벨)·`+ - * /`·괄호·`u`(올림)·`d`(내림)·
-//!   `min`·`logN`.
+//!   `min`·`logN`. 식 끝의 짝 없는 닫는 괄호는 원본처럼 무시한다.
+//! * 값 해석에 실패한 토큰이 마크업 태그(`#c`·`#k`·`#$x`·`#fc…`)면 **원문을 남긴다** —
+//!   지우면 색이 사라지고 남은 `#`이 다음 문장까지 물든다.
 //! * `cooltimeMS`는 초 단위 소수 2자리, `…PerM`은 `%` 소수 1자리(옵션).
 //!
 //! # 원본과 다른 점(의도)
@@ -152,10 +154,12 @@ pub fn substitute(
             continue;
         }
         let token: String = chars[token_start..token_end].iter().collect();
-        if let Some(value) = resolve_longest(&token, source, options) {
-            let percent = chars.get(token_end) == Some(&'%');
+        if let Some((value, matched)) = resolve_longest(&token, source, options) {
+            // 원본은 **맞은 접두까지만** 소비한다(`#x2`는 `x` 뒤의 `2`를 남긴다).
+            let after = token_start + matched;
+            let percent = chars.get(after) == Some(&'%');
             let _ = write!(out, "#c{value}{}#", if percent { "%" } else { "" });
-            index = token_end + usize::from(percent);
+            index = after + usize::from(percent);
             continue;
         }
         // 전역 변수(`comboConAran` → `aranComboCon`).
@@ -168,21 +172,37 @@ pub fn substitute(
                 |value| format_value(value, "aranComboCon", options),
             );
             let _ = write!(out, "#c{value}#");
+        } else if let Some(end) = markup_tag_end(&chars, index) {
+            // 해석하지 못한 토큰이 **마크업 태그**면 원문을 남긴다(원본 `SummaryParser`의
+            // `#c`/`#$g`/`#$x`/`#fc…`/`#k` 분기). 이걸 지우면 색이 사라지고, 남은 `#`이
+            // 마크업 파서에서 색을 밀어 넣어 **뒤 문장까지 물든다**(실데이터 5,333건).
+            // `#` 한 글자만 소비하는 경우(형식이 깨진 `#fc`)는 아무것도 남기지 않는다.
+            if end > index + 1 {
+                out.extend(chars[index..end].iter());
+            }
+            index = end;
+            continue;
         } else if token.chars().all(|ch| ch.is_ascii_digit()) {
             // 해석하지 못한 숫자 토큰은 그대로 둔다(원본과 같다).
             out.push_str(&token);
         }
         index = token_end;
     }
-    let text = out.replace('\t', "");
-    text.trim_end_matches(['\r', '\n']).to_owned()
+    let mut text = out.replace('\t', "");
+    // 원본 `Regex.Replace(…, @"(\\r|\\n)+$", "")` — 끝의 **이스케이프** 개행(`\r`·`\n` 두 글자)을
+    // 지운다. 실제 개행 문자는 남긴다(원본도 남긴다 — 마크업이 줄바꿈으로 쓴다).
+    while text.ends_with("\\r") || text.ends_with("\\n") {
+        text.truncate(text.len() - 2);
+    }
+    text
 }
 
+/// 가장 긴 해석 가능한 접두의 (값, 접두 길이).
 fn resolve_longest(
     token: &str,
     source: Option<&dyn SkillPropertySource>,
     options: SummaryOptions,
-) -> Option<String> {
+) -> Option<(String, usize)> {
     let source = source?;
     for length in (1..=token.len()).rev() {
         if !token.is_char_boundary(length) {
@@ -200,10 +220,45 @@ fn resolve_longest(
                     }
                 }
             };
-            return Some(value);
+            return Some((value, length));
         }
     }
     None
+}
+
+/// `#`(start)부터 시작하는 **마크업 태그**의 끝 위치(없으면 `None`).
+///
+/// 원본 `SummaryParser.GetSkillSummary`가 값 해석에 실패한 뒤 처리하는 분기와 같다.
+/// `#c`/`#k`/`#$x`는 두세 글자, `#fc(0x)AARRGGBB#`는 닫는 `#`까지다. 형식이 깨진 `#fc`는
+/// `#`만 소비하고 나머지(`fc…`)를 글자로 남긴다(원본 `else idx++`).
+fn markup_tag_end(chars: &[char], start: usize) -> Option<usize> {
+    if chars.get(start) != Some(&'#') {
+        return None;
+    }
+    match chars.get(start + 1)? {
+        'c' | 'k' => Some(start + 2),
+        '$' if start + 2 < chars.len() => Some(start + 3),
+        'f' if chars.get(start + 2) == Some(&'c') => {
+            let mut cursor = start + 3;
+            if chars.get(cursor) == Some(&'0') && chars.get(cursor + 1) == Some(&'x') {
+                cursor += 2;
+            }
+            let hex_start = cursor;
+            while cursor < chars.len()
+                && cursor - hex_start < 8
+                && chars[cursor].is_ascii_hexdigit()
+            {
+                cursor += 1;
+            }
+            if cursor - hex_start == 8 && chars.get(cursor) == Some(&'#') {
+                Some(cursor + 1)
+            } else {
+                // 형식이 아니다 — `#`만 소비한다(원본과 같다).
+                Some(start + 1)
+            }
+        }
+        _ => None,
+    }
 }
 
 /// `#[스킬ID]속성`을 읽는다(끝 위치, 스킬 ID, 속성 이름).
@@ -264,6 +319,11 @@ pub fn evaluate(expression: &str, level: i32) -> Option<f64> {
         level: f64::from(level),
     };
     let value = parser.expression()?;
+    // 원본은 식 끝의 **짝 없는 닫는 괄호**를 무시한다(`Calculator.Suffix`의 주석 — 스킬
+    // 80003671·80003672·80003677의 식이 `…)`로 끝난다). 그대로 두면 그 스킬들이 NaN이 된다.
+    while parser.peek() == Some(&Token::Close) {
+        parser.index += 1;
+    }
     (parser.index == tokens.len()).then_some(value)
 }
 
@@ -445,7 +505,12 @@ impl ExprParser<'_> {
                         }
                     }
                     _ => {
-                        let base = lower.strip_prefix("log")?.parse::<f64>().ok()?;
+                        let base: f64 = lower.strip_prefix("log")?.parse().ok()?;
+                        // 밑이 1 이하면 원본은 `decimal` 캐스팅에서 예외가 나 **NaN**이 된다.
+                        // f64로 계산하면 `inf`/`-0`이 나와 카드에 그대로 찍힌다(실측).
+                        if base.is_nan() || base <= 1.0 {
+                            return None;
+                        }
                         let args = self.arguments()?;
                         match args.as_slice() {
                             [value] if *value > 0.0 => Some((value.log(base)).floor()),
@@ -588,5 +653,117 @@ mod tests {
         }
         let rich = parse_markup_with("#t2000000#을 사용한다", Color::WHITE, &Names);
         assert_eq!(rich.plain_text(), "빨간 포션을 사용한다");
+    }
+
+    /// 실데이터 회귀: `String.wz`의 스킬 문구 5,333건이 `#c`를 쓰고, 예전 `substitute`는 그것을
+    /// 지워 색을 없애고 뒤 문장까지 물들였다.
+    #[test]
+    fn markup_color_tag_survives_substitution() {
+        let options = SummaryOptions::default();
+        // 값이 없는 태그는 그대로 남는다(짝이 맞는 문장).
+        assert_eq!(
+            substitute("#c공격력 증가#", 1, None, options),
+            "#c공격력 증가#"
+        );
+        assert_eq!(substitute("a#k b", 1, None, options), "a#k b");
+
+        let skill = skill();
+        let source = LevelSkillSource {
+            skill: &skill,
+            level: 3,
+        };
+        let text = substitute("#c#x%# 증가", 3, Some(&source), options);
+        assert!(text.starts_with("#c"), "색 태그가 사라졌다: {text:?}");
+        // 마크업으로 풀면 강조 구간만 주황이고 뒤 문장은 기본색이어야 한다.
+        let rich = parse_markup_with(&text, Color::WHITE, &NoNames);
+        assert_eq!(rich.plain_text(), "6% 증가");
+        let line = &rich.lines[0];
+        assert_eq!(line[0].text, "6%");
+        assert_eq!(line[0].color, SKILL_ORANGE);
+        let tail = line.last().expect("끝 조각");
+        assert_eq!(tail.color, Color::WHITE, "뒤 문장까지 물들었다: {line:?}");
+    }
+
+    #[test]
+    fn fixed_color_tag_survives_substitution() {
+        let text = substitute("#fc0xFFFF0000#빨강# 끝", 1, None, SummaryOptions::default());
+        assert_eq!(text, "#fc0xFFFF0000#빨강# 끝");
+        let rich = parse_markup_with(&text, Color::WHITE, &NoNames);
+        assert_eq!(rich.lines[0][0].color, Color::rgb(255, 0, 0));
+        assert_eq!(rich.plain_text(), "빨강 끝");
+        // 형식이 깨진 `#fc`는 원본처럼 `#`만 사라지고 나머지가 글자로 남는다.
+        assert_eq!(
+            substitute("#fc0xFFFF00", 1, None, SummaryOptions::default()),
+            "fc0xFFFF00"
+        );
+    }
+
+    /// 원본은 가장 긴 **접두**만 값으로 바꾸고 토큰의 나머지를 글자로 남긴다(`#x2` → 값 + "2").
+    #[test]
+    fn resolved_prefix_keeps_the_rest_of_the_token() {
+        let skill = skill();
+        let source = LevelSkillSource {
+            skill: &skill,
+            level: 3,
+        };
+        assert_eq!(
+            substitute("#x2", 3, Some(&source), SummaryOptions::default()),
+            "#c6#2"
+        );
+        assert_eq!(
+            substitute("#cooltimeMS0", 3, Some(&source), SummaryOptions::default()),
+            "#c1.50#0"
+        );
+    }
+
+    /// 원본 `Calculator`는 식 끝의 짝 없는 닫는 괄호를 무시한다(스킬 80003671·2·7).
+    #[test]
+    fn trailing_closing_bracket_is_ignored_but_inner_ones_are_not() {
+        assert_eq!(evaluate("x * 2)", 3), Some(6.0));
+        assert_eq!(evaluate("x)", 4), Some(4.0));
+        assert_eq!(evaluate("1)+(2)", 0), None);
+        assert_eq!(evaluate("(x + 1)", 2), Some(3.0));
+        assert_eq!(evaluate("1 +)", 0), None);
+        assert_eq!(evaluate(")", 0), None);
+    }
+
+    /// 밑이 1인 로그는 원본에서 `decimal` 범위를 넘어 NaN이 된다 — `inf`를 카드에 찍지 않는다.
+    #[test]
+    fn logarithm_with_base_one_is_nan() {
+        assert_eq!(evaluate("log1(8)", 0), None);
+        assert_eq!(evaluate("log0(8)", 0), None);
+        assert_eq!(evaluate("log2(8)", 0), Some(3.0));
+        assert_eq!(evaluate("log2(9)", 0), Some(3.0));
+        assert_eq!(evaluate("log2(0)", 0), Some(0.0));
+        assert_eq!(
+            substitute("#x", 0, Some(&BrokenSource), SummaryOptions::default()),
+            "#cNaN#"
+        );
+    }
+
+    /// 원본은 끝의 **이스케이프** 개행(`\\r`·`\\n`)을 지운다. 실제 개행은 남긴다.
+    #[test]
+    fn trailing_escaped_newlines_are_trimmed() {
+        let options = SummaryOptions::default();
+        assert_eq!(
+            substitute("공격력 증가\\r\\n", 1, None, options),
+            "공격력 증가"
+        );
+        assert_eq!(
+            substitute("공격력 증가\\n\\n", 1, None, options),
+            "공격력 증가"
+        );
+        assert_eq!(substitute("공격력\n증가", 1, None, options), "공격력\n증가");
+    }
+
+    /// 계산이 실패하는 속성(`log1`)은 원본처럼 `NaN`이 된다.
+    struct BrokenSource;
+    impl super::SkillPropertySource for BrokenSource {
+        fn resolve(&self, _name: &str) -> Option<super::ResolvedProperty> {
+            Some(super::ResolvedProperty {
+                expression: "log1(8)".to_owned(),
+                level: 1,
+            })
+        }
     }
 }
