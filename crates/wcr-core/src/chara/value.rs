@@ -150,4 +150,13 @@ mod tests {
         assert_eq!(read_f64(&node), Some(0.25));
         assert_eq!(value_text(&node).as_deref(), Some("0.25"));
     }
+
+    /// `i64` 범위를 넘는 정수값은 포화(`9223372036854775807`)시키지 않는다(교차 리뷰 재현).
+    #[test]
+    fn huge_integral_floats_are_not_saturated() {
+        assert_eq!(format_float(1e20), "100000000000000000000");
+        assert_eq!(format_float(1e18), "1000000000000000000");
+        assert_eq!(format_float(-1e20), "-100000000000000000000");
+        assert_eq!(format_float(f64::INFINITY), "inf");
+    }
 }
