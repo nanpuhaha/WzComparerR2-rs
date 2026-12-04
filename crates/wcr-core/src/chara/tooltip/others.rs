@@ -200,30 +200,31 @@ pub fn mob_card(
         });
     }
 
-    let mut flags = Vec::new();
+    let mut flags: Vec<String> = Vec::new();
     if mob.boss {
-        flags.push("[보스]");
+        flags.push("[보스]".to_owned());
     }
     if mob.undead {
-        flags.push("[언데드]");
+        flags.push("[언데드]".to_owned());
     }
     if mob.first_attack {
-        flags.push("[선제공격]");
+        flags.push("[선제공격]".to_owned());
     }
     if !mob.body_attack {
-        flags.push("[바디어택]");
+        flags.push("[바디어택]".to_owned());
     }
     if mob.damaged_by_mob {
-        flags.push("[몬스터의 데미지를 받음]");
+        flags.push("[몬스터의 데미지를 받음]".to_owned());
     }
     if mob.invincible {
-        flags.push("[무적]");
+        flags.push("[무적]".to_owned());
     }
     if mob.not_attack {
-        flags.push("[공격하지 않음]");
+        flags.push("[공격하지 않음]".to_owned());
     }
     if mob.fixed_damage > 0 {
-        flags.push("[고정 데미지를 받음]");
+        // 원본 `MobTooltipRenderer` 126: `"[" + FixedDamage + "의 고정 데미지를 받음]"`
+        flags.push(format!("[{}의 고정 데미지를 받음]", mob.fixed_damage));
     }
     if !flags.is_empty() {
         card.line(flags.join(" "), GREEN);
@@ -538,4 +539,42 @@ pub fn setitem_card(
     }
 
     card
+}
+
+#[cfg(test)]
+mod tests {
+    use wcr_wz::WzNode;
+
+    use super::mob_card;
+    use crate::chara::Mob;
+    use crate::string_linker::StringLinker;
+
+    fn mob_with(info: &[(&str, i32)]) -> Mob {
+        let mut node = WzNode::directory("0100100.img");
+        let mut info_node = WzNode::directory("info");
+        for (name, value) in info {
+            info_node.push(WzNode::int(*name, *value));
+        }
+        node.push(info_node);
+        Mob::from_node(100_100, &node)
+    }
+
+    /// 원본 `MobTooltipRenderer` 126은 고정 데미지 **값**을 문구에 넣는다.
+    #[test]
+    fn fixed_damage_flag_shows_the_amount() {
+        let mob = mob_with(&[("fixedDamage", 12)]);
+        let card = mob_card(&mob, &StringLinker::new(), None, &[]);
+        let text = card.plain_text();
+        assert!(
+            text.contains("[12의 고정 데미지를 받음]"),
+            "고정 데미지 값이 빠졌다: {text}"
+        );
+    }
+
+    #[test]
+    fn no_fixed_damage_flag_without_the_value() {
+        let mob = mob_with(&[]);
+        let card = mob_card(&mob, &StringLinker::new(), None, &[]);
+        assert!(!card.plain_text().contains("고정 데미지"));
+    }
 }
