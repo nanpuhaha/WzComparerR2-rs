@@ -41,6 +41,15 @@ cargo test -p wcr-app --test ui_smoke -- --nocapture
 **준비 판정**은 `dock_layout_exposes_named_panels` 통과다 — 접근성 트리에 `WZ 트리`·`뷰어`·
 `프로퍼티`·`비교` 네 패널이 있다는 뜻이다.
 
+### 4) 한 번에 전부: `cargo xtask gate`
+
+```bash
+cargo xtask gate     # verify-arch → fmt --check → clippy -D warnings → test --workspace → verify-golden
+```
+
+완료의 정의다(AGENTS.md §2.4). 출력 전체를 증거로 남긴다 — 마지막 줄이 `== gate PASS ==`여야 한다.
+처음 돌리면 의존성 빌드로 수 분, 캐시가 있으면 1~2분이다.
+
 ### 3) 데이터 격리(사용자 상태를 건드리지 않는다)
 
 | 대상 | 검증에서 쓰는 것 | 실제 사용자 것 |
@@ -125,7 +134,7 @@ harness.run();
 harness.get_by_label("Mob.img 펼치기").click();   // 사용자가 누르는 그 버튼
 harness.run();
 assert!(harness.query_by_label("name").is_some());
-assert_eq!(harness.state().status().contains("열림"), true);
+assert!(harness.state().status().contains("열림"));
 ```
 
 우리 패널만 띄울 때는 접근성 검사를 **켠 채로** `harness.unnamed_widgets()`가 비었는지 확인한다
