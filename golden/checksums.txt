@@ -3,6 +3,7 @@
 f1274c084f65a1b8  golden/charasim/gear_blocks.txt
 688df283ea417659  golden/charasim/gear_card.txt
 3bc20d72bc848331  golden/charasim/gear_grades.txt
+4a0fc39c50798a84  golden/charasim/gear_potential_card.txt
 e0af998e387eb869  golden/charasim/gear_prop_strings.txt
 273462a37212c9ed  golden/charasim/item_card.txt
 be28cd49008c71eb  golden/charasim/mob_card.txt

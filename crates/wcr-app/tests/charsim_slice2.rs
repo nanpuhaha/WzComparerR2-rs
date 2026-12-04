@@ -204,3 +204,33 @@ fn setitem_card_lists_parts_effects_and_potential() {
     assert!(plain.contains("STR : +5"), "카드: {plain}");
     assert!(plain.contains("STR : +12"), "잠재 옵션: {plain}");
 }
+
+#[test]
+fn inlink_icon_resolves_inside_the_same_image() {
+    let (fixture, path) = Fixture::new("Item.wz", &testkit::sample_gear_wz_bytes());
+    fixture.write("String.wz", &testkit::sample_string_eqp_wz_bytes());
+    let mut state = open_state(&path);
+    let gear = find_row(&state, "01002003.img");
+    state.select(&gear);
+    let (kind, _title, plain) = preview(&mut state);
+    assert_eq!(kind, CharaSimKind::Gear);
+    assert!(plain.contains("[아이콘: iconRaw]"), "카드: {plain}");
+    // 1×1 자리표시자(보라)가 아니라 iconRaw의 2×2 픽셀이 쓰여야 한다.
+    let preview = state.charsim.preview.as_ref().expect("미리보기");
+    let mut placeholder = false;
+    let mut pixel = false;
+    for y in 0..preview.height {
+        for x in 0..preview.width {
+            if let Some([r, g, b, _]) = preview.image.pixel(x, y) {
+                if (r, g, b) == (255, 0, 255) {
+                    placeholder = true;
+                }
+                if (r, g, b) == (30, 20, 10) || (r, g, b) == (10, 20, 30) {
+                    pixel = true;
+                }
+            }
+        }
+    }
+    assert!(pixel, "_inlink 아이콘 픽셀이 없다");
+    assert!(!placeholder, "_inlink 대신 자리표시자를 그렸다");
+}

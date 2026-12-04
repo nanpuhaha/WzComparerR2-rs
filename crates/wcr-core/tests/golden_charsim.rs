@@ -26,7 +26,8 @@ use wcr_core::chara::setitem::SetItem;
 use wcr_core::chara::skill::Skill;
 use wcr_core::chara::text::{SignFlag, gear_prop_string};
 use wcr_core::chara::tooltip::{
-    gear_card, item_card, mob_card, npc_card, setitem_card, skill_card,
+    GearCardSources, gear_card, gear_card_with_sources, item_card, mob_card, npc_card,
+    setitem_card, skill_card,
 };
 use wcr_core::chara::{Mob, Npc};
 use wcr_core::string_linker::{SkillText, StringLinker, StringResult, StringTable};
@@ -154,6 +155,36 @@ fn item_string_helper_subset_matches_golden() {
         text.push_str(&format!("{}\t{}\n", prop.original_name(), line));
     }
     check("gear_prop_strings.txt", text);
+}
+
+#[test]
+fn gear_potential_flame_scroll_card_matches_golden() {
+    let mut node = gear_node();
+    let info = node.find_mut("info").expect("info");
+    let mut option = WzNode::directory("option");
+    let mut first = WzNode::directory("0");
+    first.push(WzNode::int("option", 4_030_000));
+    first.push(WzNode::int("level", 3));
+    option.push(first);
+    info.push(option);
+    let mut addition = WzNode::directory("addition");
+    let mut statinc = WzNode::directory("statinc");
+    statinc.push(WzNode::int("incSTR", 5));
+    addition.push(statinc);
+    info.push(addition);
+    let mut gear = Gear::from_node(1_002_000, &node).expect("gear");
+    gear.star = 3;
+    gear.scroll_up = 2;
+    let sources = GearCardSources {
+        icon: None,
+        potentials: vec![Potential::new(4_030_000, "STR : +12, DEX : +6")],
+        additional_potentials: Vec::new(),
+    };
+    let card = gear_card_with_sources(&gear, &linker(), &sources);
+    check(
+        "gear_potential_card.txt",
+        format!("{}\n", card.plain_text()),
+    );
 }
 
 #[test]

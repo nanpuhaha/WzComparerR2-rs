@@ -144,6 +144,7 @@ pub fn sample_gear_wz_bytes() -> Vec<u8> {
     let image = leak(build_gear_image());
     let icon_only = leak(build_gear_icon_only_image());
     let outlink = leak(build_gear_outlink_image());
+    let inlink = leak(build_gear_inlink_image());
     let entries = vec![
         Spec::Image {
             name: "01002000.img",
@@ -162,6 +163,12 @@ pub fn sample_gear_wz_bytes() -> Vec<u8> {
             utf16_name: false,
             name_by_offset: false,
             payload: outlink,
+        },
+        Spec::Image {
+            name: "01002003.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: inlink,
         },
     ];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
@@ -233,6 +240,43 @@ fn build_gear_outlink_image() -> Vec<u8> {
                         "_outlink",
                         ImgValue::String("Character/Cap/_Canvas/01002002.img/info/iconRaw"),
                     )],
+                },
+            ),
+        ]),
+    )]);
+    builder.finish()
+}
+
+/// 같은 이미지 안 `info/iconRaw`를 `_inlink`로 가리키는 장비 이미지.
+///
+/// `_inlink`는 `_outlink`와 달리 **이미지 안 경로**다(원본 `Wz_NodeExtension2`).
+fn build_gear_inlink_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "info",
+        ImgValue::Object(vec![
+            ("reqLevel", ImgValue::Int(10)),
+            (
+                "icon",
+                ImgValue::CanvasWithChildren {
+                    width: 1,
+                    height: 1,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &PLACEHOLDER_PIXELS,
+                    children: vec![("_inlink", ImgValue::String("info/iconRaw"))],
+                },
+            ),
+            (
+                "iconRaw",
+                ImgValue::Canvas {
+                    width: 2,
+                    height: 2,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &ITEM_ICON_PIXELS,
                 },
             ),
         ]),
