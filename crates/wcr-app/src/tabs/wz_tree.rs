@@ -47,7 +47,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         return;
     }
 
-    state.ensure_expanded_images();
+    if state.ensure_expanded_images() {
+        // 남은 이미지는 다음 프레임에 연다(한 프레임에 몰아 열지 않는다).
+        ui.ctx().request_repaint();
+    }
 
     // 평탄화(캐시가 맞으면 아무 일도 하지 않는다).
     state.ensure_tree_rows();
@@ -65,9 +68,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         }
     });
 
-    let jump_index = state
-        .take_jump()
-        .and_then(|path| state.tree.index_of(&path));
+    let jump_index = state.locate_jump();
+    if state.pending_jump.is_some() {
+        // 행 목록이 아직 대상을 담지 못했다 — 다음 프레임에 다시 찾는다.
+        ui.ctx().request_repaint();
+    }
     let selected = state.selected.clone();
 
     // 대여 충돌을 피하려고 행 목록을 잠깐 꺼낸다(프레임마다 경로를 복제하지 않는다).

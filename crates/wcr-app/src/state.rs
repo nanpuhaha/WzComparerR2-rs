@@ -27,6 +27,10 @@ use crate::tree::VisibleTree;
 const PREVIEW_TEXTURE_PREFIX: &str = "wcr-canvas:";
 /// `모두 펼치기`가 만들어 두는 최대 경로 수(거대한 WZ에서 UI가 얼지 않게).
 const EXPAND_ALL_LIMIT: usize = 20_000;
+/// 한 프레임에 실제로 여는 이미지 수 상한(펼침이 수천 개여도 프레임이 길어지지 않게).
+const IMAGE_OPENS_PER_FRAME: usize = 8;
+/// 검색 결과 점프를 다시 시도하는 횟수(행 목록이 바뀔 시간을 준다).
+const JUMP_ATTEMPTS: u8 = 2;
 
 /// 캔버스 한 장의 미리보기(디코드된 RGBA8 → `egui` 텍스처).
 pub struct CanvasPreview {
@@ -131,6 +135,8 @@ pub struct AppState {
     pub search: SearchPanel,
     /// 검색 결과에서 누른 노드(다음 트리 프레임이 스크롤한다).
     pub pending_jump: Option<NodePath>,
+    /// 점프를 다시 시도한 횟수(`pending_jump`가 행에 없을 때).
+    jump_attempts: u8,
 }
 
 impl AppState {
@@ -169,6 +175,7 @@ impl AppState {
             images_synced_rev: u64::MAX,
             search: SearchPanel::default(),
             pending_jump: None,
+            jump_attempts: 0,
         }
     }
 
@@ -293,12 +300,46 @@ impl AppState {
     pub fn jump_to(&mut self, path: &NodePath) {
         self.select(path);
         self.pending_jump = Some(path.clone());
+        self.jump_attempts = 0;
         self.status = format!("검색 결과로 이동: {}", path.display());
     }
 
     /// 트리가 스크롤할 노드를 꺼낸다(한 번만 쓴다).
     pub fn take_jump(&mut self) -> Option<NodePath> {
         self.pending_jump.take()
+    }
+
+    /// 검색 결과 점프: 지금 행 목록에서 대상 행의 색인을 찾는다.
+    ///
+    /// 트리 필터가 대상을 가리고 있으면 **필터를 풀어** 대상이 보이게 한다(예전에는
+    /// `index_of`가 `None`을 돌려주고 점프 상태를 그대로 버려 아무 일도 일어나지 않았다).
+    /// 그래도 못 찾으면 두 번까지 다시 시도하고, 끝내 못 찾으면 상태 표시줄에 알린다
+    /// (점프를 조용히 잃지 않는다).
+    pub fn locate_jump(&mut self) -> Option<usize> {
+        let path = self.pending_jump.clone()?;
+        self.ensure_tree_rows();
+        if let Some(index) = self.tree.index_of(&path) {
+            self.pending_jump = None;
+            self.jump_attempts = 0;
+            return Some(index);
+        }
+        if !self.filter.is_empty() {
+            self.filter.clear();
+            self.status = format!("검색 결과로 이동 — 트리 필터를 풀었다: {}", path.display());
+            self.ensure_tree_rows();
+            if let Some(index) = self.tree.index_of(&path) {
+                self.pending_jump = None;
+                self.jump_attempts = 0;
+                return Some(index);
+            }
+        }
+        self.jump_attempts = self.jump_attempts.saturating_add(1);
+        if self.jump_attempts >= JUMP_ATTEMPTS {
+            self.pending_jump = None;
+            self.jump_attempts = 0;
+            self.status = format!("검색 결과 위치를 트리에서 찾지 못했다: {}", path.display());
+        }
+        None
     }
 
     /// 트리 행 캐시를 지금 상태에 맞춘다(아니면 다시 만든다).
@@ -331,6 +372,9 @@ impl AppState {
     /// 펼치기/접기. 이미지 노드를 펼칠 때는 이미지를 연다.
     pub fn toggle(&mut self, path: &NodePath) {
         if self.expanded.remove(path) {
+            // 접기도 펼침 집합을 바꾸므로 평탄화 캐시를 무효화해야 한다
+            // (예전에는 펼칠 때만 올려서 접은 뒤에도 자식 행이 남았다).
+            self.expanded_rev = self.expanded_rev.wrapping_add(1);
             return;
         }
         if let Some(document) = self.document.as_mut() {
@@ -340,14 +384,24 @@ impl AppState {
         self.expanded_rev = self.expanded_rev.wrapping_add(1);
     }
 
-    /// 지금 보이는 노드를 모두 펼친다(이미지는 이미 열린 것만).
+    /// 지금 보이는 컨테이너(디렉터리)를 모두 펼친다.
+    ///
+    /// **이미지는 펼치지 않는다.** `QuestData.wz`처럼 이미지가 1.9만 개인 파일에서 이미지까지
+    /// 한 프레임에 열면 창이 84초 멈춘다(ADR 0012 실측). 이미지는 그 행을 펼치거나(`toggle`)
+    /// 안쪽 노드를 선택할 때(`select`) 연다 — 열지 않은 `.img`의 안쪽은 어차피 트리에 없다.
     pub fn expand_all(&mut self) {
-        if let Some(document) = self.document.as_ref() {
-            let paths = document.collect_paths(EXPAND_ALL_LIMIT);
-            self.expanded.extend(paths);
-            self.status = format!("트리를 모두 펼쳤다({}개 경로)", self.expanded.len());
-            self.expanded_rev = self.expanded_rev.wrapping_add(1);
-        }
+        let Some(document) = self.document.as_ref() else {
+            return;
+        };
+        let paths = document.collect_paths(EXPAND_ALL_LIMIT);
+        let containers: Vec<NodePath> = paths
+            .into_iter()
+            .filter(|path| !document.is_image_node(path))
+            .collect();
+        let count = containers.len();
+        self.expanded.extend(containers);
+        self.status = format!("트리를 모두 펼쳤다(컨테이너 {count}개 — 이미지는 펼칠 때 연다)");
+        self.expanded_rev = self.expanded_rev.wrapping_add(1);
     }
 
     /// 모두 접는다(루트만 남긴다).
@@ -359,14 +413,17 @@ impl AppState {
     }
 
     /// 펼쳐 둔 이미지 노드들을 실제로 연다(실패는 그 항목에 기록된다).
-    pub fn ensure_expanded_images(&mut self) {
+    ///
+    /// 한 번에 `IMAGE_OPENS_PER_FRAME`개까지만 연다 — 어떤 경로로 `expanded`에 이미지 수천 개가
+    /// 들어와도 한 프레임이 멈추지 않게. 남은 게 있으면 `true`(호출자가 다음 프레임을 요청한다).
+    pub fn ensure_expanded_images(&mut self) -> bool {
         // 펼침이 바뀌지 않았으면 이미지는 이미 열려 있다(매 프레임 2만 경로를 다시 훑지 않는다).
         if self.images_synced_rev == self.expanded_rev {
-            return;
+            return false;
         }
         let paths: Vec<NodePath> = self.expanded.iter().cloned().collect();
         let Some(document) = self.document.as_mut() else {
-            return;
+            return false;
         };
         // 펼쳐 둔 이미지·선택 경로는 LRU 축출에서 지킨다(화면이 접히지 않게).
         let mut pinned: Vec<String> = paths.iter().map(NodePath::key).collect();
@@ -376,10 +433,27 @@ impl AppState {
             }
         }
         document.set_pinned(pinned);
-        for path in paths {
-            let _ = document.ensure_open(&path);
+
+        let mut opened = 0usize;
+        let mut remaining = false;
+        for path in &paths {
+            if !document.is_image_node(path)
+                || document.is_open(path)
+                || document.image_error(path).is_some()
+            {
+                continue;
+            }
+            if opened >= IMAGE_OPENS_PER_FRAME {
+                remaining = true;
+                break;
+            }
+            let _ = document.ensure_open(path);
+            opened += 1;
         }
-        self.images_synced_rev = self.expanded_rev;
+        if !remaining {
+            self.images_synced_rev = self.expanded_rev;
+        }
+        remaining
     }
 
     /// 선택된 노드(없으면 `None`).

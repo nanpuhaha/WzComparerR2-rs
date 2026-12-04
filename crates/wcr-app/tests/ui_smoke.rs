@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui_kittest::Harness;
 use kittest::Queryable as _;
-use wcr_app::{AppState, DocumentKind, Settings, WcrApp};
+use wcr_app::{AppState, DocumentKind, NodePath, Settings, WcrApp};
 use wcr_wz::testkit;
 
 // ---------------------------------------------------------------------------
@@ -85,6 +85,32 @@ fn state_with(path: Option<&std::path::Path>) -> AppState {
         state.open_path(path).expect("픽스처 열기");
     }
     state
+}
+
+/// 픽스처 트리를 **이미지 안쪽까지** 펼친다(잎 노드를 클릭하는 테스트의 준비).
+///
+/// 앱의 `모두 펼치기`는 거대한 파일에서 창이 멈추지 않도록 **이미지를 열지 않는다**(ADR 0012).
+/// 합성 픽스처(이미지 몇 개)에서는 여기서 이미지를 하나씩 펼쳐 예전과 같은 화면을 만든다.
+fn expand_everything(state: &mut AppState) {
+    state.expand_all();
+    state.ensure_tree_rows();
+    let images: Vec<NodePath> = state
+        .tree
+        .rows()
+        .iter()
+        .filter(|row| {
+            state
+                .document()
+                .is_some_and(|document| document.is_image_node(&row.path))
+        })
+        .map(|row| row.path.clone())
+        .collect();
+    for path in images {
+        state.toggle(&path);
+    }
+    // 한 프레임 상한(8개)에 걸린 나머지가 있으면 끝까지 연다.
+    while state.ensure_expanded_images() {}
+    state.ensure_tree_rows();
 }
 
 // ---------------------------------------------------------------------------
@@ -201,7 +227,7 @@ fn expanding_image_node_reveals_inner_nodes() {
 fn clicking_leaf_selects_that_path_and_properties_show_it() {
     let (_fixture, path) = Fixture::wz();
     let mut harness = app_harness(Some(&path));
-    harness.state_mut().state_mut().expand_all();
+    expand_everything(harness.state_mut().state_mut());
     harness.run();
 
     harness.get_by_label("link").click();
@@ -217,7 +243,7 @@ fn clicking_leaf_selects_that_path_and_properties_show_it() {
 fn duplicate_names_are_selectable_separately() {
     let (_fixture, path) = Fixture::wz();
     let mut harness = app_harness(Some(&path));
-    harness.state_mut().state_mut().expand_all();
+    expand_everything(harness.state_mut().state_mut());
     harness.run();
 
     harness.get_by_label("dup [0]").click();
@@ -272,7 +298,7 @@ fn filter_hides_nodes_that_do_not_match() {
 fn canvas_selection_builds_texture_and_shows_dimensions() {
     let (_fixture, path) = Fixture::wz();
     let mut harness = app_harness(Some(&path));
-    harness.state_mut().state_mut().expand_all();
+    expand_everything(harness.state_mut().state_mut());
     harness.run();
 
     harness.get_by_label("icon").click();
@@ -300,7 +326,7 @@ fn canvas_selection_builds_texture_and_shows_dimensions() {
 fn uol_node_shows_target_and_value_in_viewer() {
     let (_fixture, path) = Fixture::wz();
     let mut harness = app_harness(Some(&path));
-    harness.state_mut().state_mut().expand_all();
+    expand_everything(harness.state_mut().state_mut());
     harness.run();
 
     harness.get_by_label("toItem").click();
@@ -329,7 +355,7 @@ fn uol_node_shows_target_and_value_in_viewer() {
 fn escaped_uol_is_reported_as_outside_tree() {
     let (_fixture, path) = Fixture::wz();
     let mut harness = app_harness(Some(&path));
-    harness.state_mut().state_mut().expand_all();
+    expand_everything(harness.state_mut().state_mut());
     harness.run();
 
     harness.get_by_label("out").click();
@@ -359,7 +385,7 @@ fn sound_node_exports_file_from_viewer() {
     {
         let state = harness.state_mut().state_mut();
         state.export_dir = path.parent().expect("parent").join("export");
-        state.expand_all();
+        expand_everything(state);
     }
     harness.run();
 
@@ -459,7 +485,7 @@ fn ms_document_expands_images_and_previews_canvas() {
 fn wz_tree_panel_has_no_unnamed_inputs() {
     let (_fixture, path) = Fixture::wz();
     let mut state = state_with(Some(&path));
-    state.expand_all();
+    expand_everything(&mut state);
 
     let mut harness = Harness::builder()
         .with_size(egui::vec2(900.0, 900.0))
@@ -661,7 +687,7 @@ fn png_export_writes_a_valid_file_from_the_viewer() {
     {
         let state = harness.state_mut().state_mut();
         state.export_dir = path.parent().expect("부모").join("export");
-        state.expand_all();
+        expand_everything(state);
     }
     harness.run();
 
@@ -701,7 +727,7 @@ fn png_export_writes_a_valid_file_from_the_viewer() {
 fn sound_play_pause_stop_changes_engine_state() {
     let (_fixture, path) = Fixture::wz();
     let mut harness = app_harness(Some(&path));
-    harness.state_mut().state_mut().expand_all();
+    expand_everything(harness.state_mut().state_mut());
     harness.run();
 
     harness.get_by_label("sfx").click();
@@ -756,7 +782,7 @@ fn settings_default_volume_is_used_for_the_engine() {
 fn dialog_and_viewer_controls_have_no_unnamed_inputs() {
     let (_fixture, path) = Fixture::wz();
     let mut state = state_with(Some(&path));
-    state.expand_all();
+    expand_everything(&mut state);
     state.open_dialog(wcr_app::DialogMode::OpenFile);
     state.export_dir = path.parent().expect("부모").join("export");
 

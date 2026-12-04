@@ -184,10 +184,13 @@ fn run_worker(
     progress.total_images.store(images.len(), Ordering::Relaxed);
 
     // 2단계: 이미지마다 열어 안쪽 노드를 훑고 바로 놓아준다(메모리 상한 유지).
+    //
+    // 상한에 닿았다고 바로 멈추지 않는다. "상한과 정확히 같은 결과"와 "상한을 넘는 결과가 더 있음"
+    // 을 구분하려면 상한을 넘는 첫 일치를 만날 때까지(또는 끝까지) 훑어야 한다.
     let mut failed_images = 0usize;
     let mut scanned = 0usize;
     for (image_path, depth) in &images {
-        if cancel.load(Ordering::Relaxed) || collector.full() {
+        if cancel.load(Ordering::Relaxed) || collector.dropped() {
             break;
         }
         if document.ensure_open(image_path).is_ok() {
@@ -220,7 +223,8 @@ fn run_worker(
 
     let _ = sender.send(SearchMessage::Done {
         elapsed_ms: started.elapsed().as_millis(),
-        truncated: collector.full(),
+        // 상한과 **정확히 같은** 결과 수는 잘림이 아니다. 상한 뒤에 실제로 버린 항목이 있어야 한다.
+        truncated: collector.dropped(),
         failed_images,
     });
 }
@@ -230,6 +234,11 @@ struct Collector {
     results: Vec<SearchHit>,
     pending: Vec<SearchHit>,
     limit: usize,
+    /// 상한을 넘어 **버린** 결과가 있는가.
+    ///
+    /// `results.len() == limit`만으로는 "상한과 정확히 같음"과 "그 뒤에 더 있음"을 구분할 수 없다.
+    /// 그래서 상한을 넘긴 일치를 처음 만났을 때만 표시한다(그 순간 순회도 끝낸다).
+    dropped: bool,
 }
 
 impl Collector {
@@ -238,11 +247,13 @@ impl Collector {
             results: Vec::new(),
             pending: Vec::new(),
             limit: limit.max(1),
+            dropped: false,
         }
     }
 
     fn push(&mut self, hit: SearchHit, sender: &Sender<SearchMessage>) {
         if self.results.len() >= self.limit {
+            self.dropped = true;
             return;
         }
         self.results.push(hit.clone());
@@ -252,8 +263,9 @@ impl Collector {
         }
     }
 
-    fn full(&self) -> bool {
-        self.results.len() >= self.limit
+    /// 상한을 넘는 결과를 실제로 버렸는가(순회를 멈출 시점).
+    fn dropped(&self) -> bool {
+        self.dropped
     }
 
     fn flush(&mut self, sender: &Sender<SearchMessage>) {
@@ -286,6 +298,9 @@ fn walk_container(
         nodes: &mut usize,
         sender: &Sender<SearchMessage>,
     ) {
+        if collector.dropped() {
+            return;
+        }
         *nodes += 1;
         if query.matches(node, depth) {
             collector.push(hit(node, path), sender);
@@ -355,6 +370,9 @@ fn walk_image(
         sender: &Sender<SearchMessage>,
         cancel: &AtomicBool,
     ) {
+        if collector.dropped() {
+            return;
+        }
         *nodes += 1;
         if query.matches(node, depth) {
             collector.push(hit(node, path), sender);
@@ -430,6 +448,23 @@ impl ExportFormat {
             Self::Xml => "xml",
         }
     }
+}
+
+/// 같은 이름이 이미 있으면 `-1`·`-2` …를 붙인 경로를 고른다(기존 파일을 덮어쓰지 않는다).
+///
+/// 예전에는 초 단위 파일명 하나뿐이라 같은 초에 두 번 내보내면 앞 결과가 사라졌다.
+fn unique_export_path(dir: &Path, stem: &str, extension: &str) -> PathBuf {
+    let candidate = dir.join(format!("{stem}.{extension}"));
+    if !candidate.exists() {
+        return candidate;
+    }
+    for sequence in 1..=u32::MAX {
+        let candidate = dir.join(format!("{stem}-{sequence}.{extension}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem}-{}.{extension}", u32::MAX))
 }
 
 /// 검색 탭의 상태(UI 밖에 두어 테스트가 직접 검사한다).
@@ -511,13 +546,15 @@ impl SearchPanel {
     ///
     /// 조건이 비었거나(모든 노드와 일치) 정규식이 틀리면 메시지.
     pub fn start(&mut self, path: &Path, title: &str) -> Result<(), String> {
+        // 숫자·깊이·상한 입력칸을 먼저 조건으로 옮긴다. 예전에는 이 검사보다 뒤에 옮겨서
+        // **숫자 범위만 넣은 첫 검색**이 "조건이 비었다"로 거부됐다.
+        self.sync_from_texts()?;
         if self.spec.is_unconditional() {
             return Err(
-                "조건이 비어 있습니다 — 이름·값·값 종류 중 하나를 지정하세요(모든 노드가 결과가 됩니다)."
+                "조건이 비어 있습니다 — 이름·값·값 종류·숫자 범위 중 하나를 지정하세요(모든 노드가 결과가 됩니다)."
                     .to_owned(),
             );
         }
-        self.sync_from_texts()?;
         let query = self.spec.compile().map_err(|error| error.to_string())?;
         self.cancel();
         self.results.clear();
@@ -647,7 +684,7 @@ impl SearchPanel {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or_default();
-        let target = dir.join(format!("search-{stamp}.{}", format.extension()));
+        let target = unique_export_path(dir, &format!("search-{stamp}"), format.extension());
         std::fs::write(&target, text)
             .map_err(|error| format!("검색 결과를 저장하지 못했다: {error}"))?;
         self.note = format!("결과를 저장했다: {}", target.display());
@@ -703,6 +740,9 @@ impl SearchPanel {
         if path.as_os_str().is_empty() {
             return Err("저장할 경로가 비어 있습니다".to_owned());
         }
+        // 화면의 숫자·깊이·결과 상한 입력칸을 먼저 조건으로 옮긴다(예전에는
+        // `spec.to_text()`만 저장해서 그 값들이 파일에서 사라졌다). 잘못된 값이면 저장하지 않는다.
+        self.sync_from_texts()?;
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {

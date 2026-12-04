@@ -26,6 +26,8 @@ use wcr_app::{AppState, Document, NodePath, SearchPanel};
 use wcr_core::query::TextPattern;
 use wcr_wz::WzValue;
 
+// UI 하네스에서 라벨로 위젯을 찾는다.
+use kittest::Queryable as _;
 fn real_root() -> Option<PathBuf> {
     let dir = std::env::var("WCR_REAL_WZ_DIR").ok()?;
     let path = PathBuf::from(dir);
@@ -288,6 +290,87 @@ fn real_search_throughput_on_quest_data() {
     );
     assert!(panel.total_images > 1_000, "이미지 수가 예상보다 적다");
     assert!(panel.scanned_images > 100, "처리량이 너무 낮다");
+}
+
+#[test]
+fn real_quest_data_expand_all_keeps_frames_short() {
+    let Some(root) = real_root() else {
+        println!("WCR_REAL_WZ_DIR가 없어 건너뛴다");
+        return;
+    };
+    let Some(path) = find_wz(&root, "QuestData.wz") else {
+        println!("QuestData.wz가 없어 건너뛴다");
+        return;
+    };
+
+    let mut state = AppState::empty();
+    let opened = std::time::Instant::now();
+    state.open_path(&path).expect("QuestData.wz 열기");
+    let open_time = opened.elapsed();
+
+    let expand_started = std::time::Instant::now();
+    state.expand_all();
+    let expand_time = expand_started.elapsed();
+
+    let sync_started = std::time::Instant::now();
+    let mut sync_frames = 0usize;
+    while state.ensure_expanded_images() {
+        sync_frames += 1;
+    }
+    let sync_time = sync_started.elapsed();
+
+    let flatten_started = std::time::Instant::now();
+    state.ensure_tree_rows();
+    let flatten_time = flatten_started.elapsed();
+    let cached = std::time::Instant::now();
+    state.ensure_tree_rows();
+    let cached_time = cached.elapsed();
+
+    let rows = state.tree.len();
+    let images = state.image_cache_stats();
+    println!(
+        "QuestData 모두 펼치기: 열기 {open_time:?} · expand_all {expand_time:?} · ensure_expanded_images {sync_time:?}(프레임 {sync_frames}) · 평탄화 {flatten_time:?} · 캐시 재사용 {cached_time:?} · 행 {rows} · 이미지 캐시 {images:?}"
+    );
+    assert_eq!(
+        images,
+        Some((0, 0)),
+        "모두 펼치기가 이미지를 열었다(거대 파일 프리즈의 원인)"
+    );
+    assert!(rows > 1_000, "행이 너무 적다: {rows}");
+    assert!(
+        expand_time + sync_time + flatten_time < std::time::Duration::from_millis(500),
+        "모두 펼치기 한 프레임이 너무 길다: expand {expand_time:?} + sync {sync_time:?} + flatten {flatten_time:?}"
+    );
+    assert!(
+        cached_time < std::time::Duration::from_millis(20),
+        "캐시가 맞는데 다시 평탄화했다: {cached_time:?}"
+    );
+
+    // 실제 UI(트리 탭)에서 '모두 펼치기'를 누른 뒤 프레임 시간.
+    // (2단계 리뷰에서 같은 경로가 **84.3초** 걸렸다 — ADR 0012.)
+    let mut state = AppState::empty();
+    state.open_path(&path).expect("QuestData.wz 열기");
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1200.0, 900.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::wz_tree::show(ui, state),
+            state,
+        );
+    harness.run();
+    let frame_started = std::time::Instant::now();
+    harness.get_by_label("모두 펼치기").click();
+    harness.run();
+    let frame_time = frame_started.elapsed();
+    println!(
+        "QuestData '모두 펼치기' 클릭 뒤 프레임 {frame_time:?} · 행 {} · 이미지 캐시 {:?}",
+        harness.state().tree.len(),
+        harness.state().image_cache_stats()
+    );
+    assert!(
+        frame_time < std::time::Duration::from_secs(1),
+        "클릭 뒤 프레임이 너무 길다: {frame_time:?}"
+    );
 }
 
 #[test]
