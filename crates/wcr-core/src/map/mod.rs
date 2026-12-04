@@ -84,10 +84,13 @@ impl MapRect {
         self.bottom.saturating_sub(self.top).max(0)
     }
 
-    /// 폭이나 높이가 0인가(원본 `Rectangle.IsEmpty`).
+    /// 폭과 높이가 모두 0인가(원본 `Rectangle.IsEmpty` = `width == 0 && height == 0`).
+    ///
+    /// 수평 발판(`y1 == y2`)은 높이가 0이지만 **비어 있지 않다** — 합집합에서 빠지면 지도
+    /// 크기가 발판 하나로 줄어든다.
     #[must_use]
     pub fn is_empty(self) -> bool {
-        self.width() == 0 || self.height() == 0
+        self.width() == 0 && self.height() == 0
     }
 
     /// 중심.
@@ -727,9 +730,46 @@ mod tests {
         assert_eq!(map.id, Some(999_999_999));
         assert!(map.vrect.is_empty());
         assert_eq!(map.warnings.len(), 1);
-        // 발판이 수직 벽이면 폭이 0이라 지도 크기는 비어 있다(원본도 같은 결과).
-        assert!(map.bounds().is_empty());
+        // 수직 벽 하나뿐이라 폭은 0이지만, 높이는 있다(원본 `Rectangle`도 폭·높이가 둘 다 0일 때만 빈 것).
+        let bounds = map.bounds();
+        assert_eq!(bounds.width(), 0);
+        assert_eq!(bounds.top, -250);
+        assert_eq!(bounds.bottom, 300);
         assert!(map.footholds[0].footholds[0].is_wall());
+    }
+
+    #[test]
+    fn flat_footholds_still_grow_bounds() {
+        // VR이 없는 맵: 수평 발판만 있어도 지도 폭이 나와야 한다(원본 `Rectangle.IsEmpty`는
+        // 폭·높이가 **둘 다** 0일 때만 참이다).
+        let mut node = WzNode::directory("999999998.img");
+        node.push(WzNode::int("dummy", 0));
+        let mut foothold = WzNode::directory("foothold");
+        let mut layer = WzNode::directory("0");
+        let mut group = WzNode::directory("0");
+        let mut first = WzNode::directory("1");
+        first.push(WzNode::int("x1", 0));
+        first.push(WzNode::int("y1", 100));
+        first.push(WzNode::int("x2", 400));
+        first.push(WzNode::int("y2", 100));
+        let mut second = WzNode::directory("2");
+        second.push(WzNode::int("x1", 400));
+        second.push(WzNode::int("y1", 60));
+        second.push(WzNode::int("x2", 900));
+        second.push(WzNode::int("y2", 60));
+        group.push(first);
+        group.push(second);
+        layer.push(group);
+        foothold.push(layer);
+        node.push(foothold);
+
+        let map = MapData::from_node(&node);
+        let bounds = map.bounds();
+        assert_eq!(bounds.left, 0);
+        assert_eq!(bounds.right, 900);
+        // 위로 250, 아래로 200 여유(원본 `CalcMapSize`).
+        assert_eq!(bounds.top, 60 - 250);
+        assert_eq!(bounds.bottom, 100 + 200);
     }
 
     #[test]

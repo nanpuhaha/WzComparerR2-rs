@@ -588,8 +588,7 @@ impl FramePainter<'_> {
             return false;
         };
         let (x, y) = self.camera.world_to_screen(obj.x as f32, obj.y as f32);
-        let left = x - sprite.origin.0 as f32 * self.camera.zoom();
-        let top = y - sprite.origin.1 as f32 * self.camera.zoom();
+        let (left, top) = self.sprite_topleft(x, y, &sprite, obj.flip);
         if !self.sprite_visible(left, top, &sprite) {
             self.stats.culled += 1;
             return false;
@@ -614,8 +613,7 @@ impl FramePainter<'_> {
             return false;
         };
         let (x, y) = self.camera.world_to_screen(tile.x as f32, tile.y as f32);
-        let left = x - sprite.origin.0 as f32 * self.camera.zoom();
-        let top = y - sprite.origin.1 as f32 * self.camera.zoom();
+        let (left, top) = self.sprite_topleft(x, y, &sprite, false);
         if !self.sprite_visible(left, top, &sprite) {
             self.stats.culled += 1;
             return false;
@@ -643,6 +641,18 @@ impl FramePainter<'_> {
                 None
             }
         }
+    }
+
+    /// 그림의 화면 좌상단. 뒤집혀 있으면 기준점이 `(w - origin.x, origin.y)`가 된다
+    /// (원본 `MeasureDrawingRect` + `SpriteEffects.FlipHorizontally`와 같다).
+    fn sprite_topleft(&self, x: f32, y: f32, sprite: &SpriteFrame, flip: bool) -> (f32, f32) {
+        let zoom = self.camera.zoom();
+        let origin_x = if flip {
+            sprite.image.width() as f32 - sprite.origin.0 as f32
+        } else {
+            sprite.origin.0 as f32
+        };
+        (x - origin_x * zoom, y - sprite.origin.1 as f32 * zoom)
     }
 
     fn sprite_visible(&self, left: f32, top: f32, sprite: &SpriteFrame) -> bool {
@@ -1294,5 +1304,92 @@ mod tests {
         assert_eq!(pixel(&image, 2, 2), [1, 0, 0, 255]);
         // z=0 타일만 있는 오른쪽 1px.
         assert_eq!(pixel(&image, 6, 2), [0, 1, 0, 255]);
+    }
+}
+
+#[cfg(test)]
+mod flip_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use wcr_core::map::{Layer, MapData, MapRect, Obj};
+
+    use super::{MapCamera, MapViewOptions, SpriteFrame, SpriteSource, render_map};
+
+    struct OneSprite(Arc<crate::painter::RasterImage>, (i32, i32));
+
+    impl SpriteSource for OneSprite {
+        fn frame(&mut self, _key: &str, _time: u32) -> Option<SpriteFrame> {
+            Some(SpriteFrame {
+                image: self.0.clone(),
+                origin: self.1,
+                z: 0,
+            })
+        }
+    }
+
+    fn map_with_obj(flip: bool) -> MapData {
+        let mut map = MapData {
+            vrect: MapRect::new(0, 0, 40, 40),
+            layers: (0..8)
+                .map(|level| Layer {
+                    level,
+                    ..Layer::default()
+                })
+                .collect(),
+            ..MapData::default()
+        };
+        map.layers[0].objects.push(Obj {
+            index: 0,
+            set: Some("s".to_owned()),
+            l0: Some("a".to_owned()),
+            l1: Some("b".to_owned()),
+            l2: Some("c".to_owned()),
+            x: 20,
+            y: 20,
+            z: 0,
+            flip,
+            hide: false,
+            light: false,
+            spine_ani: None,
+        });
+        let _ = BTreeMap::<String, u8>::new();
+        map
+    }
+
+    #[test]
+    fn flipped_sprite_mirrors_around_origin() {
+        // 4×2 그림, 기준점 (1,2). 뒤집으면 기준점이 (w-1, 2) = (3,2)이 되어 왼쪽으로 3칸 옮겨진다.
+        let mut image = crate::painter::RasterImage::new(4, 2);
+        image.fill(wcr_core::Color {
+            r: 200,
+            g: 0,
+            b: 0,
+            a: 255,
+        });
+        let image = Arc::new(image);
+        let camera = MapCamera::new((20.0, 20.0), 1.0, 40, 40, MapRect::new(0, 0, 40, 40));
+
+        let mut normal = OneSprite(image.clone(), (1, 2));
+        let (plain, _) = render_map(
+            &map_with_obj(false),
+            &camera,
+            &mut normal,
+            &MapViewOptions::default(),
+        );
+        // 정상: 왼쪽 = 20 - 1 = 19.
+        assert_eq!(plain.pixel(19, 18), Some([200, 0, 0, 255]));
+        assert_eq!(plain.pixel(18, 18), Some([0, 0, 0, 0]));
+
+        let mut flipped = OneSprite(image, (1, 2));
+        let (mirror, _) = render_map(
+            &map_with_obj(true),
+            &camera,
+            &mut flipped,
+            &MapViewOptions::default(),
+        );
+        // 뒤집힘: 왼쪽 = 20 - 3 = 17.
+        assert_eq!(mirror.pixel(17, 18), Some([200, 0, 0, 255]));
+        assert_eq!(mirror.pixel(16, 18), Some([0, 0, 0, 0]));
     }
 }
