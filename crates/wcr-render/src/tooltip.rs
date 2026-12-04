@@ -436,17 +436,22 @@ fn paint_block(
                 + ((LINE_HEIGHT as f32 - glyphs.line_height(size)) / 2.0)
                     .round()
                     .max(0.0) as i32;
-            let mut x = PADDING_X as i32;
-            for (text, color) in left {
-                glyphs.draw(image, x, top, text, size, *color);
-                x += glyphs.measure(text, size).ceil() as i32;
-            }
             let right_width: f32 = right
                 .iter()
                 .map(|(text, _)| glyphs.measure(text, size))
                 .sum();
-            let mut right_x =
+            let right_x =
                 (width as f32 - PADDING_X as f32 - right_width).max(PADDING_X as f32) as i32;
+            // 왼쪽 칸은 오른쪽 칸을 **칩범하지 않는다** — 원본 `SetItemTooltipRender`은
+            // `Compact`(끝에 `..`)로 잘라 오른쪽 칸 앞에 갖다 놓는다.
+            let available = (right_x - PADDING_X as i32 - 4).max(0) as f32;
+            let left = compact_spans(left, glyphs, size, available);
+            let mut x = PADDING_X as i32;
+            for (text, color) in &left {
+                glyphs.draw(image, x, top, text, size, *color);
+                x += glyphs.measure(text, size).ceil() as i32;
+            }
+            let mut right_x = right_x;
             for (text, color) in right {
                 glyphs.draw(image, right_x, top, text, size, *color);
                 right_x += glyphs.measure(text, size).ceil() as i32;
@@ -616,6 +621,50 @@ fn push_char(line: &mut Vec<(String, Color)>, ch: char, color: Color) {
             line.push((piece.to_owned(), color));
         }
     }
+}
+
+/// 왼쪽 칸을 `max_width`에 맞게 줄인다 — 원본 GDI+ `Compact`처럼 끝에 `..`을 붙인다.
+///
+/// 두 칸 줄(Row)은 접지 않으므로, 이름이 길면 오른쪽 분류 칸과 겹쳐 둘 다 읽을 수 없게 된다.
+fn compact_spans(
+    spans: &[(String, Color)],
+    glyphs: &dyn GlyphSource,
+    size: f32,
+    max_width: f32,
+) -> Vec<(String, Color)> {
+    const ELLIPSIS: &str = "..";
+    let total: f32 = spans
+        .iter()
+        .map(|(text, _)| glyphs.measure(text, size))
+        .sum();
+    if total <= max_width {
+        return spans.to_vec();
+    }
+    let budget = (max_width - glyphs.measure(ELLIPSIS, size)).max(0.0);
+    let mut out: Vec<(String, Color)> = Vec::new();
+    let mut used = 0.0_f32;
+    'spans: for (text, color) in spans {
+        let mut piece = String::new();
+        for ch in text.chars() {
+            let mut buffer = [0_u8; 4];
+            let glyph = ch.encode_utf8(&mut buffer);
+            let width = glyphs.measure(glyph, size);
+            if used + width > budget {
+                if !piece.is_empty() {
+                    out.push((piece, *color));
+                }
+                break 'spans;
+            }
+            piece.push(ch);
+            used += width;
+        }
+        out.push((piece, *color));
+    }
+    match out.last_mut() {
+        Some(last) => last.0.push_str(ELLIPSIS),
+        None => out.push((ELLIPSIS.to_owned(), MUTED_COLOR)),
+    }
+    out
 }
 
 fn blit_icon(
@@ -896,6 +945,48 @@ mod tests {
         assert!(
             !(right[0] > 200 && right[1] > 200 && right[2] > 200),
             "오른쪽 여백까지 글자가 넘쳤다: {right:?}"
+        );
+    }
+
+    #[test]
+    fn two_column_row_truncates_the_left_name_instead_of_overlapping() {
+        use wcr_core::chara::tooltip::CardBlock;
+        // 왼쪽 이름이 카드 폭을 넘게 길어도 오른쪽 분류를 침범하지 않는다(원본 `Compact`).
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::Row {
+            left: vec![(
+                "아주아주아주긴세트부위아이템이름입니다정말로깁니다".repeat(2),
+                wcr_core::tooltip::Color::rgb(255, 0, 0),
+            )],
+            right: vec![(
+                "(모자)".to_owned(),
+                wcr_core::tooltip::Color::rgb(0, 0, 255),
+            )],
+        });
+        let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        let mut blue_min = u32::MAX;
+        let mut red_max = 0_u32;
+        for y in 0..image.height {
+            for x in 0..image.width {
+                let Some([r, g, b, a]) = image.pixel(x, y) else {
+                    continue;
+                };
+                if a < 200 {
+                    continue;
+                }
+                if b > 200 && r < 60 && g < 60 {
+                    blue_min = blue_min.min(x);
+                }
+                if r > 200 && g < 60 && b < 60 {
+                    red_max = red_max.max(x);
+                }
+            }
+        }
+        assert!(blue_min < u32::MAX, "오른쪽 분류가 그려지지 않았다");
+        assert!(red_max > 0, "왼쪽 이름이 그려지지 않았다");
+        assert!(
+            red_max + 2 <= blue_min,
+            "이름이 분류 칸을 침범했다: 왼쪽 끝 {red_max}, 오른쪽 시작 {blue_min}"
         );
     }
 
