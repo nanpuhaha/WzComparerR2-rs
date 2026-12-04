@@ -34,12 +34,15 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+mod build;
+
+pub(crate) use build::build_card;
 use wcr_core::chara::Potential;
 use wcr_core::chara::potential::OptionRef;
 use wcr_core::chara::tooltip::{IconImage, TooltipCard};
 use wcr_core::string_linker::{SourceArea, StringLinker};
 use wcr_render::tooltip::{
-    AbGlyphSource, GlyphSource, PaintOptions, Rgba8Image, StubGlyphSource, paint_card,
+    AbGlyphSource, FrameStyle, GlyphSource, PaintOptions, Rgba8Image, StubGlyphSource, paint_card,
 };
 use wcr_wz::{LoadOptions, WzImage, WzNode, WzPackage, WzValue};
 
@@ -78,89 +81,82 @@ impl CharaSimKind {
     }
 }
 
-/// 노드가 속한 WZ 세트(배포 폴더).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CharaSimArea {
-    /// `Character/`.
-    Gear,
-    /// `Item/`.
-    Item,
-    /// `Skill/`.
-    Skill,
-    /// `Mob/`.
-    Mob,
-    /// `Npc/`.
-    Npc,
-    /// `Etc/SetItemInfo.img`.
-    SetItem,
-}
-
-impl CharaSimArea {
-    /// 카드 종류.
-    #[must_use]
-    pub const fn kind(self) -> CharaSimKind {
-        match self {
-            Self::Gear => CharaSimKind::Gear,
-            Self::Item => CharaSimKind::Item,
-            Self::Skill => CharaSimKind::Skill,
-            Self::Mob => CharaSimKind::Mob,
-            Self::Npc => CharaSimKind::Npc,
-            Self::SetItem => CharaSimKind::SetItem,
-        }
-    }
-}
-
-/// 문서 이름·루트 폴더·이미지 이름으로 세트를 판단한다.
+/// 노드가 속한 WZ 세트(배포 폴더)에서 카드 종류를 판단한다.
 ///
-/// 우선순위: `SetItemInfo.img` → 트리 첫 폴더 이름 → 문서 파일 이름.
+/// 우선순위: `String.wz`(카드 없음) → `SetItemInfo.img` → 트리 첫 폴더 이름 → 문서 파일 이름.
 /// 알 수 없으면 `None`(카드를 만들지 않는다 — ID만 보고 넘겨짚지 않는다).
 #[must_use]
 pub fn detect_area(
     document_title: &str,
     root_name: Option<&str>,
     image_name: Option<&str>,
-) -> Option<CharaSimArea> {
+) -> Option<CharaSimKind> {
+    // `String.wz`는 이름 사전이다. 루트가 `Mob.img`여도 몹 카드를 만들면 안 된다
+    // (예전에는 빨간 오류 배너가 떴다).
+    let stem = document_stem(document_title);
+    if stem == "string" {
+        return None;
+    }
     if image_name.is_some_and(|name| name.eq_ignore_ascii_case("SetItemInfo.img")) {
-        return Some(CharaSimArea::SetItem);
+        return Some(CharaSimKind::SetItem);
     }
-    if let Some(area) = root_name.and_then(area_of_set_name) {
-        return Some(area);
+    if let Some(kind) = root_name.and_then(kind_of_set_name) {
+        return Some(kind);
     }
-    let stem = document_title
-        .split('(')
-        .next()
-        .unwrap_or(document_title)
-        .trim()
-        .trim_end_matches(".wz")
-        .trim_end_matches(".ms");
-    area_of_set_name(stem)
+    kind_of_set_name(&stem)
 }
 
-fn area_of_set_name(name: &str) -> Option<CharaSimArea> {
-    let lower = name.to_ascii_lowercase();
-    if lower.starts_with("character") || CHARACTER_CATEGORIES.contains(&lower.as_str()) {
-        return Some(CharaSimArea::Gear);
+/// 문서 이름에서 확장자·꼬리표를 떼고 소문자로 만든다(`CAP.WZ` → `cap`, `Mob_00000.ms` → `mob`).
+fn document_stem(title: &str) -> String {
+    let stem = title.split('(').next().unwrap_or(title).trim();
+    let lower = stem.to_ascii_lowercase();
+    let lower = lower
+        .strip_suffix(".wz")
+        .or_else(|| lower.strip_suffix(".ms"))
+        .unwrap_or(&lower);
+    // 분할 배포본은 `Cap_000.wz`처럼 뒤에 `_<번호>`가 붙는다.
+    strip_split_suffix(lower).to_owned()
+}
+
+fn strip_split_suffix(name: &str) -> &str {
+    let mut result = name;
+    while let Some(position) = result.rfind('_') {
+        let tail = &result[position + 1..];
+        if !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_digit()) {
+            result = &result[..position];
+        } else {
+            break;
+        }
+    }
+    result
+}
+
+fn kind_of_set_name(name: &str) -> Option<CharaSimKind> {
+    let lower = document_stem(name);
+    let lower = lower.as_str();
+    if lower.starts_with("character") || CHARACTER_CATEGORIES.contains(&lower) {
+        return Some(CharaSimKind::Gear);
     }
     if lower.starts_with("item")
         || matches!(
-            lower.as_str(),
+            lower,
             "cash" | "consume" | "etc" | "install" | "pet" | "special"
         )
     {
-        return Some(CharaSimArea::Item);
+        return Some(CharaSimKind::Item);
     }
     if lower.starts_with("mob") {
-        return Some(CharaSimArea::Mob);
+        return Some(CharaSimKind::Mob);
     }
     if lower.starts_with("npc") {
-        return Some(CharaSimArea::Npc);
+        return Some(CharaSimKind::Npc);
     }
     if lower.starts_with("skill") {
-        return Some(CharaSimArea::Skill);
+        return Some(CharaSimKind::Skill);
     }
     if lower.starts_with("etc") {
         // `Etc/Etc.wz`는 아이템 기타 분류다(세트는 이미지 이름으로 갈린다).
-        return Some(CharaSimArea::Item);
+        return Some(CharaSimKind::Item);
     }
     None
 }
@@ -240,15 +236,16 @@ pub fn find_model_root(
 
 fn node_id(kind: CharaSimKind, name: &str) -> Option<i32> {
     let stem = name.strip_suffix(".img").unwrap_or(name);
-    if stem.is_empty() || !stem.bytes().all(|b| b.is_ascii_digit()) {
+    let digits = stem.strip_prefix('-').unwrap_or(stem);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let digits = stem.len();
     let id: i32 = stem.parse().ok()?;
     let ok = match kind {
-        CharaSimKind::Gear => digits == 8,
-        CharaSimKind::Item => (6..=8).contains(&digits),
-        CharaSimKind::Mob | CharaSimKind::Npc | CharaSimKind::Skill => digits >= 7,
+        CharaSimKind::Gear => digits.len() == 8,
+        CharaSimKind::Item => (6..=8).contains(&digits.len()),
+        CharaSimKind::Mob | CharaSimKind::Npc | CharaSimKind::Skill => digits.len() >= 7,
+        // 세트 ID는 `-1`(음수)일 수도, 자릿수가 다를 수도 있다.
         CharaSimKind::SetItem => true,
     };
     ok.then_some(id)
@@ -256,21 +253,46 @@ fn node_id(kind: CharaSimKind, name: &str) -> Option<i32> {
 
 fn matches_node(kind: CharaSimKind, node: &WzNode) -> bool {
     match kind {
-        CharaSimKind::Gear => {
+        // `Gear::from_node`는 `info`를 필수로 본다. 예전에는 `icon`만 있는 노드를 수락해
+        // `find_model_root`는 찾았다고 하고 바로 `Err("info 노드가 없다")`가 났다.
+        CharaSimKind::Gear => node.find("info").is_some(),
+        // 실제 `Item/Special/*.img`에는 `info`가 없는 아이템이 있다. 다만 `info`도 아이콘도
+        // 없는 노드(`Etc.wz/Commodity.img`의 가격 항목)는 아이템이 아니다.
+        CharaSimKind::Item => {
             node.find("info").is_some()
                 || node.find("icon").is_some()
                 || node.find("iconRaw").is_some()
+                || node.find("sample").is_some()
         }
-        // 실제 `Item/Special/*.img`에는 `info`가 없는 아이템이 있다(원본도 허용).
-        CharaSimKind::Item => true,
         CharaSimKind::Mob | CharaSimKind::Npc => node.find("info").is_some(),
         CharaSimKind::Skill => {
             node.find("common").is_some()
                 || node.find("level").is_some()
                 || node.find("icon").is_some()
         }
-        CharaSimKind::SetItem => node.find("setItemName").is_some(),
+        // `setItemName`이 없는 세트도 있다(`SetItem::from_node`는 이름을 선택으로 본다).
+        CharaSimKind::SetItem => true,
     }
+}
+
+/// 선택한 노드에서 모델 이름을 찾는다 — 가장 깊은 숫자 이름(없으면 이미지 이름).
+///
+/// `01002000.img/info`를 골라도 모델은 `01002000.img`다. 이 이름으로 종류를 확정해야
+/// `Item.wz` 안의 장비 픽스처가 빈 아이템 카드로 가지 않는다.
+#[must_use]
+pub fn model_name(image_name: &str, inner_path: &str) -> String {
+    for component in inner_path.split('/').rev().filter(|part| !part.is_empty()) {
+        if looks_numeric(component) {
+            return component.to_owned();
+        }
+    }
+    image_name.to_owned()
+}
+
+fn looks_numeric(name: &str) -> bool {
+    let stem = name.strip_suffix(".img").unwrap_or(name);
+    let digits = stem.strip_prefix('-').unwrap_or(stem);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// 카드 미리보기(텍스처 + 원본 픽셀 + 평문).
@@ -364,6 +386,11 @@ pub struct CharaSimState {
     locations: LocationTables,
     /// 스킬 카드에 쓸 현재 레벨.
     pub skill_level: i32,
+    /// 사용자가 레벨을 **직접** 골랐는가(고르기 전에는 1레벨 카드를 보여 준다).
+    ///
+    /// 레벨 0도 고를 수 있어야 하지만(교차 리뷰 결함), 처음 스킬을 열었을 때 0레벨 카드만
+    /// 보이면 쓸모가 없다. 그래서 "아직 고르지 않았음"과 "0을 골랐음"을 나눈다.
+    pub skill_level_chosen: bool,
     /// 지금 카드의 스킬 최대 레벨(레벨 입력 범위).
     pub skill_max: i32,
 }
@@ -387,6 +414,14 @@ impl LinkedCanvasCache {
     #[must_use]
     pub fn icon(&mut self, document_path: &Path, outlink: &str) -> Option<IconImage> {
         const MARKER: &str = "/_Canvas/";
+        // `..`가 섞인 경로는 DATA 루트 밖을 가리킬 수 있다 — 열지 않는다.
+        if outlink
+            .split('/')
+            .any(|segment| segment == ".." || segment == ".")
+        {
+            self.last_error = Some(format!("_outlink 경로에 `..`가 있다: {outlink}"));
+            return None;
+        }
         let Some(position) = outlink.find(MARKER) else {
             self.last_error = Some(format!("_outlink 경로에 /_Canvas/가 없다: {outlink}"));
             return None;
@@ -477,6 +512,14 @@ fn canvas_package_candidates(document_path: &Path, prefix: &str) -> Vec<PathBuf>
     candidates
 }
 
+/// `_inlink`/`_outlink` 값을 읽는다.
+fn link_value(node: &WzNode, name: &str) -> Option<String> {
+    match &node.find(name)?.value {
+        WzValue::String(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
 /// 이미지 안 경로의 캔버스를 [`IconImage`]로 디코드한다(`_inlink`도 따라간다).
 fn canvas_in(image: &WzImage, root: &WzNode, path: &str) -> Option<IconImage> {
     let node = root.find_path(path)?;
@@ -496,14 +539,28 @@ fn canvas_in(image: &WzImage, root: &WzNode, path: &str) -> Option<IconImage> {
 }
 
 /// 캔버스 하나를 [`IconImage`]로 디코드한다.
+///
+/// 2배 이상 배율은 원본 `GearGraphics.EnlargeBitmap`처럼 **픽셀 복제로 미리** 늘린다
+/// (`Rgba8Image::enlarge_nearest`의 프로덕션 호출치).
 fn decode_canvas_icon(image: &WzImage, canvas: &wcr_wz::WzCanvas, path: &str) -> Option<IconImage> {
     let pixels = image.decode_canvas(canvas).ok()?;
     let scale = u32::try_from(canvas.actual_scale()).unwrap_or(1).max(1);
-    Some(IconImage {
+    let base = Rgba8Image {
         width: pixels.width,
         height: pixels.height,
+        pixels: pixels.rgba8,
+    };
+    let (width, height, rgba, scale) = if scale > 1 {
+        let enlarged = base.enlarge_nearest(scale);
+        (enlarged.width, enlarged.height, enlarged.pixels, 1)
+    } else {
+        (base.width, base.height, base.pixels, scale)
+    };
+    Some(IconImage {
+        width,
+        height,
         scale,
-        rgba: pixels.rgba8,
+        rgba,
         alt: path.rsplit('/').next().unwrap_or(path).to_owned(),
     })
 }
@@ -513,6 +570,18 @@ impl CharaSimState {
     #[must_use]
     pub fn cache_key(&self) -> Option<&str> {
         self.cache_key.as_deref()
+    }
+
+    /// 이 선택은 다시 보지 않는다(카드가 없는 문서·실패한 노드).
+    pub fn remember(&mut self, key: &str) {
+        self.cache_key = Some(key.to_owned());
+    }
+
+    /// 실패 이유를 남기고 같은 선택을 반복하지 않는다.
+    pub fn set_error(&mut self, key: &str, error: String) {
+        self.error = Some(error);
+        self.preview = None;
+        self.cache_key = Some(key.to_owned());
     }
 
     /// 다음 프레임에 다시 그리게 한다(레벨 변경 등).
@@ -658,22 +727,45 @@ impl CharaSimState {
         key: &str,
     ) -> Option<IconImage> {
         let node = root.find_path(key)?;
+        self.resolve_canvas(document_path, image, node, key)
+    }
+
+    /// 캔버스 노드를 `_outlink` → `_inlink` 순으로 풀어 픽셀로 만든다.
+    ///
+    /// `_inlink` 경로는 **이미지 루트** 기준이다(모델 루트가 아니다) — 분류 이미지 안의
+    /// 아이템·스킬처럼 모델 루트가 안쪽으로 들어가 있으면 모델 루트에서 찾다 실패했다.
+    fn resolve_canvas(
+        &mut self,
+        document_path: &Path,
+        image: &WzImage,
+        node: &WzNode,
+        path: &str,
+    ) -> Option<IconImage> {
+        if let Some(target) = link_value(node, "_outlink") {
+            return self.linked_canvas.icon(document_path, &target);
+        }
+        if let Some(target) = link_value(node, "_inlink") {
+            let linked = image.root.find_path(&target)?;
+            // `_inlink` → `_outlink` 연쇄도 따라간다(예전에는 여기서 끝났다).
+            if let Some(outlink) = link_value(linked, "_outlink") {
+                return self.linked_canvas.icon(document_path, &outlink);
+            }
+            if let Some(inlink) = link_value(linked, "_inlink") {
+                let again = image.root.find_path(&inlink)?;
+                if let WzValue::Canvas(canvas) = &again.value {
+                    return decode_canvas_icon(image, canvas, &inlink);
+                }
+                return None;
+            }
+            let WzValue::Canvas(canvas) = &linked.value else {
+                return None;
+            };
+            return decode_canvas_icon(image, canvas, &target);
+        }
         let WzValue::Canvas(canvas) = &node.value else {
             return None;
         };
-        if let Some(target) = node.find("_outlink").and_then(|child| match &child.value {
-            WzValue::String(text) => Some(text.clone()),
-            _ => None,
-        }) {
-            return self.linked_canvas.icon(document_path, &target);
-        }
-        if let Some(target) = node.find("_inlink").and_then(|child| match &child.value {
-            WzValue::String(text) => Some(text.clone()),
-            _ => None,
-        }) {
-            return canvas_in(image, root, &target);
-        }
-        decode_canvas_icon(image, canvas, key)
+        decode_canvas_icon(image, canvas, path)
     }
 
     /// 몹 그림 — 원본 `Mob.Default` 순서(`stand/0`, `move/0`, `fly/0`, `info/thumbnail`, `info/default/0`).
@@ -794,11 +886,19 @@ impl CharaSimState {
         ctx: &egui::Context,
         key: &str,
         kind: CharaSimKind,
+        grade: Option<wcr_core::chara::GearGrade>,
         card: TooltipCard,
         title: String,
     ) -> Result<(), String> {
-        let image = paint_card(&card, self.glyph(), &PaintOptions::default());
-        let color = egui::ColorImage::from_rgba_unmultiplied(
+        // 등급별 테두리(원본 `GearItemBorderPen*`) — ADR 0014 D6.
+        let mut options = PaintOptions::default();
+        if let Some(grade) = grade {
+            options.frame = FrameStyle::for_grade(grade);
+        }
+        let image = paint_card(&card, self.glyph(), &options);
+        // `blend`는 **프리멀티플라이드** 알파로 쌓는다(`src*a + dst*(1-a)`).
+        // `from_rgba_unmultiplied`로 올리면 알파가 두 번 적용되어 배경이 탁해진다.
+        let color = egui::ColorImage::from_rgba_premultiplied(
             [image.width as usize, image.height as usize],
             &image.pixels,
         );
@@ -884,15 +984,24 @@ const DATA_ROOT_SEARCH_DEPTH: usize = 5;
 /// 폴더가 갈리고 `String.wz`는 루트의 `String/`에 있으므로, 옆 폴더만 보면 이름이 전부 `(null)`이 된다.
 #[must_use]
 pub fn string_candidates(document_path: &Path) -> Vec<PathBuf> {
-    let Some(mut folder) = document_path.parent() else {
-        return Vec::new();
+    // 폴더 문서(`DATA` 자체)를 열었으면 그 안의 `String/String.wz`도 후보이다
+    // (예전에는 부모부터 봐서 `DATA/String/String.wz`를 건너뛰었다).
+    // 디스크에 없는 경로(테스트)도 확장자가 없으면 폴더로 본다.
+    let is_folder = document_path.is_dir() || document_path.extension().is_none();
+    let mut folder = if is_folder {
+        document_path.to_path_buf()
+    } else {
+        match document_path.parent() {
+            Some(parent) => parent.to_path_buf(),
+            None => return Vec::new(),
+        }
     };
     let mut out = Vec::new();
     for _ in 0..=STRING_SEARCH_DEPTH {
         out.push(folder.join("String.wz"));
         out.push(folder.join("String").join("String.wz"));
         match folder.parent() {
-            Some(parent) => folder = parent,
+            Some(parent) => folder = parent.to_path_buf(),
             None => break,
         }
     }
@@ -962,16 +1071,16 @@ pub fn classify(name: &str) -> Option<(CharaSimKind, i32)> {
 ///
 /// `Item` 세트 안의 1xxxxxx ID는 장비 픽스처뿐이다(실제 `Item.wz`에는 없다). 그 외에는 세트가 정본이다.
 #[must_use]
-pub fn classify_in_area(area: CharaSimArea, name: &str) -> Option<(CharaSimKind, i32)> {
-    let id = crate::charsim::node_id(area.kind(), name)?;
+pub fn classify_in_area(area: CharaSimKind, name: &str) -> Option<(CharaSimKind, i32)> {
+    let id = node_id(area, name)?;
     let gear_band = (1_000_000..=1_999_999).contains(&id);
     match area {
         // `Item` 세트 안의 1xxxxxx는 픽스처뿐이지만(실제 `Item.wz`에는 없다) 옛 테스트가 쓴다.
-        CharaSimArea::Item if gear_band => Some((CharaSimKind::Gear, id)),
-        CharaSimArea::Gear if gear_band => Some((CharaSimKind::Gear, id)),
+        CharaSimKind::Item if gear_band => Some((CharaSimKind::Gear, id)),
+        CharaSimKind::Gear if gear_band => Some((CharaSimKind::Gear, id)),
         // 장비 세트에 아이템 ID가 있으면 잘못된 조합이다 — 넘겨짚지 않는다.
-        CharaSimArea::Gear => None,
-        other => Some((other.kind(), id)),
+        CharaSimKind::Gear => None,
+        other => Some((other, id)),
     }
 }
 
@@ -1075,6 +1184,10 @@ impl LocationTables {
         }
         self.opened_for = Some(root.to_path_buf());
         let path = root.join("Etc").join("Etc.wz");
+        // 새 루트에 `Etc.wz`가 없으면 예전 루트의 표를 비운다(다른 문서의 위치가 남았다).
+        self.mob.clear();
+        self.npc.clear();
+        self.error = None;
         if !path.is_file() {
             self.error = Some(format!("{}가 없다", path.display()));
             return;
@@ -1141,9 +1254,12 @@ fn read_location_image(package: &WzPackage, image_name: &str) -> BTreeMap<i32, V
 mod tests {
     use std::path::Path;
 
+    use wcr_wz::WzNode;
+
     use super::{
-        CharaSimArea, CharaSimKind, canvas_package_candidates, classify, classify_in_area,
-        detect_area, find_data_root, find_string_wz, string_candidates,
+        CharaSimKind, canvas_package_candidates, classify, classify_in_area, detect_area,
+        find_data_root, find_model_root, find_string_wz, matches_node, model_name,
+        string_candidates,
     };
 
     #[test]
@@ -1164,39 +1280,131 @@ mod tests {
     fn area_comes_from_the_set_folder_not_the_id() {
         assert_eq!(
             detect_area("Cap.wz", Some("Cap"), Some("01002000.img")),
-            Some(CharaSimArea::Gear)
+            Some(CharaSimKind::Gear)
         );
         assert_eq!(
             detect_area("Mob_00000.ms", Some("Mob"), Some("0100000.img")),
-            Some(CharaSimArea::Mob)
+            Some(CharaSimKind::Mob)
         );
         assert_eq!(
             detect_area("Etc.wz", Some("Etc"), Some("SetItemInfo.img")),
-            Some(CharaSimArea::SetItem)
+            Some(CharaSimKind::SetItem)
         );
         assert_eq!(
             detect_area("Skill_00000.ms", Some("Skill"), None),
-            Some(CharaSimArea::Skill)
+            Some(CharaSimKind::Skill)
         );
         // 실제 배포본은 분류 폴더마다 문서가 갈린다(`Character/Cap/Cap.wz`).
         assert_eq!(
             detect_area("Weapon.wz", Some("01000000.img"), None),
-            Some(CharaSimArea::Gear)
+            Some(CharaSimKind::Gear)
         );
         assert_eq!(detect_area("UI.wz", Some("UI"), None), None);
+    }
+
+    /// `String.wz`는 이름 사전이다 — 루트가 `Mob.img`여도 몹 카드·오류 배너를 만들지 않는다.
+    #[test]
+    fn string_dictionary_has_no_card() {
+        assert_eq!(
+            detect_area("String.wz", Some("Mob.img"), Some("Mob.img")),
+            None
+        );
+        assert_eq!(detect_area("String.wz", None, None), None);
+    }
+
+    /// 문서 이름은 대소문자·분할 접미사를 가리지 않는다(`CAP.WZ`, `Cap_000.wz`).
+    #[test]
+    fn document_names_are_case_and_split_insensitive() {
+        assert_eq!(detect_area("CAP.WZ", None, None), Some(CharaSimKind::Gear));
+        assert_eq!(
+            detect_area("Cap_000.wz", None, None),
+            Some(CharaSimKind::Gear)
+        );
+        assert_eq!(
+            detect_area("Mob_00000.WZ", None, None),
+            Some(CharaSimKind::Mob)
+        );
+        assert_eq!(
+            detect_area("Skill_00000.wz", None, None),
+            Some(CharaSimKind::Skill)
+        );
     }
 
     #[test]
     fn item_area_still_recognises_gear_fixtures() {
         assert_eq!(
-            classify_in_area(CharaSimArea::Item, "01002000.img"),
+            classify_in_area(CharaSimKind::Item, "01002000.img"),
             Some((CharaSimKind::Gear, 1_002_000))
         );
         assert_eq!(
-            classify_in_area(CharaSimArea::Item, "02000000.img"),
+            classify_in_area(CharaSimKind::Item, "02000000.img"),
             Some((CharaSimKind::Item, 2_000_000))
         );
-        assert!(classify_in_area(CharaSimArea::Gear, "02000000.img").is_none());
+        assert!(classify_in_area(CharaSimKind::Gear, "02000000.img").is_none());
+    }
+
+    /// 선택한 하위 노드에서 모델 이름을 찾는다(`…/01002000.img/info` → `01002000.img`).
+    #[test]
+    fn model_name_walks_up_to_the_numeric_component() {
+        assert_eq!(
+            model_name("Commodity.img", "01002000.img/info/price"),
+            "01002000.img"
+        );
+        assert_eq!(model_name("Commodity.img", "info/price"), "Commodity.img");
+        assert_eq!(model_name("SetItemInfo.img", "1000/Effect/0"), "0");
+    }
+
+    /// `Item.wz`의 장비 픽스처는 선택이 `info`여도 장비로 확정된다.
+    #[test]
+    fn fixture_child_node_is_classified_by_the_model_name() {
+        let image_name = "01002000.img";
+        let inner = "info";
+        let model = model_name(image_name, inner);
+        assert_eq!(
+            classify_in_area(CharaSimKind::Item, &model),
+            Some((CharaSimKind::Gear, 1_002_000))
+        );
+    }
+
+    /// `info` 없이 `icon`만 있는 노드는 장비가 아니다(`Gear::from_node`가 거부한다).
+    #[test]
+    fn gear_requires_info() {
+        let mut node = WzNode::directory("01002000.img");
+        node.push(WzNode::int("icon", 1));
+        assert!(!matches_node(CharaSimKind::Gear, &node));
+        node.push(WzNode::directory("info"));
+        assert!(matches_node(CharaSimKind::Gear, &node));
+    }
+
+    /// `Etc.wz/Commodity.img`의 가격 항목은 아이템이 아니다(빈 아이템 카드를 만들지 않는다).
+    #[test]
+    fn commodity_entry_is_not_an_item() {
+        let mut commodity = WzNode::directory("Commodity.img");
+        let mut entry = WzNode::directory("10000000");
+        entry.push(WzNode::int("price", 1000));
+        commodity.push(entry.clone());
+        assert!(!matches_node(CharaSimKind::Item, &entry));
+        assert!(
+            find_model_root(CharaSimKind::Item, &commodity, "Commodity.img", "10000000").is_none()
+        );
+        // 실제 아이템(`info`가 있는 노드)은 그대로 찾는다.
+        let mut item = WzNode::directory("02000000");
+        item.push(WzNode::directory("info"));
+        assert!(matches_node(CharaSimKind::Item, &item));
+    }
+
+    /// `-1` 세트 ID와 `setItemName` 없는 세트도 모델로 찾는다.
+    #[test]
+    fn set_item_accepts_negative_ids_without_a_name() {
+        let mut image = WzNode::directory("SetItemInfo.img");
+        let mut set = WzNode::directory("-1");
+        set.push(WzNode::directory("Effect"));
+        image.push(set);
+        assert!(matches_node(CharaSimKind::SetItem, &image.children[0]));
+        assert_eq!(
+            find_model_root(CharaSimKind::SetItem, &image, "SetItemInfo.img", "-1/Effect/0"),
+            Some(("-1".to_owned(), -1))
+        );
     }
 
     #[test]
@@ -1215,6 +1423,20 @@ mod tests {
         assert!(
             candidates.contains(&Path::new("/root/Data/String/String.wz").to_path_buf()),
             "상위 폴더의 String/String.wz를 보지 않는다: {candidates:?}"
+        );
+    }
+
+    /// 폴더 문서(`DATA`)를 열면 `DATA/String/String.wz`가 첫 후보이다.
+    #[test]
+    fn string_candidates_include_the_folder_document_itself() {
+        let candidates = string_candidates(Path::new("/root/Data"));
+        assert!(
+            candidates.contains(&Path::new("/root/Data/String/String.wz").to_path_buf()),
+            "폴더 문서의 String/String.wz를 보지 않는다: {candidates:?}"
+        );
+        assert_eq!(
+            candidates[1],
+            Path::new("/root/Data/String/String.wz").to_path_buf()
         );
     }
 

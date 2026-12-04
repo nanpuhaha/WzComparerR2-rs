@@ -212,10 +212,30 @@ fn inlink_icon_resolves_inside_the_same_image() {
     let mut state = open_state(&path);
     let gear = find_row(&state, "01002003.img");
     state.select(&gear);
+
+    // `icon()`은 `info/iconRaw`를 먼저 읽으므로 이 픽스처로는 `_inlink` 분기가 돌지 않는다
+    // (예전 테스트는 그래서 거짓양성이었다). `info/icon`을 직접 풀어 분기를 실행한다.
+    let image = state
+        .document
+        .as_mut()
+        .expect("문서")
+        .open_image_for(&gear)
+        .expect("이미지");
+    let icon = state
+        .charsim
+        .icon_at(&path, &image.root, image, &["info/icon"])
+        .expect("_inlink 아이콘");
+    assert_eq!((icon.width, icon.height), (2, 2), "_inlink 대상(2×2)이 아니다");
+    let first = &icon.rgba[..4];
+    assert!(
+        first != [255, 0, 255, 255],
+        "1×1 자리표시자를 그대로 썼다: {first:?}"
+    );
+
+    // 사용자 경로(선택 → 카드)도 같은 픽셀을 쓴다.
     let (kind, _title, plain) = preview(&mut state);
     assert_eq!(kind, CharaSimKind::Gear);
     assert!(plain.contains("[아이콘: iconRaw]"), "카드: {plain}");
-    // 1×1 자리표시자(보라)가 아니라 iconRaw의 2×2 픽셀이 쓰여야 한다.
     let preview = state.charsim.preview.as_ref().expect("미리보기");
     let mut placeholder = false;
     let mut pixel = false;

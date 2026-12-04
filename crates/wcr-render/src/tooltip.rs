@@ -386,7 +386,7 @@ fn text_block_height(lines: usize) -> u32 {
 fn block_height(
     block: &CardBlock,
     lines: &[Vec<(String, Color)>],
-    options: &PaintOptions,
+    _options: &PaintOptions,
 ) -> u32 {
     match block {
         CardBlock::Title { .. } => TITLE_HEIGHT.max(text_block_height(lines.len()) + 8),
