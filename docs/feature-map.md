@@ -349,10 +349,10 @@ wcr-app/src/
 
 | ID | 기능 | 근거 | Rust | 난이도 | 주의 |
 |---|---|---|---|---|---|
-| MAP-01 | 씬 그래프/레이어 | `MapScene.cs`, `SceneNode.cs`, `Patches2/*` | `map::scene` | L | back/layer0-7/fly/top/front/effect |
-| MAP-02 | 맵 데이터 로딩 | `MapData.cs`(1,780) | `map::patches` | XL | obj/tile/back/foothold/portal/reactor/life |
-| MAP-03 | 렌더 파이프라인 | `FrmMapRender2.SceneRendering.cs`, `MsSpriteRenderer.cs`, `MeshBatcher.cs` | `map` + `sprite/mesh` | XL | 배치/아틀라스/정렬 |
-| MAP-04 | 카메라/줌/해상도 | `Camera.cs`, `MapRenderTimer.cs` | `map::camera` | M | 정수 스케일 |
+| MAP-01 | 씬 그래프/레이어 | `MapScene.cs`, `SceneNode.cs`, `Patches2/*` | `wcr-render::map` + `wcr-core::map` | L | back/layer0-7/fly/top/front/effect. **구현(12-04)**: 컨테이너 순서(뒤 배경 → 층별 obj→tile → 앞 배경)를 그대로. 남음: fly/top/effect 노드 |
+| MAP-02 | 맵 데이터 로딩 | `MapData.cs`(1,780) | `wcr-core::map` | XL | obj/tile/back/foothold/portal/reactor/life. **구현(12-04, ADR 0015)**: info·miniMap·back·8개 층·foothold·life·portal·ladderRope. `no`(정수/문자열)·`life/id`(문자열) 혼재 처리. 남음: reactor/particle/light/effect |
+| MAP-03 | 렌더 파이프라인 | `FrmMapRender2.SceneRendering.cs`, `MsSpriteRenderer.cs`, `MeshBatcher.cs` | `wcr-render::map` | XL | 배치/아틀라스/정렬. **구현(12-04)**: CPU RGBA8 합성(시차·스크롤·타일·알파), `GetMeshBack` 식 그대로. 남음: wgpu 배치·아틀라스·가산 혼합·애니메이션 |
+| MAP-04 | 카메라/줌/해상도 | `Camera.cs`, `MapRenderTimer.cs` | `wcr-render::map` | M | 정수 스케일. **구현(12-04)**: 중심·배율·뷰포트 분리, 커서 고정 줌, 월드 경계 고정, `fit_all`. 남음: `1.1^ZoomLevel` 단계·screenMode 적응 |
 | MAP-05 | 조명/물 셰이더 | `LightRenderer.cs`, `Effects/ShaderMaterials.cs`, `Native/*` | `map::light` + `shader::*` | XL | DXBC 23종 재작성 |
 | MAP-06 | 파티클 | `Particles/*`(14) | `map::particle` | L | desc1/3, 블렌드, 컴퓨트 |
 | MAP-07 | 지형/이동/충돌 | `FootholdManager.cs`, seotbeo `BehaviorController.cs` | `map::foothold, mob_ai` | XL | 발판 그룹, 점프/비행 |
@@ -454,6 +454,8 @@ wcr-app/src/
 - seotbeo 추가: `BehaviorController`(몹 AI 2,191줄), `FootholdManager`, `CommandParser`(옵션 파싱 — `-f/-r`, `Count/Range/xRange/Regen/Flip/Pos`), `SummonPreset`, `MobProjectileItem`, `SkillItem`, `DraggableItem`, `CaptureRectItem`, `UIMiniMap3`, `UIWorldMap2`, `UISpineSelector`. 채팅 명령(`/summon` 등 15종)은 `FrmMapRender2.cs`의 스위치가 담당.
 
 **Rust 지침**: ① 씬 그래프는 ECS까지 갈 필요 없고 `Vec<Node>` + z-order 정렬로 충분. ② 텍스처 아틀라스(`TextureAtlas.cs` 참고)와 배치 렌더러를 먼저 만들고 그 위에 레이어를 얹는다. ③ 물/빛은 원본 클라이언트 셰이더의 "의미"만 재현하고, 파라미터 이름/범위는 `ShaderMaterials.cs`를 정본으로 삼는다. ④ 몹 AI는 `BehaviorController` 상태 머신을 그대로 옮기는 게 가장 빠르다(발판 그래프 API만 먼저 확정).
+
+**구현 메모(12-04, Slice 1)**: 그리기는 `wcr-render::map::render_map`이 **CPU RGBA8**로 한다(결정적·헤드리스). 참조 키는 `wcr-core::map`의 `sprite_key`가 만들고, 앱이 `_outlink`/`_inlink`를 따라 캔버스를 연다. 실제 배포본은 `Map/Back/<세트>.img/back/<no>`가 1×1 자리표식 + `Map/Back/_Canvas/...` 링크이고 `origin`/`z`는 자리표식에서 읽는다. 문서 배치(`DATA/Map` vs `DATA/Map/Map/Map1`)에 따라 키 앞부분을 떼어 보고 찾는다.
 
 ### 6.5 Avatar (AVT)
 

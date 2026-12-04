@@ -44,10 +44,10 @@
 | EXP-03 | GIF/APNG/MP4 인코더 | wcr-core::export | TODO | |
 | EXP-04 | 툴팁 PNG 대량 출력 | wcr-core::export | TODO | |
 | EXP-05 | 스킬 툴팁 내보내기 | wcr-core::export | TODO | |
-| MAP-01 | 씬 그래프/레이어 | wcr-render::scene | 부분 | z 정렬 레이어만 |
-| MAP-02 | 맵 데이터 로딩 | wcr-render::map | TODO | |
-| MAP-03 | 렌더 파이프라인 | wcr-render | TODO | |
-| MAP-04 | 카메라/줌/해상도 | wcr-render::map | TODO | |
+| MAP-01 | 씬 그래프/레이어 | wcr-render::scene + wcr-core::map | 부분 | **Slice 1(12-04)**: `MapScene` 컨테이너 순서를 그대로 옮겼다 — 뒤 배경 → 층 0..7(`obj` (z,index) → `tile` (frame z,index)) → 앞 배경 → 디버그 표식. `wcr-core::map`이 `MapData`(정보·배경·8개 층·발판·포탈·사다리·생명체·미니맵)를 읽고 `wcr-render::map::render_map`이 RGBA8 한 장으로 합성한다. 남음: 리액터·파티클·조명·스파인 노드, `PatchVisibility`의 태그·퀘스트 조건 |
+| MAP-02 | 맵 데이터 로딩 | wcr-core::map | 부분 | **Slice 1(12-04, ADR 0015)**: `MapData::from_node`/`from_image`가 `info`(VR·bgm·link·town/fly/swim·mapMark·returnMap·fieldLimit·fieldScript), `miniMap`(canvas `_outlink`·width/height/center/mag·`canvasN`), `back`(bS·ani·no·cx/cy·rx/ry·type→TileMode·front·f·a·screenMode·flowX/Y), 층 0..7(`info/tS`·tile u/no/x/y/zM·obj oS/l0..l2/z/f/hide/light), `foothold`(x1..y2·prev/next·piece, 수직/수평/뒤집힘/기울기), `life`(type m/n·id(문자열)·fh·f·hide·mobTime·rx0/1, `isCategory` 대응), `portal`(pn·pt→19종 표·tm·tn·script·image·impact), `ladderRope`, `info/link`(경로만 — 따라가는 일은 앱), VR 없으면 발판·사다리로 `CalcMapSize`. 참조 키는 모델이 만든다(`sprite_key`, 빈 이름이면 `None`). 실데이터 `wz-real/Map` 27,480 이미지에서 헤네시스 등 10개 그룹 확인. 남음: reactor/skyWhale/illuminantCluster/ToolTip/particle/light/effect 파싱, obj `moveType`/`moveNode`, 태그·퀘스트 |
+| MAP-03 | 렌더 파이프라인 | wcr-render::map | 부분 | **Slice 1(12-04, ADR 0015)**: `render_map`이 배경(시차 `center*(100+rx)/100`·스크롤 `rx*기준*time/20000`, 타일 반복 cx/cy·`flip`·`a` 알파)·오브젝트·타일을 최근접 확대/축소로 RGBA8에 합성한다(투명 배경). 골든 프레임 체크섬 + UI 5건. 남음: 가산 혼합(`blend`), 애니메이션 프레임(앱이 0프레임), 몹/NPC, 파티클, 물·빛 셰이더(MAP-05), 아틀라스/배치(wgpu) |
+| MAP-04 | 카메라/줌/해상도 | wcr-render::map | 부분 | **Slice 1(12-04)**: `MapCamera`(중심·배율·뷰포트 분리, `fit`/`fit_all`, `pan_screen`, `zoom_at`(커서 고정), `clamp_to_world`, `screen_to_world`/`world_to_screen`, `visible_world`). 앱 탭이 끌기·휠·맞춤/확대/축소 버튼. 남음: 원본의 `1.1^ZoomLevel` 정수 단계·`screenMode` 적응·해상도 프리셋 |
 | MAP-05 | 조명/물 셰이더 | wcr-render::shader | TODO | DXBC 23종 재작성 필요 |
 | MAP-06 | 파티클 | wcr-render::map | TODO | |
 | MAP-07 | 지형/이동/충돌 | wcr-render::map | TODO | |

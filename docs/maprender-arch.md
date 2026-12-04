@@ -1,0 +1,177 @@
+# MapRender 아키텍처 (`/architect` 산출물 — 2026-12-04)
+
+이 문서는 원본 `WzComparerR2`의 MapRender(맵 뷰어)를 Rust 워크스페이스의 단방향 크레이트
+그래프(`wcr-wz` → `wcr-core` → `wcr-render` → `wcr-app`)에 배치하는 설계다. 근거는 모두 로컬
+`upstream/`(`seotbeo_main`)의 실제 파일·심볼이고, 줄 번호는 2026-12-04 사본 기준이다.
+
+관련 문서: ADR 0015(결정 요약), `docs/feature-map.md` §5-D(MAP-01~14)와 §6.4, `docs/progress.md`.
+
+---
+
+## 1. 원본 구조 (근거)
+
+| 층 | 원본 파일·심볼 | 하는 일 |
+|---|---|---|
+| 맵 데이터 | `WzComparerR2.MapRender/MapData.cs` — `Load`(134), `LoadInfo`(212), `LoadMinimap`(258), `LoadBack`(299), `LoadLayer`(315), `LoadFoothold`(345), `LoadLife`(377), `LoadPortal`(447), `LoadReactor`(499), `LoadLadderRope`(514), `LoadParticle`(594), `LoadLight`(613), `CalcMapSize`(659) | `Map/Map{0..9}/<9자리>.img` 한 장 → 씬 구성 |
+| 배치 항목 | `Patches2/{BackItem,TileItem,ObjItem,PortalItem,FootholdItem,LadderRopeItem,LifeItem,ReactorItem,ParticleItem,IlluminantClusterItem}.cs` — 각 `LoadFromNode` | 노드 → 배치 값(좌표·z·플래그·참조 키) |
+| 씬 그래프 | `MapScene.cs`(11), `SceneNode.cs`(11) | `Back`·`Layers(0..7)`·`Fly`·`TopObj`·`Front`·`Effect`, `LayerNode{Obj,Reactor,Tile,Foothold}` |
+| 그리기 | `FrmMapRender2.SceneRendering.cs` — `GetSceneContainers`(1120), `GetDrawableItems`(1191), `GetMeshBack`(1381), `GetMeshObj`(1527), `GetMeshTile`(1550), `IsBackVisible`(1508); `MeshItem.cs`(`CompareTo` = Z0→Z1) | 컨테이너 순회 + (Z0,Z1) 정렬, 배경 시차·타일 계산 |
+| 카메라 | `Camera.cs` — `ClipRect`, `ScaledClipRect`, `Origin`, `Scale = 1.1^ZoomLevel`, `AdjustToWorldRect`, `MeasureDrawingRect`, `CameraToWorld` | 이동·확대·경계 고정 |
+| 리소스 | `ResourceLoader.cs` — `LoadAnimationData`(82), `InnerLoadAnimationData`(501), `LoadFrame`(591), `PreloadResource`(MapData.cs 780~) | 참조 키 → 프레임(origin·z·delay·a0/a1), `_outlink`/`_inlink` 해석 |
+| 링크 해석 | `WzComparerR2.Common/Wz_NodeExtension2.cs` — `GetLinkedSourceNode`(11): `source` → `_inlink`(같은 이미지) → `_outlink`(루트 기준) 순 | 1×1 자리표식 → 진짜 캔버스 |
+| 표시 토글 | `PatchVisibility.cs` | 배경/오브젝트/타일/포탈/발판/몹/NPC/효과 표시 |
+| 미니맵 | `MiniMap.cs`, `MapData.LoadMinimap`(`canvas`, `canvasN`, `width/height/centerX/centerY/mag`) | 맵 그림 + 축척 |
+| 오디오 | `Music.cs` | BGM(**MAP-11 완료**, `wcr-render::audio`) |
+
+### 확인된 사실(코드에서 직접)
+
+* **그리기 순서**는 `MapScene` 생성자의 노드 순서 그대로다: `Back` → `Layers` → `Fly` → `TopObj`
+  → `Front` → `Effect`. 층 안은 `Obj` → `Reactor` → `Tile` → `Foothold` 컨테이너 순서이고,
+  각 컨테이너 안에서만 `(Z0, Z1)`로 정렬한다. 즉 **타일이 오브젝트보다 나중에** 그려진다.
+* **배경 시차**: `GetMeshBack`은 스크롤 모드가 아니면 `position += Camera.Center * (100 + rx) / 100`
+  이다. `rx = 0`이면 화면 고정, `rx = -100`이면 월드 고정이다. 실제 데이터의 `rx`는 -1~-15가 흔하다.
+  스크롤 모드(`TileMode.ScrollHorizontal/Vertical`)는
+  `offset = rx * 기준거리 * time / 20000`, 기준거리는 `w && wx != 0`이면 `|wx|`, 아니면 100이다.
+* **`screenMode`**: `0`이면 항상, 아니면 `screenMode == Camera.DisplayMode + 1`일 때만 그린다
+  (비트 2는 1024×768 특례 — 원본 TODO).
+* **캔버스 링크**: 실제 배포본은 `Map/Back/<세트>.img/back/<no>`가 **1×1 자리표식 + `_outlink`**이고
+  진짜 그림은 `Map/Back/_Canvas/<세트>.img/back/<no>`에 있다. `origin`·`z`·`delay`는 **원본 노드**에서
+  읽는다(`LoadFrame`이 `GetLinkedSourceNode`로 텍스처만 따라간다).
+* **미니맵**도 같은 방식이다: `miniMap/canvas` → `Map/Map/MapN/_Canvas/<맵ID>.img/miniMap/canvas`
+  (실데이터 헤네시스 364×73 확인).
+* **`no` 타입 혼재**: `back/no`, `tile/no`가 정수인 맵과 문자열인 맵이 섞여 있다. 원본
+  `GetValueEx<string>`은 `IConvertible`로 정수를 문자열로 바꾼다.
+* **`life/id`는 문자열**이 흔하다(`"1300007"`). 원본 `GetValueEx<int>`가 `TryParse`한다.
+* **`calcMapSize`**: VR 사각형이 비면 발판 합집합에 위로 250·아래로 200을 더한다.
+
+---
+
+## 2. 크레이트 배치
+
+```text
+wcr-wz      (변경 없음)        .img 노드·캔버스 픽셀·폴더 레이아웃
+   ↓
+wcr-core::map                  맵 데이터 모델·파서 (GPU 모름, 참조 키만 만든다)
+   ↓
+wcr-render::map                카메라 + CPU 합성기(RGBA8) + 스프라이트 트레이트
+   ↓
+wcr-app::{maprender, tabs::maprender}   참조 키 → 캔버스 해석(캐시)·텍스처·조작·PNG
+```
+
+| 모듈 | 넣는 것 | 넣지 않는 것 |
+|---|---|---|
+| `wcr-core::map` (`mod.rs`, `items.rs`, `field.rs`, `minimap.rs`) | `MapData::from_node`/`from_image`, `MapRect`, `Layer`, `Back`, `Tile`, `Obj`, `Foothold`, `FootholdGroup`, `Portal`, `LadderRope`, `Life`, `MiniMapInfo`, `SpriteRef` | 그림 픽셀, WZ 경로 탐색, 카메라 |
+| `wcr-render::map` | `MapCamera`, `MapViewOptions`, `MapViewStats`, `SpriteFrame`, `SpriteSource` 트레이트, `render_map` | WZ 접근, egui, 파일 I/O |
+| `wcr-app::maprender` | `MapRenderState`, `SpriteCache`, `Resolver`(참조 키 → 캔버스, `_outlink`/`_inlink`), PNG 저장 | 합성 알고리즘(렌더에 있음) |
+| `wcr-app::tabs::maprender` | 레이어 토글, 끌기/휠, 맞춤/확대/축소, 상태 표시 | 상태 로직(위 모듈에 있음) |
+
+경계는 `cargo xtask verify-arch`가 강제한다(새 의존성 없음). `wcr-render::map`은 `--no-default-features`
+(GPU 없이)에서도 빌드된다.
+
+### 2.1 `wcr-core::map` 타입 스케치
+
+```rust
+pub struct MapData {
+    pub id: Option<i32>, pub name: String, pub link: Option<i32>,
+    pub vrect: MapRect, pub bgm: Option<String>, pub map_mark: Option<String>,
+    pub town: bool, pub can_fly: bool, pub can_swim: bool,
+    pub return_map: Option<i32>, pub forced_return: Option<i32>,
+    pub hide_minimap: bool, pub field_limit: i32, pub field_script: Option<String>,
+    pub mini_map: Option<MiniMapInfo>, pub backs: Vec<Back>,
+    pub layers: Vec<Layer>,            // 항상 8개
+    pub footholds: Vec<FootholdGroup>, pub life: Vec<Life>,
+    pub portals: Vec<Portal>, pub ladder_ropes: Vec<LadderRope>,
+    pub reactor_count: usize, pub warnings: Vec<String>,
+}
+impl MapData {
+    pub fn from_node(node: &WzNode) -> Self;      // 실패해도 기본값 + 경고
+    pub fn from_image(image: &WzImage) -> Self;
+    pub fn bounds(&self) -> MapRect;              // VR 없으면 발판·사다리
+    pub fn linked_image_path(id: i32) -> String;  // Map/Map{d}/{id:09}.img
+    pub fn summary_lines(&self) -> Vec<String>;   // 골든·진단
+}
+```
+
+참조 키는 모델이 만든다 — 렌더/앱이 경로 규칙을 다시 알지 않게 한다.
+
+```rust
+Back::sprite_key()  -> "Map/Back/<bS>.img/<back|ani|spineN>/<no>"
+Layer::tile_sprite_key(&tile) -> "Map/Tile/<tS>.img/<u>/<no>"
+Obj::sprite_key()   -> "Map/Obj/<oS>.img/<l0>/<l1>/<l2>"
+MiniMapInfo::canvas -> SpriteRef::{Outlink(path), Inlink(inner)}
+```
+
+### 2.2 `wcr-render::map` 타입 스케치
+
+```rust
+pub struct MapCamera { center, zoom, width, height, world, clamp }
+impl MapCamera {
+    pub fn fit(world, w, h) -> Self;      // 중심=월드 중심, 배율 1
+    pub fn fit_all(world, w, h) -> Self;  // 지도 전체가 보이게(최대 1배)
+    pub fn pan_screen(dx, dy); pub fn zoom_at(screen, factor); pub fn clamp_to_world();
+    pub fn world_to_screen(..); pub fn screen_to_world(..); pub fn visible_world() -> MapRect;
+}
+
+pub struct SpriteFrame { pub image: Arc<RasterImage>, pub origin: (i32,i32), pub z: i32 }
+pub trait SpriteSource { fn frame(&mut self, key: &str, time_ms: u32) -> Option<SpriteFrame>; }
+
+pub fn render_map(data, camera, sprites, options) -> (RasterImage, MapViewStats);
+```
+
+`render_map`은 결정적(같은 입력 → 같은 픽셀)이라 골든 체크섬과 3 OS CI가 같은 결과를 낸다.
+
+### 2.3 앱의 참조 키 해석 (원본 `ResourceLoader` + `GetLinkedSourceNode`)
+
+1. 키를 `(이미지 경로, 이미지 안 경로)`로 가른다(`*.img` 경계).
+2. 문서 배치에 맞춰 앞 조각을 떼어 본다(`Map/Back/x.img/…` → `Back/x.img/…`), 없으면 `Map/`을 붙인다.
+3. 노드에 `_outlink`(루트 기준)나 `_inlink`(같은 이미지)가 있으면 따라간다(최대 6회).
+4. 캔버스를 디코드한다. `origin`/`z`는 **처음 노드**의 값을 쓴다.
+5. 결과를 `키 → 그림` 캐시(4,096개)에 둔다. `Document`의 LRU(64개)는 맵에 너무 작다.
+
+---
+
+## 3. 수직 슬라이스
+
+| Slice | 범위 | 기능 ID | 완료 기준 |
+|---|---|---|---|
+| **1 (이번)** | 데이터 모델·파서, 배경/타일/오브젝트 합성, 카메라, 참조 키 해석(`_outlink`), 레이어·포탈·발판 토글, PNG, MapRender 탭 | MAP-01(부분), MAP-02(부분), MAP-03(부분), MAP-04(부분) | 합성 골든 + 실데이터 10개 그룹 타일 렌더 + `egui_kittest` 5건 |
+| 2 | 몹/NPC·리액터·파티클·조명(물/빛 셰이더 제외), 애니메이션 프레임(back `ani`, obj `z`/`moveType`), 가산 혼합, `screenMode` 적응, 미니맵 오버레이, 포탈 툴팁·Graph 경로 | MAP-02(나머지), MAP-06, MAP-09, MAP-12(부분) | 몹/리액터 그리기 골든, 미니맵 축척 테스트 |
+| 3 | 발판 충돌·이동(`FootholdManager`, seotbeo `BehaviorController` 몹 AI), 사다리·줄 이동, 스킬 프리뷰·드래그, 캡처 | MAP-07, MAP-13, MAP-14 | 발판 그래프 단위 테스트 + AI 상태 머신 골든 |
+| 4 | 물·빛 셰이더(DXBC 23종), 파티클 컴퓨트, 스파인 v2/v4, 인게임 UI(채팅/툴팁/댄마쿠), 월드맵 | MAP-05, MAP-08, MAP-10, MAP-12 | 셰이더 파라미터 표 + 스파인 타임라인 골든 |
+
+Slice 1에서 **의도적으로 미룬 것**과 그 이유:
+
+* **애니메이션**: `SpriteSource::frame(key, time_ms)`가 인터페이스에 이미 있어 Slice 2가 프레임을
+  고르기만 하면 된다. Slice 1 앱은 0프레임을 준다(타일·배경은 정지 그림이 대부분).
+* **몹/NPC**: `Life`는 파싱만 한다(원본은 `BehaviorController` 상태 머신과 함께 움직인다 — MAP-07).
+* **물·빛**: 원본 클라이언트 셰이더(DXBC 23종)를 WGSL로 다시 써야 하므로 MAP-05 한 슬라이스다.
+* **`zM` 정렬**: 원본 `TileItem`이 읽지 않으므로 충실도 기준으로도 쓰지 않는다(값만 보존).
+
+---
+
+## 4. 검증
+
+| 종류 | 명령 | 보는 것 |
+|---|---|---|
+| 단위 | `cargo test -p wcr-core --lib map::` | 파싱 필드·파생 값(수직/기울기)·참조 키·빈 이름 |
+| 단위 | `cargo test -p wcr-render --no-default-features --lib map::` | 카메라(맞춤/끌기/줌/경계), 그리기 순서, 타일 반복, 알파 합성, 통계 |
+| 골든 | `cargo test -p wcr-app --test maprender_slice1 golden_synthetic_map_report` | 합성 맵 요약 + 프레임 FNV-1a 체크섬(`golden/map/synthetic_report.txt`) |
+| UI | `cargo test -p wcr-app --test maprender_slice1` | 실제 열기 경로·탭 클릭·토글·PNG(접근성 라벨 포함) |
+| 실데이터 | `WCR_REAL_WZ_DIR=/workspace/wz-real cargo test -p wcr-app --test real_wz_map -- --ignored --nocapture` | 헤네시스 + Map0~Map9 각 1장, 증거 PNG `.verify-evidence/map/` |
+| 경계 | `cargo xtask verify-arch` | 새 의존성 없음 |
+
+2026-12-04 실측(로컬 `wz-real/Map`, 27,480 이미지/56 파일):
+헤네시스 `100000000.img` 노드 14,811개, 타일 1,439장(1:1 화면 104장), 미니맵 `_outlink` 364×73 해석
+성공. 배경 12·오브젝트 164는 `Back/_Canvas`·`Obj` 세트가 로컬에 없어 `missing`으로 집계된다.
+
+---
+
+## 5. 위험과 남은 결정
+
+1. **`Back/_Canvas`·`Obj` 세트 부재**(로컬 자산): Slice 1은 통계로만 알린다. 실제 사용자는 전체
+   `DATA`를 열므로 문제없다. 검증 게이트에는 타일·미니맵으로 증명한다.
+2. **좌표계**: 원본은 카메라 중심을 배율 적용 좌표로 들고 메시는 월드 좌표를 쓴다(`Scale`이 1이 아닐 때
+   혼합된다). 우리는 월드 좌표 + 표시 단계 배율로 통일했다. 배율 1에서 원본과 같고, 배율이 다르면
+   우리 쪽이 일관적이다(원본의 시차 식도 `center`가 스케일 좌표라 배율에 따라 흔들린다).
+3. **`zM`·`screenMode` 비트 2**: 원본도 미완성(TODO)이라 그대로 둔다.
+4. **미니맵 그리기**: 파싱·해석만 하고 화면 오버레이는 Slice 2(MAP-09)다.

@@ -5,6 +5,8 @@
 # 게임 자산(WZ)과 원본 C# 소스는 절대 커밋하지 않는다.
 *.wz
 *.ms
+*.ini
+*.zip
 /upstream/
 /work/
 
