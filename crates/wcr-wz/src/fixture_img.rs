@@ -118,6 +118,23 @@ pub(crate) enum ImgValue<'a> {
         /// 비압축 픽셀.
         pixels: &'a [u8],
     },
+    /// `Canvas` + 자식 속성(`origin`, `_outlink` …). 실제 장비 아이콘의 모양이다.
+    CanvasWithChildren {
+        /// 폭.
+        width: i32,
+        /// 높이.
+        height: i32,
+        /// 포맷 코드.
+        format: i32,
+        /// 배율 지수.
+        scale: i32,
+        /// 페이지 수(0이면 1).
+        pages: i32,
+        /// 비압축 픽셀.
+        pixels: &'a [u8],
+        /// 캔버스의 자식 속성.
+        children: Vec<(&'a str, ImgValue<'a>)>,
+    },
     /// `Sound_DX8`(PCM).
     Sound {
         /// 재생 시간(ms).
@@ -364,6 +381,42 @@ impl ImgBuilder {
                 self.object_tag("Canvas");
                 self.out.push(0x00);
                 self.out.push(0x00);
+                write_compressed_i32(&mut self.out, *width);
+                write_compressed_i32(&mut self.out, *height);
+                write_compressed_i32(&mut self.out, *format);
+                self.out.push(u8::try_from(*scale).unwrap_or(0));
+                write_compressed_i32(&mut self.out, *pages);
+                write_compressed_i32(&mut self.out, 0);
+                self.out.extend_from_slice(&[0, 0]);
+                let block = {
+                    let mut block = vec![0x00];
+                    block.extend_from_slice(&zlib_stored(pixels));
+                    block
+                };
+                self.out
+                    .extend_from_slice(&i32::try_from(block.len()).unwrap_or(0).to_le_bytes());
+                self.out.extend_from_slice(&block);
+                self.end_object(length_position);
+            }
+            ImgValue::CanvasWithChildren {
+                width,
+                height,
+                format,
+                scale,
+                pages,
+                pixels,
+                children,
+            } => {
+                let length_position = self.begin_object();
+                self.object_tag("Canvas");
+                self.out.push(0x00);
+                // 자식 있음 표시(원본 `Wz_Png`의 `hasChild`).
+                self.out.push(0x01);
+                self.out.extend_from_slice(&[0, 0]);
+                write_compressed_i32(&mut self.out, i32::try_from(children.len()).unwrap_or(0));
+                for (name, value) in children {
+                    self.value(name, NameMode::Direct, value);
+                }
                 write_compressed_i32(&mut self.out, *width);
                 write_compressed_i32(&mut self.out, *height);
                 write_compressed_i32(&mut self.out, *format);

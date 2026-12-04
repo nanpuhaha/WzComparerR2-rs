@@ -41,6 +41,8 @@ const MOB_ICON_PIXELS: [u8; 8 * 8 * 4] = make_icon_pixels();
 const ITEM_ICON_PIXELS: [u8; 2 * 2 * 4] = [
     10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 0, 0, 0, 0, 255,
 ];
+/// `_outlink` 자리표시자(1×1, 보라색) — 실제 아이콘과 색이 다르다.
+const PLACEHOLDER_PIXELS: [u8; 4] = [255, 0, 255, 255];
 /// `Mob.img/sfx`의 PCM 샘플(8kHz 8비트 모노 480,000샘플 = 60초).
 ///
 /// 앱의 재생 상태 테스트는 `egui_kittest`가 여러 프레임을 돌린 뒤에도 "재생 중"이어야 한다.
@@ -140,12 +142,28 @@ pub fn many_images_wz_bytes(count: usize) -> Vec<u8> {
 #[must_use]
 pub fn sample_gear_wz_bytes() -> Vec<u8> {
     let image = leak(build_gear_image());
-    let entries = vec![Spec::Image {
-        name: "01002000.img",
-        utf16_name: false,
-        name_by_offset: false,
-        payload: image,
-    }];
+    let icon_only = leak(build_gear_icon_only_image());
+    let outlink = leak(build_gear_outlink_image());
+    let entries = vec![
+        Spec::Image {
+            name: "01002000.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: image,
+        },
+        Spec::Image {
+            name: "01002001.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: icon_only,
+        },
+        Spec::Image {
+            name: "01002002.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: outlink,
+        },
+    ];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
 
@@ -191,16 +209,259 @@ fn build_gear_image() -> Vec<u8> {
     builder.finish()
 }
 
+/// 실제 `Character.wz`처럼 아이콘을 `_Canvas` 세트로 넘긴(`_outlink`) 장비 이미지.
+///
+/// `info/iconRaw`는 1×1 자리표시자 + `_outlink = "Character/Cap/_Canvas/01002002.img/info/iconRaw"`.
+/// 실제 2×2 픽셀은 [`sample_canvas_wz_bytes`]에 있다.
+fn build_gear_outlink_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "info",
+        ImgValue::Object(vec![
+            ("reqLevel", ImgValue::Int(10)),
+            ("tuc", ImgValue::Int(3)),
+            (
+                "iconRaw",
+                ImgValue::CanvasWithChildren {
+                    width: 1,
+                    height: 1,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &PLACEHOLDER_PIXELS,
+                    children: vec![(
+                        "_outlink",
+                        ImgValue::String("Character/Cap/_Canvas/01002002.img/info/iconRaw"),
+                    )],
+                },
+            ),
+        ]),
+    )]);
+    builder.finish()
+}
+
+/// `_Canvas` 세트(옆 폴더 `_Canvas/_Canvas.wz`) — 실제 2×2 아이콘 픽셀.
+#[must_use]
+pub fn sample_canvas_wz_bytes() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "info",
+        ImgValue::Object(vec![(
+            "iconRaw",
+            ImgValue::Canvas {
+                width: 2,
+                height: 2,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &ITEM_ICON_PIXELS,
+            },
+        )]),
+    )]);
+    let image = leak(builder.finish());
+    let entries = vec![Spec::Image {
+        name: "01002002.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_gear_icon_only_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "info",
+        ImgValue::Object(vec![
+            ("reqLevel", ImgValue::Int(10)),
+            ("tuc", ImgValue::Int(0)),
+            (
+                "icon",
+                ImgValue::Canvas {
+                    width: 2,
+                    height: 2,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &ITEM_ICON_PIXELS,
+                },
+            ),
+        ]),
+    )]);
+    builder.finish()
+}
+
+/// CharaSim UI 테스트용 합성 아이템 WZ(PKG1/KMS) 바이트 — **실제 `Item.wz`와 같은 모양**이다.
+///
+/// 분류 이미지 `0200.img` 안에 아이템 노드가 들어 있다(`0200.img/02000000`).
+/// * `02000000` — `info`(price·tradeBlock·`iconRaw`) + `spec`(cosmetic)
+/// * `02000001` — `info/icon`만 있고 `iconRaw`가 없다(아이콘 대체 경로 검증)
+#[must_use]
+pub fn sample_item_wz_bytes() -> Vec<u8> {
+    let image = leak(build_category_item_image());
+    let entries = vec![Spec::Image {
+        name: "0200.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+/// CharaSim UI 테스트용 합성 `String.wz`(Consume.img) 바이트.
+#[must_use]
+pub fn sample_string_item_wz_bytes() -> Vec<u8> {
+    let image = leak(build_consume_string_image());
+    let entries = vec![Spec::Image {
+        name: "Consume.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_category_item_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "02000000",
+            ImgValue::Object(vec![
+                (
+                    "info",
+                    ImgValue::Object(vec![
+                        ("price", ImgValue::Int(100)),
+                        ("tradeBlock", ImgValue::Int(1)),
+                        (
+                            "iconRaw",
+                            ImgValue::Canvas {
+                                width: 2,
+                                height: 2,
+                                format: 2,
+                                scale: 0,
+                                pages: 0,
+                                pixels: &ITEM_ICON_PIXELS,
+                            },
+                        ),
+                    ]),
+                ),
+                (
+                    "spec",
+                    ImgValue::Object(vec![("cosmetic", ImgValue::Int(1))]),
+                ),
+            ]),
+        ),
+        (
+            "02000001",
+            ImgValue::Object(vec![(
+                "info",
+                ImgValue::Object(vec![
+                    ("price", ImgValue::Int(250)),
+                    (
+                        "icon",
+                        ImgValue::Canvas {
+                            width: 2,
+                            height: 2,
+                            format: 2,
+                            scale: 0,
+                            pages: 0,
+                            pixels: &ITEM_ICON_PIXELS,
+                        },
+                    ),
+                ]),
+            )]),
+        ),
+        (
+            "02000002",
+            ImgValue::Object(vec![(
+                "info",
+                ImgValue::Object(vec![("price", ImgValue::Int(999))]),
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
+/// CharaSim 테스트용 합성 `String.wz`(큰 Mob.img) 바이트.
+///
+/// 실제 `String.wz`처럼 표가 크면 파싱에 시간이 걸린다. 문자열 사전을 **UI 스레드에서**
+/// 읽는지(프레임이 멈추는지)를 재는 회귀 테스트가 쓴다.
+#[must_use]
+pub fn sample_large_string_wz_bytes(entries: usize) -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    let mut children: Vec<(&'static str, ImgValue<'static>)> = Vec::with_capacity(entries);
+    for index in 0..entries {
+        let id = 100_000 + index;
+        children.push((
+            leak_str(format!("{id}")),
+            ImgValue::Object(vec![
+                ("name", ImgValue::String("달팽이")),
+                ("desc", ImgValue::String("작은 달팽이")),
+            ]),
+        ));
+    }
+    builder.property(&children);
+    let image = leak(builder.finish());
+    let eqp = leak(build_eqp_string_image());
+    let entries = vec![
+        Spec::Image {
+            name: "Mob.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: image,
+        },
+        Spec::Image {
+            name: "Eqp.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: eqp,
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn leak_str(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+fn build_consume_string_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "02000000",
+            ImgValue::Object(vec![
+                ("name", ImgValue::String("빨간 포션")),
+                ("desc", ImgValue::String("HP를 50 회복한다.")),
+            ]),
+        ),
+        (
+            "02000001",
+            ImgValue::Object(vec![("name", ImgValue::String("주황 포션"))]),
+        ),
+        (
+            "02000002",
+            ImgValue::Object(vec![("name", ImgValue::String("빨간 포션"))]),
+        ),
+    ]);
+    builder.finish()
+}
+
 fn build_eqp_string_image() -> Vec<u8> {
     let mut builder = ImgBuilder::new(KeyKind::Kms);
     builder.property(&[(
         "Eqp",
         ImgValue::Object(vec![(
             "Cap",
-            ImgValue::Object(vec![(
-                "1002000",
-                ImgValue::Object(vec![("name", ImgValue::String("빨간 모자"))]),
-            )]),
+            ImgValue::Object(vec![
+                (
+                    "1002000",
+                    ImgValue::Object(vec![("name", ImgValue::String("빨간 모자"))]),
+                ),
+                (
+                    "1002001",
+                    ImgValue::Object(vec![("name", ImgValue::String("파란 모자"))]),
+                ),
+            ]),
         )]),
     )]);
     builder.finish()
