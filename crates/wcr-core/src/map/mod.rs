@@ -1,0 +1,754 @@
+//! 맵 데이터 모델 (MAP-02) — 원본 `MapData.cs`(1,780줄)의 읽기 부분.
+//!
+//! `Map/Map{0..9}/<9자리>.img` 한 장을 [`MapData::from_node`]로 읽는다. 스프라이트(그림)는 여기서
+//! 읽지 않고 **참조 키**만 만든다([`items::Back::sprite_key`] 등). 실제 픽셀 해석은 앱이
+//! WZ에서 캔버스를 열어 하고(`_outlink`/`_inlink` 포함), 합성은 `wcr-render::map`이 한다.
+//!
+//! ```text
+//! MapData
+//!   info   VRLeft·VRTop·VRRight·VRBottom, bgm, link, town, fly, swim, mapMark, fieldLimit …
+//!   miniMap  canvas(_outlink) · width · height · centerX · centerY · mag
+//!   back    bS · ani · no · x,y · cx,cy · rx,ry · type · front · f · a · screenMode …
+//!   0..7    info/tS · tile(u,no,x,y,zM) · obj(oS,l0,l1,l2,x,y,z,f,hide,light)
+//!   foothold <층>/<그룹>/<id>  x1,y1,x2,y2 · prev · next · piece
+//!   life    type(m/n) · id · x,y · fh · f · hide · mobTime · cy · rx0,rx1
+//!   portal  pn · pt · x,y · tm · tn · script · image · horizontalImpact …
+//!   ladderRope x · y1,y2 · l · uf · page
+//! ```
+//!
+//! # 원본과 같은 점
+//!
+//! * `info`가 없는 맵은 빈 모델 + 경고다(원본은 예외를 던진다 — 앱이 죽지 않게 바꿨다).
+//! * `info/link`가 있으면 그 맵을 대신 읽어야 한다는 사실만 남기고, 따라가는 일은 호출자 몫이다
+//!   ([`MapData::linked_image_path`]가 경로를 만든다).
+//! * 층(`0..7`)마다 `tile`은 `info/tS`가 있을 때만 읽는다(원본 `LoadLayer`와 같다).
+//! * 발판 좌표는 x1==x2면 수직, y1==y2면 수평, x1>x2면 뒤집힘이다(원본 `FootholdItem`).
+//! * VR 사각형이 비어 있으면(0,0,0,0) 발판·사다리를 합쳐 지도 크기를 만든다
+//!   (원본 `CalcMapSize`: 위로 250, 아래로 200 여유).
+//!
+//! # 아직 없는 것(Slice 2+)
+//!
+//! `reactor`·`skyWhale`·`illuminantCluster`·`ToolTip`·`particle`·`light`·`effect`(맵 이벤트),
+//! `back`/`obj`의 `quest`·`questex`·`event`·`tags` 조건부 표시(PatchVisibility), `seat`·`rectInfo`.
+//! `obj`의 이동(`moveType`/`moveNode`)과 `screenMode` 적응도 Slice 2다.
+
+pub mod field;
+pub mod items;
+pub mod minimap;
+
+use wcr_wz::{WzImage, WzNode, WzValue};
+
+pub use field::{Foothold, FootholdGroup, LadderRope, Life, LifeKind, Portal, PortalKind};
+pub use items::{Back, Obj, Tile, TileMode};
+pub use minimap::{MiniMapInfo, SpriteRef};
+
+use crate::chara::value::{read_int, value_text};
+
+/// 월드 좌표 사각형(원본 `Microsoft.Xna.Framework.Rectangle`에 대응).
+///
+/// 원본은 `Rectangle`을 쓰지만 여기서는 경계를 명시한 `left/top/right/bottom`으로 둔다
+/// (음수 폭 사고를 구조로 막는다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MapRect {
+    /// 왼쪽 x.
+    pub left: i32,
+    /// 위쪽 y.
+    pub top: i32,
+    /// 오른쪽 x(경계 포함).
+    pub right: i32,
+    /// 아래쪽 y(경계 포함).
+    pub bottom: i32,
+}
+
+impl MapRect {
+    /// 사각형을 만든다.
+    #[must_use]
+    pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    /// 폭(음수면 0).
+    #[must_use]
+    pub fn width(self) -> i32 {
+        self.right.saturating_sub(self.left).max(0)
+    }
+
+    /// 높이(음수면 0).
+    #[must_use]
+    pub fn height(self) -> i32 {
+        self.bottom.saturating_sub(self.top).max(0)
+    }
+
+    /// 폭이나 높이가 0인가(원본 `Rectangle.IsEmpty`).
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.width() == 0 || self.height() == 0
+    }
+
+    /// 중심.
+    #[must_use]
+    pub fn center(self) -> (f32, f32) {
+        (
+            (self.left as f32 + self.right as f32) / 2.0,
+            (self.top as f32 + self.bottom as f32) / 2.0,
+        )
+    }
+
+    /// 두 사각형을 합친다(빈 사각형은 무시).
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+
+    /// 점을 포함하는가.
+    #[must_use]
+    pub fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
+    }
+}
+
+/// 한 층(`0..7`)의 타일·오브젝트.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Layer {
+    /// 층 번호(0~7).
+    pub level: u8,
+    /// 타일 세트 이름(`info/tS`).
+    pub tile_set: Option<String>,
+    /// 타일.
+    pub tiles: Vec<Tile>,
+    /// 오브젝트.
+    pub objects: Vec<Obj>,
+}
+
+impl Layer {
+    /// 타일의 스프라이트 키(`Map/Tile/<tS>.img/<u>/<no>`).
+    ///
+    /// 타일 세트 이름이 없으면 타일도 렌더하지 않는다(원본 `LoadLayer`가 `tS` 없이 타일을
+    /// 읽지 않는 것과 같은 결과).
+    #[must_use]
+    pub fn tile_sprite_key(&self, tile: &Tile) -> Option<String> {
+        let set = self.tile_set.as_deref()?;
+        let u = tile.u.as_deref()?;
+        let no = tile.no.as_deref()?;
+        Some(format!("Map/Tile/{set}.img/{u}/{no}"))
+    }
+}
+
+/// 맵 하나(원본 `MapData`의 기본 정보 + 씬 구성).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MapData {
+    /// 맵 ID(이미지 이름 `123456789.img`에서 읽는다).
+    pub id: Option<i32>,
+    /// 이미지 이름(원본 `Name`).
+    pub name: String,
+    /// `info/link` — 이 ID의 맵 데이터를 대신 읽어야 한다.
+    pub link: Option<i32>,
+    /// `VRLeft/VRTop/VRRight/VRBottom`(없으면 빈 사각형).
+    pub vrect: MapRect,
+    /// `info/bgm`.
+    pub bgm: Option<String>,
+    /// `info/mapMark`.
+    pub map_mark: Option<String>,
+    /// `info/town`.
+    pub town: bool,
+    /// `info/fly`.
+    pub can_fly: bool,
+    /// `info/swim`.
+    pub can_swim: bool,
+    /// `info/returnMap`.
+    pub return_map: Option<i32>,
+    /// `info/forcedReturn`.
+    pub forced_return: Option<i32>,
+    /// `info/hideMinimap`.
+    pub hide_minimap: bool,
+    /// `info/fieldLimit`.
+    pub field_limit: i32,
+    /// `info/fieldScript`.
+    pub field_script: Option<String>,
+    /// 미니맵(없으면 `None`).
+    pub mini_map: Option<MiniMapInfo>,
+    /// 배경(앞·뒤 모두 — [`Back::is_front`]로 가른다).
+    pub backs: Vec<Back>,
+    /// 층 8개(항상 8개 — 없는 층은 빈 층).
+    pub layers: Vec<Layer>,
+    /// 발판 그룹.
+    pub footholds: Vec<FootholdGroup>,
+    /// 몹·NPC 배치.
+    pub life: Vec<Life>,
+    /// 포탈.
+    pub portals: Vec<Portal>,
+    /// 사다리·줄.
+    pub ladder_ropes: Vec<LadderRope>,
+    /// 반응기 수(내용은 Slice 2 — 지금은 개수만 센다).
+    pub reactor_count: usize,
+    /// 파싱 중 남긴 진단(정보 없음, 이상한 값).
+    pub warnings: Vec<String>,
+}
+
+impl MapData {
+    /// 이미지 노드 하나를 읽는다. 실패해도 기본값 + 경고를 돌려준다(앱이 죽지 않게).
+    #[must_use]
+    pub fn from_node(node: &WzNode) -> Self {
+        let mut data = Self {
+            name: node.name.clone(),
+            vrect: MapRect::default(),
+            layers: (0..8)
+                .map(|level| Layer {
+                    level,
+                    ..Layer::default()
+                })
+                .collect(),
+            ..Self::default()
+        };
+        data.id = parse_map_id(&node.name);
+
+        let Some(info) = node.find("info") else {
+            data.warnings
+                .push("info 노드가 없다 — 맵 정보 없이 지도만 읽는다".to_owned());
+            data.read_world(node);
+            return data;
+        };
+        data.read_info(info);
+        data.read_world(node);
+        data
+    }
+
+    /// 열어 둔 이미지 하나를 읽는다.
+    #[must_use]
+    pub fn from_image(image: &WzImage) -> Self {
+        Self::from_node(&image.root)
+    }
+
+    fn read_info(&mut self, info: &WzNode) {
+        self.vrect = MapRect::new(
+            int_of(info.find("VRLeft")).unwrap_or(0),
+            int_of(info.find("VRTop")).unwrap_or(0),
+            int_of(info.find("VRRight")).unwrap_or(0),
+            int_of(info.find("VRBottom")).unwrap_or(0),
+        );
+        self.bgm = text_of(info.find("bgm"));
+        self.map_mark = text_of(info.find("mapMark"));
+        self.link = int_of(info.find("link"));
+        self.town = flag_of(info.find("town"));
+        self.can_fly = flag_of(info.find("fly"));
+        self.can_swim = flag_of(info.find("swim"));
+        self.return_map = int_of(info.find("returnMap"));
+        self.forced_return = int_of(info.find("forcedReturn"));
+        self.hide_minimap = flag_of(info.find("hideMinimap"));
+        self.field_limit = int_of(info.find("fieldLimit")).unwrap_or(0);
+        self.field_script = text_of(info.find("fieldScript"));
+    }
+
+    fn read_world(&mut self, node: &WzNode) {
+        if let Some(mini) = node.find("miniMap") {
+            self.mini_map = Some(MiniMapInfo::from_node(mini));
+        }
+        if let Some(back) = node.find("back") {
+            for (sequence, item) in back.children.iter().enumerate() {
+                self.backs.push(Back::from_node(item, sequence));
+            }
+        }
+        for level in 0..8_u8 {
+            let Some(layer_node) = node.find(&level.to_string()) else {
+                continue;
+            };
+            let layer = &mut self.layers[usize::from(level)];
+            layer.tile_set = layer_node
+                .find("info")
+                .and_then(|info| text_of(info.find("tS")));
+            if let Some(tile_node) = layer_node.find("tile")
+                && layer.tile_set.is_some()
+            {
+                for (sequence, item) in tile_node.children.iter().enumerate() {
+                    layer.tiles.push(Tile::from_node(item, sequence));
+                }
+            }
+            if let Some(obj_node) = layer_node.find("obj") {
+                for (sequence, item) in obj_node.children.iter().enumerate() {
+                    layer.objects.push(Obj::from_node(item, sequence));
+                }
+            }
+        }
+        if let Some(foothold) = node.find("foothold") {
+            let mut group_index = 0_u32;
+            for level in 0..8_u8 {
+                let Some(layer_node) = foothold.find(&level.to_string()) else {
+                    continue;
+                };
+                for group in &layer_node.children {
+                    let mut footholds = Vec::new();
+                    for item in &group.children {
+                        footholds.push(Foothold::from_node(item, level, group_index));
+                    }
+                    self.footholds.push(FootholdGroup {
+                        index: group_index,
+                        layer: level,
+                        footholds,
+                    });
+                    group_index = group_index.saturating_add(1);
+                }
+            }
+        }
+        if let Some(life) = node.find("life") {
+            // 최신 데이터는 `isCategory`로 한 단계 더 감싼다(원본 `LoadLife`).
+            let is_category = int_of(life.find("isCategory")).unwrap_or(0) != 0;
+            let mut sequence = 0_usize;
+            let mut visit = |item: &WzNode| {
+                self.life.push(Life::from_node(item, sequence));
+                sequence = sequence.saturating_add(1);
+            };
+            if is_category {
+                for category in &life.children {
+                    for item in &category.children {
+                        visit(item);
+                    }
+                }
+            } else {
+                for item in &life.children {
+                    visit(item);
+                }
+            }
+        }
+        if let Some(reactor) = node.find("reactor") {
+            self.reactor_count = reactor.children.len();
+        }
+        if let Some(portal) = node.find("portal") {
+            for (sequence, item) in portal.children.iter().enumerate() {
+                self.portals.push(Portal::from_node(item, sequence));
+            }
+        }
+        if let Some(ladder) = node.find("ladderRope") {
+            for (sequence, item) in ladder.children.iter().enumerate() {
+                self.ladder_ropes
+                    .push(LadderRope::from_node(item, sequence));
+            }
+        }
+    }
+
+    /// 지도 경계 — VR 사각형이 있으면 그것, 없으면 발판·사다리로 계산한다
+    /// (원본 `CalcMapSize`).
+    #[must_use]
+    pub fn bounds(&self) -> MapRect {
+        if !self.vrect.is_empty() {
+            return self.vrect;
+        }
+        let mut rect = MapRect::default();
+        for group in &self.footholds {
+            for foothold in &group.footholds {
+                rect = rect.union(foothold.area());
+            }
+        }
+        if !rect.is_empty() {
+            rect.top = rect.top.saturating_sub(250);
+            rect.bottom = rect.bottom.saturating_add(200);
+        }
+        for rope in &self.ladder_ropes {
+            rect = rect.union(MapRect::new(
+                rope.x,
+                rope.y1.min(rope.y2),
+                rope.x.saturating_add(1),
+                rope.y1.max(rope.y2),
+            ));
+        }
+        rect
+    }
+
+    /// `info/link`가 가리키는 맵 이미지의 경로(`Map/Map{0..9}/<9자리>.img`).
+    #[must_use]
+    pub fn linked_image_path(id: i32) -> String {
+        let directory = id / 100_000_000;
+        format!("Map/Map{directory}/{id:09}.img")
+    }
+
+    /// 배경 중 뒤쪽(층보다 먼저 그리는 것).
+    pub fn back_backs(&self) -> impl Iterator<Item = &Back> {
+        self.backs.iter().filter(|back| !back.is_front)
+    }
+
+    /// 배경 중 앞쪽(층보다 나중에 그리는 것).
+    pub fn front_backs(&self) -> impl Iterator<Item = &Back> {
+        self.backs.iter().filter(|back| back.is_front)
+    }
+
+    /// 사람이 읽는 요약(진단·골든).
+    #[must_use]
+    pub fn summary_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        lines.push(format!(
+            "name={} id={:?} link={:?}",
+            self.name, self.id, self.link
+        ));
+        lines.push(format!(
+            "vrect={:?} bounds={:?} town={} fly={} swim={} bgm={:?} mark={:?}",
+            self.vrect,
+            self.bounds(),
+            self.town,
+            self.can_fly,
+            self.can_swim,
+            self.bgm,
+            self.map_mark
+        ));
+        match &self.mini_map {
+            Some(mini) => lines.push(format!(
+                "minimap={}x{} center=({},{}) mag={} canvas={:?}",
+                mini.width, mini.height, mini.center_x, mini.center_y, mini.mag, mini.canvas
+            )),
+            None => lines.push("minimap=none".to_owned()),
+        }
+        let back_total = self.backs.len();
+        let front_total = self.front_backs().count();
+        lines.push(format!(
+            "back={back_total}(front={front_total}) portals={} life={} foothold_groups={} footholds={} ladder_ropes={} reactors={}",
+            self.portals.len(),
+            self.life.len(),
+            self.footholds.len(),
+            self.footholds.iter().map(|g| g.footholds.len()).sum::<usize>(),
+            self.ladder_ropes.len(),
+            self.reactor_count
+        ));
+        for layer in &self.layers {
+            if layer.tiles.is_empty() && layer.objects.is_empty() {
+                continue;
+            }
+            lines.push(format!(
+                "layer{}: tS={:?} tiles={} objs={}",
+                layer.level,
+                layer.tile_set,
+                layer.tiles.len(),
+                layer.objects.len()
+            ));
+        }
+        for warning in &self.warnings {
+            lines.push(format!("warning: {warning}"));
+        }
+        lines
+    }
+}
+
+/// 이미지 이름에서 맵 ID를 읽는다(원본 `LoadIDOrName`의 `(\d{9})\.img`).
+#[must_use]
+pub fn parse_map_id(name: &str) -> Option<i32> {
+    let stem = name.strip_suffix(".img").unwrap_or(name);
+    if stem.len() != 9 || !stem.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    stem.parse().ok()
+}
+
+/// 정수(정수 타입이거나 숫자 문자열 — 원본 `GetValueEx<int>`의 문자열 변환).
+#[must_use]
+pub(crate) fn int_of(node: Option<&WzNode>) -> Option<i32> {
+    let node = node?;
+    read_int(node).or_else(|| text_of(Some(node))?.trim().parse().ok())
+}
+
+/// 문자열(정수·실수도 원본 `GetValueEx<string>`처럼 문자열로 바꾼다).
+#[must_use]
+pub(crate) fn text_of(node: Option<&WzNode>) -> Option<String> {
+    let node = node?;
+    if matches!(
+        node.value,
+        WzValue::None | WzValue::Image(_) | WzValue::MsImage(_)
+    ) {
+        return None;
+    }
+    value_text(node)
+}
+
+/// 불리언(원본 `GetValueEx<bool>`; 정수·문자열도 받는다).
+#[must_use]
+pub(crate) fn flag_of(node: Option<&WzNode>) -> bool {
+    let Some(node) = node else {
+        return false;
+    };
+    match &node.value {
+        WzValue::Bool(value) => *value,
+        _ => int_of(Some(node)).is_some_and(|value| value != 0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wcr_wz::WzNode;
+
+    use super::{MapData, MapRect, parse_map_id};
+
+    fn synthetic_map() -> WzNode {
+        let mut root = WzNode::directory("");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::int("VRLeft", -100));
+        info.push(WzNode::int("VRTop", -50));
+        info.push(WzNode::int("VRRight", 900));
+        info.push(WzNode::int("VRBottom", 400));
+        info.push(WzNode::string("bgm", "Bgm00/GoPicnic"));
+        info.push(WzNode::int("town", 1));
+        info.push(WzNode::string("mapMark", "henesys"));
+        root.push(info);
+
+        let mut mini = WzNode::directory("miniMap");
+        mini.push(WzNode::int("width", 100));
+        mini.push(WzNode::int("height", 60));
+        mini.push(WzNode::int("centerX", 10));
+        mini.push(WzNode::int("centerY", -20));
+        mini.push(WzNode::int("mag", 4));
+        let mut canvas = WzNode::new("canvas", wcr_wz::WzValue::Canvas(canvas_stub()));
+        canvas.push(WzNode::string(
+            "_outlink",
+            "Map/Map/Map1/_Canvas/1.img/miniMap/canvas",
+        ));
+        mini.push(canvas);
+        root.push(mini);
+
+        let mut back = WzNode::directory("back");
+        let mut back0 = WzNode::directory("0");
+        back0.push(WzNode::string("bS", "grassySoil"));
+        back0.push(WzNode::string("no", "3"));
+        back0.push(WzNode::int("type", 1));
+        back0.push(WzNode::int("x", -48));
+        back0.push(WzNode::int("y", -109));
+        back0.push(WzNode::int("rx", -1));
+        back0.push(WzNode::int("ry", -2));
+        back0.push(WzNode::int("cx", 1200));
+        back0.push(WzNode::int("a", 200));
+        back.push(back0);
+        let mut front = WzNode::directory("9");
+        front.push(WzNode::string("bS", "tree"));
+        front.push(WzNode::int("no", 2));
+        front.push(WzNode::int("front", 1));
+        back.push(front);
+        root.push(back);
+
+        let mut layer0 = WzNode::directory("0");
+        let mut layer_info = WzNode::directory("info");
+        layer_info.push(WzNode::string("tS", "woodMarble"));
+        layer0.push(layer_info);
+        let mut tile = WzNode::directory("tile");
+        let mut tile0 = WzNode::directory("3");
+        tile0.push(WzNode::int("x", 100));
+        tile0.push(WzNode::int("y", 200));
+        tile0.push(WzNode::string("u", "bsc"));
+        tile0.push(WzNode::int("no", 1));
+        tile.push(tile0);
+        layer0.push(tile);
+        let mut obj = WzNode::directory("obj");
+        let mut obj0 = WzNode::directory("0");
+        obj0.push(WzNode::string("oS", "acc1"));
+        obj0.push(WzNode::string("l0", "grassySoil"));
+        obj0.push(WzNode::string("l1", "artificiality"));
+        obj0.push(WzNode::string("l2", "3"));
+        obj0.push(WzNode::int("x", 1499));
+        obj0.push(WzNode::int("y", 309));
+        obj0.push(WzNode::int("z", 1));
+        obj0.push(WzNode::int("f", 1));
+        obj.push(obj0);
+        layer0.push(obj);
+        root.push(layer0);
+        root.push(WzNode::directory("7"));
+
+        let mut foothold = WzNode::directory("foothold");
+        let mut fh_layer = WzNode::directory("0");
+        let mut group = WzNode::directory("44");
+        let mut fh = WzNode::directory("1");
+        fh.push(WzNode::int("x1", 10));
+        fh.push(WzNode::int("y1", 20));
+        fh.push(WzNode::int("x2", 110));
+        fh.push(WzNode::int("y2", 20));
+        fh.push(WzNode::int("prev", 0));
+        fh.push(WzNode::int("next", 2));
+        group.push(fh);
+        fh_layer.push(group);
+        foothold.push(fh_layer);
+        root.push(foothold);
+
+        let mut life = WzNode::directory("life");
+        let mut npc = WzNode::directory("1");
+        npc.push(WzNode::string("type", "n"));
+        npc.push(WzNode::string("id", "1300007"));
+        npc.push(WzNode::int("x", 40));
+        npc.push(WzNode::int("y", 50));
+        npc.push(WzNode::int("fh", 1));
+        npc.push(WzNode::int("f", 1));
+        life.push(npc);
+        let mut mob = WzNode::directory("2");
+        mob.push(WzNode::string("type", "m"));
+        mob.push(WzNode::string("id", "100100"));
+        mob.push(WzNode::int("x", 60));
+        mob.push(WzNode::int("y", 30));
+        mob.push(WzNode::int("hide", 1));
+        life.push(mob);
+        root.push(life);
+
+        let mut portal = WzNode::directory("portal");
+        let mut portal0 = WzNode::directory("0");
+        portal0.push(WzNode::string("pn", "sp"));
+        portal0.push(WzNode::int("pt", 0));
+        portal0.push(WzNode::int("x", 698));
+        portal0.push(WzNode::int("y", 297));
+        portal0.push(WzNode::int("tm", 999_999_999));
+        portal0.push(WzNode::string("tn", ""));
+        portal.push(portal0);
+        root.push(portal);
+
+        let mut ladder = WzNode::directory("ladderRope");
+        let mut rope = WzNode::directory("0");
+        rope.push(WzNode::int("x", 500));
+        rope.push(WzNode::int("y1", 100));
+        rope.push(WzNode::int("y2", 300));
+        rope.push(WzNode::int("l", 1));
+        rope.push(WzNode::int("uf", 0));
+        rope.push(WzNode::int("page", 0));
+        ladder.push(rope);
+        root.push(ladder);
+
+        root
+    }
+
+    fn canvas_stub() -> wcr_wz::WzCanvas {
+        wcr_wz::WzCanvas {
+            width: 1,
+            height: 1,
+            format: 1,
+            scale: 0,
+            pages: 0,
+            unknown1: 0,
+            data_offset: 0,
+            data_length: 0,
+        }
+    }
+
+    #[test]
+    fn parses_real_shaped_map() {
+        let mut node = synthetic_map();
+        node.name = "100000000.img".to_owned();
+        let map = MapData::from_node(&node);
+        assert_eq!(map.id, Some(100_000_000));
+        assert_eq!(map.vrect, MapRect::new(-100, -50, 900, 400));
+        assert_eq!(map.bounds(), map.vrect);
+        assert!(map.town);
+        assert_eq!(map.bgm.as_deref(), Some("Bgm00/GoPicnic"));
+        assert_eq!(map.map_mark.as_deref(), Some("henesys"));
+
+        let mini = map.mini_map.as_ref().expect("미니맵");
+        assert_eq!((mini.width, mini.height), (100, 60));
+        assert_eq!((mini.center_x, mini.center_y), (10, -20));
+        assert_eq!(mini.mag, 4);
+        assert_eq!(
+            mini.canvas,
+            Some(super::SpriteRef::Outlink(
+                "Map/Map/Map1/_Canvas/1.img/miniMap/canvas".to_owned()
+            ))
+        );
+
+        assert_eq!(map.backs.len(), 2);
+        assert_eq!(map.back_backs().count(), 1);
+        assert_eq!(map.front_backs().count(), 1);
+        let back = &map.backs[0];
+        assert_eq!(
+            back.sprite_key().as_deref(),
+            Some("Map/Back/grassySoil.img/back/3")
+        );
+        assert_eq!(back.alpha, 200);
+        assert!(back.tile_mode.horizontal());
+        assert!(!back.tile_mode.vertical());
+        assert!(map.backs[1].is_front);
+
+        let layer = &map.layers[0];
+        assert_eq!(layer.tile_set.as_deref(), Some("woodMarble"));
+        assert_eq!(layer.tiles.len(), 1);
+        assert_eq!(
+            layer.tile_sprite_key(&layer.tiles[0]).as_deref(),
+            Some("Map/Tile/woodMarble.img/bsc/1")
+        );
+        assert_eq!(layer.objects.len(), 1);
+        assert_eq!(
+            layer.objects[0].sprite_key().as_deref(),
+            Some("Map/Obj/acc1.img/grassySoil/artificiality/3")
+        );
+        assert!(layer.objects[0].flip);
+        assert_eq!(layer.objects[0].z, 1);
+
+        assert_eq!(map.footholds.len(), 1);
+        let foothold = &map.footholds[0].footholds[0];
+        assert_eq!(foothold.id, 1);
+        assert!(foothold.is_flat());
+        assert!(!foothold.is_wall());
+        assert_eq!(foothold.area(), MapRect::new(10, 20, 110, 20));
+
+        assert_eq!(map.life.len(), 2);
+        assert_eq!(map.life[0].kind, super::LifeKind::Npc);
+        assert_eq!(map.life[0].id, 1_300_007);
+        assert!(map.life[0].flip);
+        assert_eq!(map.life[1].kind, super::LifeKind::Mob);
+        assert!(map.life[1].hide);
+
+        assert_eq!(map.portals.len(), 1);
+        assert_eq!(map.portals[0].name.as_deref(), Some("sp"));
+        assert_eq!(map.portals[0].kind, super::PortalKind::StartPoint);
+        assert_eq!(map.portals[0].to_map, Some(999_999_999));
+
+        assert_eq!(map.ladder_ropes.len(), 1);
+        assert_eq!(map.ladder_ropes[0].length(), 200);
+        assert_eq!(map.layers[7].level, 7);
+    }
+
+    #[test]
+    fn missing_info_is_reported_not_panicked() {
+        let mut node = WzNode::directory("999999999.img");
+        let mut foothold = WzNode::directory("foothold");
+        let mut layer = WzNode::directory("0");
+        let mut group = WzNode::directory("0");
+        let mut fh = WzNode::directory("1");
+        fh.push(WzNode::int("x1", 0));
+        fh.push(WzNode::int("y1", 0));
+        fh.push(WzNode::int("x2", 0));
+        fh.push(WzNode::int("y2", 100));
+        group.push(fh);
+        layer.push(group);
+        foothold.push(layer);
+        node.push(foothold);
+
+        let map = MapData::from_node(&node);
+        assert_eq!(map.id, Some(999_999_999));
+        assert!(map.vrect.is_empty());
+        assert_eq!(map.warnings.len(), 1);
+        // 발판이 수직 벽이면 폭이 0이라 지도 크기는 비어 있다(원본도 같은 결과).
+        assert!(map.bounds().is_empty());
+        assert!(map.footholds[0].footholds[0].is_wall());
+    }
+
+    #[test]
+    fn map_id_needs_nine_digits() {
+        assert_eq!(parse_map_id("100000000.img"), Some(100_000_000));
+        assert_eq!(parse_map_id("10000000.img"), None);
+        assert_eq!(parse_map_id("MapHelper.img"), None);
+        assert_eq!(parse_map_id("1000000000.img"), None);
+    }
+
+    #[test]
+    fn linked_image_path_uses_map_directory() {
+        assert_eq!(
+            MapData::linked_image_path(100_000_000),
+            "Map/Map1/100000000.img"
+        );
+        assert_eq!(
+            MapData::linked_image_path(999_999_999),
+            "Map/Map9/999999999.img"
+        );
+    }
+}
