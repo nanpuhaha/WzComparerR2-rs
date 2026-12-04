@@ -272,6 +272,8 @@ fn mob_tooltip_card_matches_golden() {
     info.push(WzNode::int("exp", 12));
     info.push(WzNode::string("elemAttr", "F1P2"));
     info.push(WzNode::int("boss", 1));
+    // `bodyAttack = 1`인 몹에만 "[바디어택]"이 붙는다(예전 조건은 반전되어 있었다).
+    info.push(WzNode::int("bodyAttack", 1));
     node.push(info);
     let mob = Mob::from_node(100_100, &node);
     let card = mob_card(&mob, &chara_linker(), None, &[]);

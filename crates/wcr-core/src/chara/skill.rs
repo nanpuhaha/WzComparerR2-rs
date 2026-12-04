@@ -281,10 +281,22 @@ impl Skill {
     }
 
     /// 속성 이름으로 식 문자열을 찾는다(원본 `SkillPropertyResolver.TryGetProperty`, 대소문자 무시).
+    ///
+    /// `level/<n>` 덮어쓰기가 `common`보다 **먼저**다. 예전에는 합친 `BTreeMap`을 훑어
+    /// `common/X`와 `level/1/x`가 함께 있으면 대문자 키가 먼저 잡혀 공통값이 이겼다.
     #[must_use]
     pub fn property(&self, level: i32, name: &str) -> Option<String> {
-        let merged = self.merged_common(level);
-        merged
+        if level > 0
+            && let Some(overrides) = usize::try_from(level - 1)
+                .ok()
+                .and_then(|index| self.level_common.get(index))
+            && let Some((_, value)) = overrides
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        {
+            return Some(value.clone());
+        }
+        self.common
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.clone())

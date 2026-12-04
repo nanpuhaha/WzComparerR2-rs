@@ -179,7 +179,8 @@ impl Gear {
                 "addition" => {
                     for entry in &sub.children {
                         if entry.name == "hideDesc" {
-                            gear.addition_hide_desc = true;
+                            // `hideDesc = 0`은 숨기지 않는다는 뜻이다(예전에는 이름만 보고 숨겼다).
+                            gear.addition_hide_desc = read_int(entry).unwrap_or(0) != 0;
                         } else if let Some(addition) = Addition::from_node(entry) {
                             gear.additions.push(addition);
                         }
@@ -386,7 +387,14 @@ impl Gear {
         push_prop(&mut tags, self, GearPropType::BlockGoldHammer);
         push_prop(&mut tags, self, GearPropType::NoPotential);
         if self.flag(GearPropType::FixedPotential) || self.flag(GearPropType::FixedGrade) {
-            let value = self.value(GearPropType::FixedPotential);
+            // 원본도 둘 중 하나만 있어도 `fixedPotential` 문구를 쓰되, 값은 **마지막으로 읽은**
+            // 값(없는 쪽은 `fixedGrade` 값)을 넘긴다. `fixedPotential = 0` + `fixedGrade = 2`에서
+            // "잠재능력 재설정 불가"가 빠지던 결함(교차 리뷰 재현)을 이 순서로 맞춘다.
+            let value = if self.flag(GearPropType::FixedPotential) {
+                self.value(GearPropType::FixedPotential)
+            } else {
+                self.value(GearPropType::FixedGrade)
+            };
             if let Some(text) = gear_prop_string(
                 GearPropType::FixedPotential,
                 i64::from(value),
@@ -395,7 +403,17 @@ impl Gear {
                 tags.push(text);
             }
         }
-        push_prop(&mut tags, self, GearPropType::NotExtend);
+        // `abilityTimeLimited`가 이미 `notExtend` 문구를 넣었으면 두 번 넣지 않는다.
+        if self.flag(GearPropType::NotExtend)
+            && let Some(text) = gear_prop_string(
+                GearPropType::NotExtend,
+                i64::from(self.value(GearPropType::NotExtend)),
+                SignFlag::Auto,
+            )
+            && !tags.contains(&text)
+        {
+            tags.push(text);
+        }
         push_prop(&mut tags, self, GearPropType::CantRepair);
         push_prop(&mut tags, self, GearPropType::ReissueBan);
         push_prop(&mut tags, self, GearPropType::NoLookChange);

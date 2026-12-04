@@ -120,6 +120,35 @@ pub struct SkillText {
 }
 
 impl SkillText {
+    /// 다른 출처에서 읽은 문구를 **비어 있지 않은 항목만** 덮어쓴다(`update = true`).
+    ///
+    /// 예전에는 `Skill.img`를 덮어쓸 때 `String.wz`가 먼저 채운 `desc`/`h`를 통째로 지웠다.
+    pub fn merge(&mut self, other: Self) {
+        if !other.name.is_empty() {
+            self.name = other.name;
+        }
+        if other.desc.is_some() {
+            self.desc = other.desc;
+        }
+        if other.pdesc.is_some() {
+            self.pdesc = other.pdesc;
+        }
+        if !other.h.is_empty() {
+            self.h = other.h;
+        }
+        if other.ph.is_some() {
+            self.ph = other.ph;
+        }
+        if other.hch.is_some() {
+            self.hch = other.hch;
+        }
+        for (level, text) in other.extra_h {
+            if !text.is_empty() {
+                self.extra_h.insert(level, text);
+            }
+        }
+    }
+
     /// 그 레벨의 요약문(원본 `SelectSkillSummary`의 부분).
     ///
     /// `level`이 0 이하면 `None`. `h`가 한 줄뿐이면 레벨과 무관하게 그 줄을 쓴다.
@@ -424,7 +453,14 @@ impl StringLinker {
                     if entry.name.len() >= 7
                         && let Ok(id) = entry.name.parse::<i32>()
                     {
-                        self.skill_texts.insert(id, text.clone());
+                        // `update = true`(다른 출처를 덧씌우는 경우)에는 **기존 문구를 지우지 않고**
+                        // 새 값이 있는 항목만 덮어쓴다. 예전에는 통째로 갈아 끼워 `desc`/`h`가 사라졌다.
+                        match self.skill_texts.get_mut(&id) {
+                            Some(existing) if update => existing.merge(text),
+                            _ => {
+                                self.skill_texts.insert(id, text);
+                            }
+                        }
                     }
 
                     if entry.name.len() >= 7
@@ -622,9 +658,10 @@ fn read_skill_text(link: &WzNode, result: &StringResult) -> SkillText {
         hch: read_text(link, "hch"),
         ..SkillText::default()
     };
-    if let Some(summary) = read_text(link, "h") {
+    if let Some(summary) = read_text(link, "h").filter(|summary| !summary.is_empty()) {
         text.h.push(summary);
     } else {
+        // `h`가 빈 문자열이면 `h1`부터 모은다(예전에는 빈 `h` 하나만 넣어 문구가 사라졌다).
         for index in 1.. {
             match read_text(link, &format!("h{index}")) {
                 Some(summary) if !summary.is_empty() => text.h.push(summary),

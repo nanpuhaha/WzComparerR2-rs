@@ -305,26 +305,27 @@ type GearMatcher = fn(GearType) -> bool;
 /// 원본 `CombinePart`: 조건에 맞는 부위들을 하나로 합치고 새 부위 번호를 돌려준다.
 fn combine_part(parts: &mut Vec<SetItemPart>, matches: GearMatcher) -> Option<i32> {
     let mut collected = Vec::new();
-    let mut removed = Vec::new();
     let mut max_index: Option<i32> = None;
     for part in parts.iter() {
-        let mut added = false;
+        max_index = Some(max_index.map_or(part.part, |current| current.max(part.part)));
         for item_id in &part.item_ids {
             if matches(GearType::from_code(*item_id)) {
                 collected.push(*item_id);
-                added = true;
             }
         }
-        if added {
-            removed.push(part.part);
-        }
-        max_index = Some(max_index.map_or(part.part, |current| current.max(part.part)));
     }
     if collected.is_empty() {
         return None;
     }
-    parts.retain(|part| !removed.contains(&part.part));
-    let part = max_index.unwrap_or(0) + 1;
+    // 맞는 ID만 덜어 낸다. 같은 부위에 무기와 모자가 섞여 있어도 모자를 지우지 않는다
+    // (예전에는 부위를 통째로 지워 `Desc/weapon`이 `Cap`을 없앴다).
+    for part in parts.iter_mut() {
+        part.item_ids
+            .retain(|item_id| !matches(GearType::from_code(*item_id)));
+    }
+    parts.retain(|part| !part.item_ids.is_empty());
+    // 부위 번호 `i32::MAX`에서 `+ 1`이 넘쳐 패닉하던 것을 피한다(교차 리뷰 재현).
+    let part = max_index.unwrap_or(0).saturating_add(1);
     parts.push(SetItemPart {
         part,
         item_ids: collected,
@@ -337,7 +338,7 @@ fn combine_part(parts: &mut Vec<SetItemPart>, matches: GearMatcher) -> Option<i3
 mod tests {
     use wcr_wz::WzNode;
 
-    use super::{SetItem, SetItemEffectProp};
+    use super::{SetItem, SetItemEffectProp, SetItemPart};
     use crate::chara::gear_prop::GearPropType;
 
     fn setitem_node() -> WzNode {
@@ -404,5 +405,42 @@ mod tests {
             .expect("합쳐진 무기 부위");
         assert_eq!(weapon.item_ids, vec![1_300_000]);
         assert_eq!(weapon.type_name.as_deref(), Some("무기"));
+    }
+
+    /// `ItemID/<i32::MAX>`에서 부위 번호를 더할 때 넘치지 않는다(교차 리뷰 재현).
+    #[test]
+    fn combine_part_does_not_overflow_the_part_number() {
+        let mut parts = vec![SetItemPart {
+            part: i32::MAX,
+            item_ids: vec![1_300_000],
+            ..SetItemPart::default()
+        }];
+        let combined = super::combine_part(&mut parts, |gear_type| gear_type.is_weapon());
+        assert_eq!(combined, Some(i32::MAX));
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].item_ids, vec![1_300_000]);
+    }
+
+    /// 한 부위에 무기와 모자가 섞여 있으면 무기만 합치고 모자는 남긴다(교차 리뷰 재현).
+    #[test]
+    fn combine_part_keeps_non_matching_ids_in_a_mixed_part() {
+        let mut parts = vec![SetItemPart {
+            part: 1,
+            item_ids: vec![1_300_000, 1_002_000],
+            ..SetItemPart::default()
+        }];
+        let combined = super::combine_part(&mut parts, |gear_type| gear_type.is_weapon());
+        assert_eq!(combined, Some(2));
+        assert!(
+            parts
+                .iter()
+                .any(|part| part.item_ids == vec![1_002_000]),
+            "모자가 사라졌다: {parts:?}"
+        );
+        assert!(
+            parts
+                .iter()
+                .any(|part| part.part == 2 && part.item_ids == vec![1_300_000])
+        );
     }
 }

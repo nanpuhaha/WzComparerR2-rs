@@ -91,15 +91,22 @@ impl Addition {
         for sub in &node.children {
             if sub.name == "con" {
                 for con in &sub.children {
-                    match con.name.as_str() {
-                        "job" => addition.con_type = Some(GearPropType::ReqJob),
-                        "level" => addition.con_type = Some(GearPropType::ReqLevel),
-                        "craft" => addition.con_type = Some(GearPropType::ReqCraft),
-                        "weekDay" => addition.con_type = Some(GearPropType::ReqWeekDay),
-                        _ => {
-                            addition.con_type = None;
-                            continue;
-                        }
+                    let condition = match con.name.as_str() {
+                        "job" => Some(GearPropType::ReqJob),
+                        "level" => Some(GearPropType::ReqLevel),
+                        "craft" => Some(GearPropType::ReqCraft),
+                        "weekDay" => Some(GearPropType::ReqWeekDay),
+                        _ => None,
+                    };
+                    let Some(condition) = condition else {
+                        addition.con_type = None;
+                        continue;
+                    };
+                    // 조건 종류가 바뀌면 값을 비운다. `job = 110` + `level = 120`이 섞이면
+                    // `con_type`은 마지막(`level`)인데 값에 110이 남아 "레벨 110 이상일 때"가 됐다.
+                    if addition.con_type != Some(condition) {
+                        addition.con_type = Some(condition);
+                        addition.con_values.clear();
                     }
                     if con.children.is_empty() {
                         if let Some(value) = read_int(con) {
@@ -223,12 +230,14 @@ impl Addition {
                 if let Some(value) = self.props.get("mpIncRatioOnMobDie") {
                     lines.push(format!(
                         "몬스터 사망 시 {}%의 확률로 데미지의 {value}%의 MP 회복 ( 단 최대 MP의 10%를 넘을 수 없다. )",
-                        self.props.get("hpRatioProp").map(String::as_str).unwrap_or("0")
+                        self.props.get("mpRatioProp").map(String::as_str).unwrap_or("0")
                     ));
                 }
                 (!lines.is_empty()).then(|| {
                     let mut text = lines.join("\r\n");
-                    text.push_str("일부 지역에서는 기능이 제한될 수 있다.");
+                    // 원본은 면책 문구를 줄바꿈 없이 마지막 줄에 붙였지만, 그러면
+                    // "…넘을 수 없다. )일부 지역에서는"처럼 한 줄이 된다(교차 리뷰 결함).
+                    text.push_str("\r\n일부 지역에서는 기능이 제한될 수 있다.");
                     text
                 })
             }
