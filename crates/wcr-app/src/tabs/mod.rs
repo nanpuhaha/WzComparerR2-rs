@@ -2,6 +2,7 @@
 
 pub mod charasim;
 pub mod compare;
+pub mod maprender;
 pub mod properties;
 pub mod search;
 pub mod viewer;
@@ -21,6 +22,8 @@ pub enum Tab {
     Viewer,
     /// 중앙: CharaSim 툴팁 카드(CHR-10).
     CharaSim,
+    /// 중앙: 맵 미리보기(MAP-01~04).
+    MapRender,
     /// 우측: 프로퍼티.
     Properties,
     /// 우측 하단: 비교.
@@ -37,6 +40,7 @@ impl Tab {
             Self::WzTree => "WZ 트리",
             Self::Viewer => "뷰어",
             Self::CharaSim => "CharaSim",
+            Self::MapRender => "MapRender",
             Self::Properties => "프로퍼티",
             Self::Compare => "비교",
             Self::Search => "검색",
@@ -67,6 +71,7 @@ impl TabViewer for WcrTabViewer<'_> {
             Tab::WzTree => wz_tree::show(ui, self.state),
             Tab::Viewer => viewer::show(ui, self.state),
             Tab::CharaSim => charasim::show(ui, self.state),
+            Tab::MapRender => maprender::show(ui, self.state),
             Tab::Properties => properties::show(ui, self.state),
             Tab::Compare => compare::show(ui, self.state),
             Tab::Search => search::show(ui, self.state),

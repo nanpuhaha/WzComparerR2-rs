@@ -19,6 +19,7 @@ use crate::charsim::{self, CharaSimKind, CharaSimState};
 use crate::dialog::{DialogMode, FileDialog};
 use crate::document::{Document, UolInfo};
 use crate::fixture;
+use crate::maprender::MapRenderState;
 use crate::path::NodePath;
 use crate::search::SearchPanel;
 use crate::settings::Settings;
@@ -114,6 +115,8 @@ pub struct AppState {
     pub linker: StringLinker,
     /// CharaSim 탭 상태(툴팁 카드 미리보기·문자열 사전).
     pub charsim: CharaSimState,
+    /// MapRender 탭 상태(맵 합성·카메라 — MAP-01~04).
+    pub maprender: MapRenderState,
     /// 마지막 비교 결과.
     pub differences: Vec<Difference>,
     /// 비교 탭에서 바뀐 항목만 볼지 여부.
@@ -180,6 +183,7 @@ impl AppState {
             target: fixture::demo_tree_next(),
             linker,
             charsim: CharaSimState::default(),
+            maprender: MapRenderState::default(),
             differences: Vec::new(),
             only_changes: true,
             scene: demo_scene(),
@@ -1295,7 +1299,7 @@ impl AppState {
 }
 
 /// 같은 이름의 파일이 있으면 `-2`, `-3` …을 붙인 경로를 고른다(앞 파일을 덮어쓰지 않는다).
-fn unique_export_path(dir: &std::path::Path, name: &str) -> PathBuf {
+pub(crate) fn unique_export_path(dir: &std::path::Path, name: &str) -> PathBuf {
     let first = dir.join(name);
     if !first.exists() {
         return first;

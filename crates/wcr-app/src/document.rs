@@ -655,6 +655,39 @@ impl Document {
             _ => None,
         }
     }
+
+    /// 이름 경로(`A/B/C.img`)로 노드를 찾는다(이미지 안쪽은 열려 있어야 보인다).
+    ///
+    /// MapRender(MAP-02)가 스프라이트 참조(`Map/Back/x.img/back/0`)를 풀 때 쓴다.
+    #[must_use]
+    pub fn node_by_path(&self, path: &str) -> Option<&WzNode> {
+        if path.is_empty() {
+            return Some(self.root());
+        }
+        self.root().find_path(path.trim_matches('/'))
+    }
+
+    /// 경로가 이미지 노드일 때 그 `.img`를 **LRU 캐시를 거치지 않고** 연다.
+    ///
+    /// 맵 한 장은 그림 수천 개를 쓰므로 캐시(기본 64개)를 돌려 쓰면 매 프레임 다시 푼다.
+    /// 그래서 맵 해석기는 자기 캐시(`maprender::SpriteCache`)를 두고 이 함수로 읽는다.
+    ///
+    /// # Errors
+    ///
+    /// 노드가 없거나 이미지가 아니거나, img 파싱이 실패하면 메시지를 돌려준다.
+    pub fn open_image_by_path(&self, path: &str) -> Result<WzImage, String> {
+        let node = self
+            .node_by_path(path)
+            .ok_or_else(|| format!("노드를 찾을 수 없다: {path}"))?;
+        if !matches!(node.value, WzValue::Image(_) | WzValue::MsImage(_)) {
+            return Err(format!("이미지 노드가 아니다: {path}"));
+        }
+        match &self.source {
+            Source::Package(package) => package.open_image(node),
+            Source::Ms(file) => file.open_image(node),
+        }
+        .map_err(|err| format!("이미지를 열지 못했다({path}): {err}"))
+    }
 }
 
 /// 열린 이미지 하나의 메모리 어림값(압축 크기 + 노드당 고정 비용).

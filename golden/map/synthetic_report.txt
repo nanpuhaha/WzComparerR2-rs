@@ -1,0 +1,7 @@
+name=100000000.img id=Some(100000000) link=None
+vrect=MapRect { left: 0, top: 0, right: 80, bottom: 60 } bounds=MapRect { left: 0, top: 0, right: 80, bottom: 60 } town=true fly=false swim=false bgm=Some("Bgm00/GoPicnic") mark=Some("henesys")
+minimap=24x12 center=(0,0) mag=2 canvas=Some(Outlink("Map/Map/Map1/_Canvas/100000000.img/miniMap/canvas"))
+back=1(front=0) portals=1 life=1 foothold_groups=1 footholds=1 ladder_ropes=1 reactors=0
+layer0: tS=Some("tsA") tiles=2 objs=1
+render=160x120 backs=1 fronts=0 objects=1 tiles=2 culled=0 missing=0 life=1 portals=1 footholds=1
+frame_fnv1a64=09051c83ca6806ef
