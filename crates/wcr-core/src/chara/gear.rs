@@ -22,8 +22,11 @@ use std::collections::BTreeMap;
 
 use wcr_wz::{WzNode, WzValue};
 
+use crate::chara::addition::Addition;
 use crate::chara::gear_prop::GearPropType;
 use crate::chara::gear_type::GearType;
+use crate::chara::potential::OptionRef;
+use crate::chara::text::{SignFlag, gear_prop_string};
 use crate::error::{CoreError, Result};
 
 /// 장비 등급(`GearGrade.cs`).
@@ -119,6 +122,21 @@ pub struct Gear {
     pub req_spec_jobs: Vec<i32>,
     /// 한정 라벨.
     pub limited_label: GearLimitedLabel,
+    /// 잠재 옵션 참조(`info/option/*` — 원본 `Gear.Options`).
+    ///
+    /// 실제 문구는 `Item/ItemOption.img`를 연 쪽이 [`crate::chara::potential::Potential`]으로
+    /// 만들어 카드에 넘긴다(`wcr-core`는 다른 WZ를 열지 않는다).
+    pub option_slots: Vec<OptionRef>,
+    /// 추가 속성(플레임, `info/addition/*` — 원본 `Gear.Additions`).
+    pub additions: Vec<Addition>,
+    /// 플레임 설명을 숨기는가(`info/addition/hideDesc`).
+    pub addition_hide_desc: bool,
+    /// 에디셔널 잠재 등급(원본 `Gear.AdditionGrade` — 로더가 채운다).
+    pub addition_grade: GearGrade,
+    /// 강화된 스타 수(원본 `Gear.Star` — 로더가 채운다).
+    pub star: i32,
+    /// 스크롤 강화 횟수(원본 `Gear.ScrollUp` — 로더가 채운다).
+    pub scroll_up: i32,
 }
 
 impl Gear {
@@ -156,8 +174,26 @@ impl Gear {
 
         for sub in &info.children {
             match sub.name.as_str() {
-                // 그림·잠재·플레임·성장 정보는 Slice 2(이미지·ItemOption.img 조회 필요).
-                "icon" | "iconRaw" | "sample" | "toolTipPreview" | "addition" | "option" => {}
+                // 그림은 앱이 캔버스를 디코드해 카드에 넣는다.
+                "icon" | "iconRaw" | "sample" | "toolTipPreview" => {}
+                "addition" => {
+                    for entry in &sub.children {
+                        if entry.name == "hideDesc" {
+                            gear.addition_hide_desc = true;
+                        } else if let Some(addition) = Addition::from_node(entry) {
+                            gear.additions.push(addition);
+                        }
+                    }
+                    gear.additions
+                        .sort_by_key(|addition| addition.kind.map(|kind| kind as i32).unwrap_or(0));
+                }
+                "option" => {
+                    for entry in &sub.children {
+                        let option = entry.find("option").and_then(read_int).unwrap_or(0);
+                        let level = entry.find("level").and_then(read_int).unwrap_or(0);
+                        gear.option_slots.push(OptionRef { option, level });
+                    }
+                }
                 "level" => {
                     // 원본 1216: `level/fixLevel`이 0이 아니면 성장 레벨 고정.
                     if sub
@@ -311,6 +347,65 @@ impl Gear {
         gender_of(self.gear_type, self.id)
     }
 
+    /// 교환·이동 제한 요약 줄(원본 `GearTooltipRender2.GetGearAttributeString` 1541).
+    ///
+    /// 원본은 `TextRenderer.MeasureText`로 248px을 넘으면 줄을 나눈다. 여기서는 **문구 목록**만
+    /// 돌려주고, 나누기는 렌더러가 한다(폭을 아는 쪽).
+    #[must_use]
+    pub fn attribute_strings(&self) -> Vec<String> {
+        let mut tags = Vec::new();
+        push_prop(&mut tags, self, GearPropType::Only);
+        push_prop(&mut tags, self, GearPropType::TradeBlock);
+        push_prop(&mut tags, self, GearPropType::OnlyEquip);
+        if can_prism(self.gear_type) {
+            push_prop(&mut tags, self, GearPropType::NoPrism);
+        }
+        push_prop(&mut tags, self, GearPropType::Mintable);
+        if self.flag(GearPropType::AbilityTimeLimited) {
+            push_prop(&mut tags, self, GearPropType::AbilityTimeLimited);
+            push_prop(&mut tags, self, GearPropType::NotExtend);
+        }
+        if self.flag(GearPropType::EquipTradeBlock) {
+            // 원본은 아이템 목록(장비창) 상태에서만 equipTradeBlock 문구를 쓰고, 그 외에는
+            // 교환 불가 문구로 바꾼다. 카드 미리보기에는 장비창 상태가 없으므로 교환 불가로 둔다.
+            let trade_block = gear_prop_string(GearPropType::TradeBlock, 1, SignFlag::Auto)
+                .unwrap_or_else(|| "교환 불가".to_owned());
+            if !tags.contains(&trade_block) {
+                tags.push(trade_block);
+            }
+        }
+        if self.flag(GearPropType::AccountSharable) {
+            if self.flag(GearPropType::SharableOnce)
+                && let Some(text) = gear_prop_string(GearPropType::SharableOnce, 1, SignFlag::Auto)
+            {
+                tags.extend(text.split('\n').map(str::to_owned));
+            } else {
+                push_prop(&mut tags, self, GearPropType::AccountSharable);
+            }
+        }
+        push_prop(&mut tags, self, GearPropType::BlockGoldHammer);
+        push_prop(&mut tags, self, GearPropType::NoPotential);
+        if self.flag(GearPropType::FixedPotential) || self.flag(GearPropType::FixedGrade) {
+            let value = self.value(GearPropType::FixedPotential);
+            if let Some(text) = gear_prop_string(
+                GearPropType::FixedPotential,
+                i64::from(value),
+                SignFlag::Auto,
+            ) {
+                tags.push(text);
+            }
+        }
+        push_prop(&mut tags, self, GearPropType::NotExtend);
+        push_prop(&mut tags, self, GearPropType::CantRepair);
+        push_prop(&mut tags, self, GearPropType::ReissueBan);
+        push_prop(&mut tags, self, GearPropType::NoLookChange);
+        let category = self.id / 10_000;
+        if (161..=165).contains(&category) || (194..=197).contains(&category) {
+            tags.push("신비의 모루 사용 불가".to_owned());
+        }
+        tags
+    }
+
     /// 최대 스타 수 — 원본 `Gear.GetMaxStar`(starData 표).
     ///
     /// `아스트라 보조무기`/`제네시스`/`데스티니` 표는 Slice 2에서 옮긴다(그때까지 0).
@@ -355,6 +450,37 @@ const STAR_DATA: [[i32; 3]; 7] = [
     [138, 25, 15],
     [160, 30, 20],
 ];
+
+fn push_prop(tags: &mut Vec<String>, gear: &Gear, prop: GearPropType) {
+    let value = gear.value(prop);
+    if value != 0
+        && let Some(text) = gear_prop_string(prop, i64::from(value), SignFlag::Auto)
+    {
+        tags.push(text);
+    }
+}
+
+/// 원본 `Gear.CanPrism`(461).
+#[must_use]
+pub fn can_prism(gear_type: GearType) -> bool {
+    matches!(
+        gear_type,
+        GearType::BODY
+            | GearType::HEAD
+            | GearType::CAP
+            | GearType::FACE_ACCESSORY
+            | GearType::EYE_ACCESSORY
+            | GearType::EARRINGS
+            | GearType::COAT
+            | GearType::LONGCOAT
+            | GearType::PANTS
+            | GearType::SHOES
+            | GearType::GLOVE
+            | GearType::CAPE
+            | GearType::SHIELD
+            | GearType::CASH_WEAPON
+    ) || gear_type.is_weapon()
+}
 
 /// 원본 `Gear.SpecialCanPotential`(857).
 fn special_can_potential(gear_type: GearType) -> bool {

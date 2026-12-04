@@ -196,6 +196,60 @@ pub fn job_requirement_text(req_job: i32) -> Option<String> {
     Some(names.join(", "))
 }
 
+/// 직업 코드 → 이름(원본 `ItemStringHelper.GetJobName` 1133의 **부분 이식**).
+///
+/// 원본은 300여 개 코드를 나열한다. Slice 2는 클래식 5계열의 대표 코드만 옮기고, 표에 없는
+/// 코드는 `None`을 돌려준다(호출자가 숫자를 그대로 보여 준다). 표를 늘릴 때는 원본의 같은
+/// 줄에서 값을 복사한다(추측 금지).
+#[must_use]
+pub const fn job_name(job_code: i32) -> Option<&'static str> {
+    match job_code {
+        0 => Some("초보자"),
+        100 => Some("검사"),
+        110 => Some("파이터"),
+        111 => Some("크루세이더"),
+        112 => Some("히어로"),
+        120 => Some("페이지"),
+        121 => Some("나이트"),
+        122 => Some("팔라딘"),
+        130 => Some("스피어맨"),
+        131 => Some("드래곤나이트"),
+        132 => Some("다크나이트"),
+        200 => Some("매지션"),
+        210 => Some("위자드(불,독)"),
+        211 => Some("메이지(불,독)"),
+        212 => Some("아크메이지(불,독)"),
+        220 => Some("위자드(얼음,번개)"),
+        221 => Some("메이지(얼음,번개)"),
+        222 => Some("아크메이지(얼음,번개)"),
+        230 => Some("클레릭"),
+        231 => Some("프리스트"),
+        232 => Some("비숍"),
+        300 => Some("아처"),
+        310 => Some("헌터"),
+        311 => Some("레인저"),
+        312 => Some("보우마스터"),
+        320 => Some("사수"),
+        321 => Some("저격수"),
+        322 => Some("신궁"),
+        400 => Some("로그"),
+        410 => Some("어세신"),
+        411 => Some("허밋"),
+        412 => Some("나이트로드"),
+        420 => Some("시프"),
+        421 => Some("시프마스터"),
+        422 => Some("섀도어"),
+        500 => Some("해적"),
+        510 => Some("인파이터"),
+        511 => Some("버커니어"),
+        512 => Some("바이퍼"),
+        520 => Some("건슬링어"),
+        521 => Some("발키리"),
+        522 => Some("캡틴"),
+        _ => None,
+    }
+}
+
 /// 장비 분류 문구 — 원본 `Gear.GetGearTypeString` + 렌더러의 접두("무기분류"/"장비분류").
 #[must_use]
 pub fn gear_type_text(gear_type: GearType, cash: bool) -> Option<String> {

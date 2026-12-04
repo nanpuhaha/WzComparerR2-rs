@@ -21,6 +21,8 @@ pub mod error;
 pub mod export;
 pub mod query;
 pub mod string_linker;
+pub mod summary;
+pub mod text;
 pub mod tooltip;
 
 pub use compare::{Difference, DifferenceKind, diff};

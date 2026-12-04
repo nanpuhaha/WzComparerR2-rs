@@ -17,17 +17,27 @@
 //!
 //! # 미룬 것
 //!
-//! * `GetGearAttributeString`(1541)의 교환 제한 요약 줄 — Slice 2에서 `extra` 태그와 함께.
 //! * 직업 아이콘 줄(`DrawJobReq`)은 문구 한 줄로 대신한다(아래 [`CardBlock::Job`]).
-//! * `#c/#i/#t` 마크업은 텍스트로만 두고 색 태그는 Slice 2의 `SummaryParser`가 해석한다.
+//!
+//! Slice 2: 교환 제한 요약 줄([`Gear::attribute_strings`]), 잠재/에디셔널 잠재, 플레임(추가 속성),
+//! 스크롤 `+n` 이름, 별 채움 수, 그리고 스킬·몹·NPC·세트 카드([`others`]).
+//! 마크업은 [`crate::summary`]/[`crate::text::markup`]이 색 조각으로 풀고, 카드는
+//! [`CardBlock::Spans`]로 받는다.
 
-use crate::chara::gear::Gear;
+use crate::chara::addition::Addition;
+use crate::chara::gear::{Gear, GearGrade};
 use crate::chara::gear_prop::GearPropType;
 use crate::chara::item::Item;
 use crate::chara::item_prop::ItemPropType;
+use crate::chara::potential::Potential;
 use crate::chara::text;
 use crate::string_linker::StringLinker;
+use crate::text::markup::{RichText, parse as parse_markup};
 use crate::tooltip::Color;
+
+pub mod others;
+
+pub use others::{mob_card, npc_card, setitem_card, skill_card};
 
 /// 카드 폭(원본 `new Bitmap(261, …)`).
 pub const CARD_WIDTH: u32 = 261;
@@ -178,6 +188,29 @@ pub enum CardBlock {
         /// 글자.
         text: String,
     },
+    /// 왼쪽 정렬 소제목(세트 효과 제목, `잠재옵션` …).
+    Section {
+        /// 글자.
+        text: String,
+        /// 색.
+        color: Color,
+    },
+    /// 왼쪽·오른쪽 두 칸 줄(세트 부위: 이름 / 분류).
+    Row {
+        /// 왼쪽 칸.
+        left: Vec<(String, Color)>,
+        /// 오른쪽 칸(오른쪽 정렬).
+        right: Vec<(String, Color)>,
+    },
+    /// 그림 한 장(몹·NPC 초상). 카드 폭 안에서 비율을 지켜 줄인다.
+    Portrait {
+        /// 그림(없으면 자리만).
+        image: Option<IconImage>,
+        /// 최대 폭.
+        max_width: u32,
+        /// 최대 높이.
+        max_height: u32,
+    },
     /// 세로 여백.
     Spacer {
         /// 높이(px).
@@ -211,6 +244,11 @@ impl TooltipCard {
         });
     }
 
+    /// 색 조각 한 줄을 붙인다.
+    pub fn push_spans(&mut self, spans: Vec<(String, Color)>) {
+        self.blocks.push(CardBlock::Spans { spans });
+    }
+
     fn centered(&mut self, text: impl Into<String>, color: Color) {
         self.blocks.push(CardBlock::Centered {
             text: text.into(),
@@ -227,6 +265,7 @@ impl TooltipCard {
                 CardBlock::Title { text, .. }
                 | CardBlock::Centered { text, .. }
                 | CardBlock::Line { text, .. }
+                | CardBlock::Section { text, .. }
                 | CardBlock::Job { text } => lines.push(text.clone()),
                 CardBlock::Spans { spans } => {
                     lines.push(spans.iter().map(|(text, _)| text.as_str()).collect());
@@ -257,6 +296,20 @@ impl TooltipCard {
                     ));
                 }
                 CardBlock::Spacer { height } => lines.push(format!("[여백 {height}]")),
+                CardBlock::Row { left, right } => lines.push(format!(
+                    "{}\t{}",
+                    left.iter()
+                        .map(|(text, _)| text.as_str())
+                        .collect::<String>(),
+                    right
+                        .iter()
+                        .map(|(text, _)| text.as_str())
+                        .collect::<String>()
+                )),
+                CardBlock::Portrait { image, .. } => {
+                    let alt = image.as_ref().map_or("없음", |image| image.alt.as_str());
+                    lines.push(format!("[그림: {alt}]"));
+                }
             }
         }
         lines.join("\n")
@@ -266,7 +319,7 @@ impl TooltipCard {
 /// 장비 툴팁 카드 — 원본 `GearTooltipRender2.RenderBase` 순서.
 #[must_use]
 pub fn gear_card(gear: &Gear, linker: &StringLinker) -> TooltipCard {
-    gear_card_with_icon(gear, linker, None)
+    gear_card_with_sources(gear, linker, &GearCardSources::default())
 }
 
 /// 아이콘을 붙인 장비 툴팁 카드.
@@ -276,19 +329,92 @@ pub fn gear_card_with_icon(
     linker: &StringLinker,
     icon: Option<IconImage>,
 ) -> TooltipCard {
+    gear_card_with_sources(
+        gear,
+        linker,
+        &GearCardSources {
+            icon,
+            ..GearCardSources::default()
+        },
+    )
+}
+
+/// 장비 카드에 밖에서 채우는 것들(아이콘·잠재 옵션 문구).
+#[derive(Debug, Clone, Default)]
+pub struct GearCardSources {
+    /// 아이콘.
+    pub icon: Option<IconImage>,
+    /// `Item/ItemOption.img`로 만든 잠재 옵션(원본 `Gear.Options`).
+    pub potentials: Vec<Potential>,
+    /// 에디셔널 잠재 옵션(원본 `Gear.AdditionalOptions`).
+    pub additional_potentials: Vec<Potential>,
+}
+
+/// 잠재 등급 색(원본 `GearGraphics.GetPotentialTextBrush`).
+#[must_use]
+pub const fn potential_color(grade: GearGrade) -> Color {
+    match grade {
+        GearGrade::B | GearGrade::C | GearGrade::Special => CYAN,
+        GearGrade::A => Color::rgb(153, 102, 255),
+        GearGrade::S => Color::rgb(255, 205, 0),
+        GearGrade::Ss => GREEN,
+    }
+}
+
+/// 마크업 문자열을 [`CardBlock::Spans`] 줄들로 붙인다.
+pub fn push_markup(card: &mut TooltipCard, text: &str, default_color: Color) {
+    push_rich(card, &parse_markup(text, default_color));
+}
+
+/// [`RichText`]의 줄들을 [`CardBlock::Spans`]로 붙인다.
+pub fn push_rich(card: &mut TooltipCard, rich: &RichText) {
+    for line in &rich.lines {
+        if line.is_empty() {
+            card.blocks.push(CardBlock::Spacer {
+                height: LINE_HEIGHT,
+            });
+            continue;
+        }
+        card.blocks.push(CardBlock::Spans {
+            spans: line
+                .iter()
+                .map(|span| (span.text.clone(), span.color))
+                .collect(),
+        });
+    }
+}
+
+/// 추가 속성(플레임) 문구 줄들.
+pub fn addition_lines(additions: &[Addition]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for addition in additions {
+        if let Some(block) = addition.summary() {
+            lines.extend(block);
+        }
+    }
+    lines
+}
+
+/// 아이콘을 붙인 장비 카드(잠재·플레임·스크롤 포함).
+#[must_use]
+pub fn gear_card_with_sources(
+    gear: &Gear,
+    linker: &StringLinker,
+    sources: &GearCardSources,
+) -> TooltipCard {
     let mut card = TooltipCard::new();
     let cash = gear.is_cash();
 
     // 1. 별(원본 DrawStar2). 슬롯 수는 max(GetMaxStar, Star)이고, Star는 로더가 채운다.
-    let max_star = gear.max_star().max(0);
+    let max_star = gear.max_star().max(gear.star).max(0);
     if !gear.flag(GearPropType::BlockUpgradeStarforce) && max_star > 0 {
         card.blocks.push(CardBlock::Stars {
-            filled: 0,
+            filled: u32::try_from(gear.star.max(0)).unwrap_or(0),
             total: u32::try_from(max_star).unwrap_or(0),
         });
     }
 
-    // 2. 이름.
+    // 2. 이름(+성별, +스크롤 `+n`).
     let mut name = linker
         .eqp(gear.id)
         .map_or_else(|| "(null)".to_owned(), |entry| entry.name.clone());
@@ -296,6 +422,9 @@ pub fn gear_card_with_icon(
         0 => name.push_str(" (남)"),
         1 => name.push_str(" (여)"),
         _ => {}
+    }
+    if gear.scroll_up > 0 {
+        name.push_str(&format!(" (+{})", gear.scroll_up));
     }
     card.blocks.push(CardBlock::Title {
         text: name,
@@ -319,12 +448,20 @@ pub fn gear_card_with_icon(
         }
     }
 
-    // 5. 구분선.
+    // 5. 교환·이동 제한 요약(원주 `GetGearAttributeString`, 주황, 261-13px에서 접는다).
+    let attributes = gear.attribute_strings();
+    if !attributes.is_empty() {
+        for line in wrap_attribute_lines(&attributes, 248) {
+            card.centered(line, ORANGE);
+        }
+    }
+
+    // 6. 구분선.
     card.blocks.push(CardBlock::Divider);
 
-    // 6. 아이콘 + 요구치.
+    // 7. 아이콘 + 요구치.
     card.blocks.push(CardBlock::Hero {
-        icon,
+        icon: sources.icon.clone(),
         req: ReqStats {
             level: gear.value(GearPropType::ReqLevel),
             pop: gear.value(GearPropType::ReqPop),
@@ -336,17 +473,17 @@ pub fn gear_card_with_icon(
         },
     });
 
-    // 7. 직업 제한(원본의 아이콘 줄).
+    // 8. 직업 제한(원본의 아이콘 줄).
     if let Some(text) = text::job_requirement_text(gear.value(GearPropType::ReqJob)) {
         card.blocks.push(CardBlock::Job {
             text: format!("직업 : {text}"),
         });
     }
 
-    // 8. 구분선.
+    // 9. 구분선.
     card.blocks.push(CardBlock::Divider);
 
-    // 9. 슈페리얼·내구도.
+    // 10. 슈페리얼·내구도.
     if gear.value(GearPropType::SuperiorEqp) > 0 {
         card.centered("슈페리얼", GREEN);
     }
@@ -354,12 +491,12 @@ pub fn gear_card_with_icon(
         card.line("내구도 : 100%", GREEN);
     }
 
-    // 10. 장비 분류.
+    // 11. 장비 분류.
     if let Some(text) = text::gear_type_text(gear.gear_type, cash) {
         card.line(text, TEXT_COLOR);
     }
 
-    // 11. 공격속도(무기·카타라에 없으면 6으로 본다 — 원본 640 부근).
+    // 12. 공격속도(무기·카타라에 없으면 6으로 본다 — 원본 640 부근).
     let mut speed = gear.value(GearPropType::AttackSpeed);
     if speed == 0 && gear.gear_type.is_weapon() {
         speed = 6;
@@ -376,7 +513,7 @@ pub fn gear_card_with_icon(
         card.line(format!("공격속도 : {label}{step}"), TEXT_COLOR);
     }
 
-    // 12. 로봇 등급.
+    // 13. 로봇 등급.
     if gear.value(GearPropType::Grade) > 0 {
         card.line(
             format!("등급 : {}", gear.value(GearPropType::Grade)),
@@ -384,7 +521,7 @@ pub fn gear_card_with_icon(
         );
     }
 
-    // 13. 일반 속성((int)prop < 100, 값 != 0) — enum 순서로 정렬.
+    // 14. 일반 속성((int)prop < 100, 값 != 0) — enum 순서로 정렬.
     let mut props: Vec<GearPropType> = gear
         .props
         .iter()
@@ -402,7 +539,7 @@ pub fn gear_card_with_icon(
         }
     }
 
-    // 14. 착용 레벨 감소(초록).
+    // 15. 착용 레벨 감소(초록).
     if gear.value(GearPropType::ReduceReq) > 0
         && let Some(text) = text::gear_prop_string(
             GearPropType::ReduceReq,
@@ -414,7 +551,7 @@ pub fn gear_card_with_icon(
         any = true;
     }
 
-    // 15. 업그레이드 가능 횟수.
+    // 16. 업그레이드 가능 횟수.
     if gear.flag(GearPropType::ExceptUpgrade) {
         card.line("강화불가", TEXT_COLOR);
         any = true;
@@ -430,7 +567,7 @@ pub fn gear_card_with_icon(
         any = true;
     }
 
-    // 16. 잠재 불가.
+    // 17. 잠재 불가.
     if !gear.can_potential && !cash {
         card.line("잠재능력 설정 불가", TEXT_COLOR);
         any = true;
@@ -440,7 +577,7 @@ pub fn gear_card_with_icon(
         any = true;
     }
 
-    // 17. 가위 횟수.
+    // 18. 가위 횟수.
     if gear.value(GearPropType::CuttableCount) > 0
         && let Some(text) = text::gear_prop_string(
             GearPropType::CuttableCount,
@@ -452,11 +589,99 @@ pub fn gear_card_with_icon(
         any = true;
     }
 
+    // 19. 잠재 옵션(원본은 여기서 구분선을 한 번 더 긋는다).
+    if !sources.potentials.is_empty() {
+        card.blocks.push(CardBlock::Divider);
+        card.blocks.push(CardBlock::Section {
+            text: "잠재옵션".to_owned(),
+            color: potential_color(gear.grade),
+        });
+        for potential in &sources.potentials {
+            if let Some(summary) = potential.summary() {
+                push_markup(&mut card, &summary, TEXT_COLOR);
+            }
+        }
+        any = true;
+    }
+
+    // 20. 에디셔널 잠재 옵션.
+    if !sources.additional_potentials.is_empty() {
+        card.blocks.push(CardBlock::Divider);
+        card.blocks.push(CardBlock::Section {
+            text: "에디셔널 잠재옵션".to_owned(),
+            color: potential_color(gear.addition_grade),
+        });
+        for potential in &sources.additional_potentials {
+            if let Some(summary) = potential.summary() {
+                push_markup(&mut card, &format!("+ {summary}"), TEXT_COLOR);
+            }
+        }
+        any = true;
+    }
+
+    // 21. 추가 속성(플레임). 원본은 오른쪽 별도 카드로 그린다 — 여기서는 이어 붙인다.
+    if !gear.addition_hide_desc && !gear.additions.is_empty() {
+        let lines = addition_lines(&gear.additions);
+        if !lines.is_empty() {
+            card.blocks.push(CardBlock::Divider);
+            card.blocks.push(CardBlock::Section {
+                text: "추가 옵션".to_owned(),
+                color: ORANGE,
+            });
+            for line in lines {
+                card.line(line, TEXT_COLOR);
+            }
+            any = true;
+        }
+    }
+
     if !any {
         card.blocks.push(CardBlock::Spacer { height: 4 });
     }
 
     card
+}
+
+/// 원본 `GetGearAttributeString`의 줄 나누기(261-13px, 콤마 구분).
+fn wrap_attribute_lines(tags: &[String], max_width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for tag in tags {
+        let candidate = if current.is_empty() {
+            tag.clone()
+        } else {
+            format!("{current}, {tag}")
+        };
+        // 글자 폭을 모르는 곳이라 글자 수로 근사한다(한글 1자 ≈ 11px, ASCII ≈ 6px).
+        if !current.is_empty() && estimate_width(&candidate) > max_width {
+            lines.push(std::mem::take(&mut current));
+            current = tag.clone();
+        } else {
+            current = candidate;
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+fn estimate_width(text: &str) -> usize {
+    text.chars()
+        .map(|ch| if ch.is_ascii() { 6 } else { 11 })
+        .sum()
+}
+
+/// `#t<id>#`를 `StringLinker`로 푸는 해석기(장비 → 아이템 순서).
+struct LinkerNames<'a>(&'a StringLinker);
+
+impl crate::text::markup::NameResolver for LinkerNames<'_> {
+    fn item_name(&self, id: i32) -> Option<String> {
+        self.0
+            .item(id)
+            .map(|entry| entry.name.clone())
+            .or_else(|| self.0.eqp(id).map(|entry| entry.name.clone()))
+    }
 }
 
 /// 라벨 한 줄(원본 273~300).
@@ -499,6 +724,16 @@ fn label_line(gear: &Gear) -> Option<(String, Color)> {
 /// 설명 첫 줄·교환 제한·가격만 보여 준다(나머지는 Slice 2).
 #[must_use]
 pub fn item_card(item: &Item, linker: &StringLinker) -> TooltipCard {
+    item_card_with_icon(item, linker, None)
+}
+
+/// 아이콘을 붙인 아이템 툴팁 카드.
+#[must_use]
+pub fn item_card_with_icon(
+    item: &Item,
+    linker: &StringLinker,
+    icon: Option<IconImage>,
+) -> TooltipCard {
     let mut card = TooltipCard::new();
     let name = linker
         .item(item.id)
@@ -514,6 +749,14 @@ pub fn item_card(item: &Item, linker: &StringLinker) -> TooltipCard {
         3 => card.centered("(유니크 아이템)", TEXT_COLOR),
         4 => card.centered("(레전드리 아이템)", TEXT_COLOR),
         _ => {}
+    }
+
+    if icon.is_some() {
+        card.blocks.push(CardBlock::Portrait {
+            image: icon,
+            max_width: 64,
+            max_height: 64,
+        });
     }
 
     card.blocks.push(CardBlock::Divider);
@@ -555,8 +798,17 @@ pub fn item_card(item: &Item, linker: &StringLinker) -> TooltipCard {
     }
 
     if let Some(desc) = linker.item(item.id).and_then(|entry| entry.desc.clone()) {
-        for line in desc.lines().take(6) {
-            card.line(line, MUTED_COLOR);
+        // 설명의 `#c`·`#t<id>#`·`\n`을 해석한다(원본 `ItemTooltipRender2.ReplaceDescTags`).
+        let names = LinkerNames(linker);
+        let rich = crate::text::markup::parse_with(&desc, MUTED_COLOR, &names);
+        for line in rich.lines.iter().take(6) {
+            if !line.is_empty() {
+                card.push_spans(
+                    line.iter()
+                        .map(|span| (span.text.clone(), span.color))
+                        .collect(),
+                );
+            }
         }
     }
 

@@ -97,6 +97,58 @@ impl StringTable {
     }
 }
 
+/// 스킬 문자열(`StringResultSkill` — `h` 계열).
+///
+/// `String.wz/Skill.img`의 `h`(요약문)는 스킬 한 줄 설명의 **정본**이다. 원본은
+/// `h`가 없으면 `h1`, `h2` …를 이어 붙이고, 최신 클라이언트는 `h_<레벨>`로 레벨별 문구를 더한다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillText {
+    /// 이름.
+    pub name: String,
+    /// 설명(`desc` — `#x` 토큰 포함 가능).
+    pub desc: Option<String>,
+    /// `pdesc`.
+    pub pdesc: Option<String>,
+    /// 레벨별 요약문(`h`, 없으면 `h1..`).
+    pub h: Vec<String>,
+    /// `ph`(프리미엄 요약문).
+    pub ph: Option<String>,
+    /// `hch`.
+    pub hch: Option<String>,
+    /// `h_<레벨>` 덮어쓰기(레벨 → 문구).
+    pub extra_h: BTreeMap<i32, String>,
+}
+
+impl SkillText {
+    /// 그 레벨의 요약문(원본 `SelectSkillSummary`의 부분).
+    ///
+    /// `level`이 0 이하면 `None`. `h`가 한 줄뿐이면 레벨과 무관하게 그 줄을 쓴다.
+    #[must_use]
+    pub fn summary(&self, level: i32) -> Option<&str> {
+        if level > 0
+            && let Some(text) = self.extra_h.get(&level).map(String::as_str).or_else(|| {
+                self.extra_h
+                    .range(..level)
+                    .next_back()
+                    .map(|(_, text)| text.as_str())
+            })
+        {
+            // `h_<레벨>`은 그 레벨부터 유지된다(원본 `SkillExtraH` 순회).
+            return Some(text);
+        }
+        if level <= 0 {
+            return None;
+        }
+        if let Some(text) = self.h.get(usize::try_from(level - 1).ok()?) {
+            return Some(text);
+        }
+        if self.h.len() == 1 {
+            return self.h.first().map(String::as_str);
+        }
+        None
+    }
+}
+
 /// 사전 한 항목(원본 `StringResult`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StringResult {
@@ -148,6 +200,7 @@ pub enum SourceArea {
 pub struct StringLinker {
     by_id: BTreeMap<(StringTable, i32), StringResult>,
     by_name: BTreeMap<(StringTable, String), StringResult>,
+    skill_texts: BTreeMap<i32, SkillText>,
     sources: Vec<(SourceArea, String)>,
 }
 
@@ -162,6 +215,7 @@ impl StringLinker {
     pub fn clear(&mut self) {
         self.by_id.clear();
         self.by_name.clear();
+        self.skill_texts.clear();
         self.sources.clear();
     }
 
@@ -202,6 +256,12 @@ impl StringLinker {
     #[must_use]
     pub fn item(&self, id: i32) -> Option<&StringResult> {
         self.get(StringTable::Item, id)
+    }
+
+    /// 스킬 문자열(`h` 계열 포함).
+    #[must_use]
+    pub fn skill_text(&self, id: i32) -> Option<&SkillText> {
+        self.skill_texts.get(&id)
     }
 
     /// 몹 이름.
@@ -360,6 +420,13 @@ impl StringLinker {
                     result.extra.extend(read_extra(link));
                     self.by_name
                         .insert((StringTable::Skill2, entry.name.clone()), result.clone());
+                    let text = read_skill_text(link, &result);
+                    if entry.name.len() >= 7
+                        && let Ok(id) = entry.name.parse::<i32>()
+                    {
+                        self.skill_texts.insert(id, text.clone());
+                    }
+
                     if entry.name.len() >= 7
                         && let Ok(id) = entry.name.parse::<i32>()
                     {
@@ -543,6 +610,38 @@ fn resolved_child<'a>(parent: &'a WzNode, node: &'a WzNode) -> Option<&'a WzNode
     } else {
         Some(node)
     }
+}
+
+/// `String.wz/Skill.img` 항목 하나에서 스킬 문자열을 만든다.
+fn read_skill_text(link: &WzNode, result: &StringResult) -> SkillText {
+    let mut text = SkillText {
+        name: result.name.clone(),
+        desc: read_text(link, "desc"),
+        pdesc: read_text(link, "pdesc"),
+        ph: read_text(link, "ph"),
+        hch: read_text(link, "hch"),
+        ..SkillText::default()
+    };
+    if let Some(summary) = read_text(link, "h") {
+        text.h.push(summary);
+    } else {
+        for index in 1.. {
+            match read_text(link, &format!("h{index}")) {
+                Some(summary) if !summary.is_empty() => text.h.push(summary),
+                _ => break,
+            }
+        }
+    }
+    for child in &link.children {
+        if let Some(level) = child.name.strip_prefix("h_")
+            && let Ok(level) = level.parse::<i32>()
+            && level > 0
+            && let Some(summary) = value_text(child)
+        {
+            text.extra_h.insert(level, summary);
+        }
+    }
+    text
 }
 
 #[cfg(test)]

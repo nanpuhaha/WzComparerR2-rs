@@ -1,0 +1,147 @@
+//! 노드 값 읽기 헬퍼 — 원본 `Wz_Node.GetValueEx<T>` 대응.
+//!
+//! 원본 C#은 `GetValueEx<int>(기본값)`처럼 **값 타입이 다르면 기본값으로 떨어지는** 읽기를
+//! 곳곳에서 쓴다. Slice 2의 모델들(`Skill`/`Mob`/`Npc`/`SetItem`/`Potential`/`Addition`)이 같은
+//! 규칙을 공유하도록 여기에 모은다(`chara::gear`의 지역 헬퍼는 Slice 1 그대로 둔다).
+
+use wcr_wz::{WzNode, WzValue};
+
+/// 정수(없거나 다른 타입이면 `None`).
+#[must_use]
+pub fn read_int(node: &WzNode) -> Option<i32> {
+    match &node.value {
+        WzValue::Int(value) => Some(*value),
+        WzValue::Short(value) => Some(i32::from(*value)),
+        WzValue::UInt(value) => i32::try_from(*value).ok(),
+        WzValue::Long(value) => i32::try_from(*value).ok(),
+        WzValue::Bool(value) => Some(i32::from(*value)),
+        _ => None,
+    }
+}
+
+/// 64비트 정수(`maxHP`처럼 int 범위를 넘는 값).
+#[must_use]
+pub fn read_i64(node: &WzNode) -> Option<i64> {
+    match &node.value {
+        WzValue::Int(value) => Some(i64::from(*value)),
+        WzValue::Short(value) => Some(i64::from(*value)),
+        WzValue::UInt(value) => Some(i64::from(*value)),
+        WzValue::Long(value) => Some(*value),
+        WzValue::Bool(value) => Some(i64::from(*value)),
+        _ => None,
+    }
+}
+
+/// 실수(정수도 실수로 읽는다 — 원본 `GetValueEx<float>`는 숫자면 받는다).
+#[must_use]
+pub fn read_f64(node: &WzNode) -> Option<f64> {
+    match &node.value {
+        WzValue::Float(value) => Some(f64::from(*value)),
+        WzValue::Double(value) => Some(*value),
+        WzValue::Int(value) => Some(f64::from(*value)),
+        WzValue::Short(value) => Some(f64::from(*value)),
+        WzValue::UInt(value) => Some(f64::from(*value)),
+        WzValue::Long(value) => Some(*value as f64),
+        _ => None,
+    }
+}
+
+/// 문자열.
+#[must_use]
+pub fn read_string(node: &WzNode) -> Option<String> {
+    match &node.value {
+        WzValue::String(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+/// 노드 값 → 문자열(원본 `Convert.ToString`).
+#[must_use]
+pub fn value_text(node: &WzNode) -> Option<String> {
+    match &node.value {
+        WzValue::String(text) => Some(text.clone()),
+        WzValue::Int(value) => Some(value.to_string()),
+        WzValue::Short(value) => Some(value.to_string()),
+        WzValue::Long(value) => Some(value.to_string()),
+        WzValue::UInt(value) => Some(value.to_string()),
+        WzValue::Bool(value) => Some(if *value { "True" } else { "False" }.to_owned()),
+        WzValue::Float(value) => Some(format_float(f64::from(*value))),
+        WzValue::Double(value) => Some(format_float(*value)),
+        _ => None,
+    }
+}
+
+/// C# `float.ToString()`와 같이 뒤쪽 0을 지운다(`1.5`, `2`).
+#[must_use]
+pub fn format_float(value: f64) -> String {
+    if value.is_finite() && (value - value.round()).abs() < f64::EPSILON {
+        return format!("{}", value.round() as i64);
+    }
+    let mut text = format!("{value}");
+    if text.contains('.') {
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    text
+}
+
+/// 벡터 값(`lt`/`rb`).
+#[must_use]
+pub fn read_vector(node: &WzNode) -> Option<(i32, i32)> {
+    match node.value {
+        WzValue::Vector { x, y } => Some((x, y)),
+        _ => None,
+    }
+}
+
+/// 자식이 숫자 이름(0, 1, 2 …)인 목록을 차례로 읽는다(원본의 `for (i=0;;i++)` 패턴).
+pub fn indexed_children(node: &WzNode) -> Vec<&WzNode> {
+    let mut out = Vec::new();
+    let mut index = 0_i32;
+    while let Some(child) = node.find(&index.to_string()) {
+        out.push(child);
+        index += 1;
+    }
+    out
+}
+
+/// 1부터 시작하는 레벨 목록(원본 `level` 노드 순회).
+pub fn indexed_children_from_one(node: &WzNode) -> Vec<&WzNode> {
+    let mut out = Vec::new();
+    let mut index = 1_i32;
+    while let Some(child) = node.find(&index.to_string()) {
+        out.push(child);
+        index += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use wcr_wz::WzNode;
+
+    use super::{format_float, read_f64, read_i64, read_int, value_text};
+
+    #[test]
+    fn ints_accept_any_integer_width() {
+        assert_eq!(read_int(&WzNode::int("a", 5)), Some(5));
+        let mut node = WzNode::directory("b");
+        node.value = wcr_wz::WzValue::Long(9_000_000_000);
+        assert_eq!(read_int(&node), None, "int 범위를 넘으면 None");
+        assert_eq!(read_i64(&node), Some(9_000_000_000));
+    }
+
+    #[test]
+    fn floats_and_text_format_like_dotnet() {
+        assert_eq!(format_float(2.0), "2");
+        assert_eq!(format_float(1.5), "1.5");
+        let mut node = WzNode::directory("f");
+        node.value = wcr_wz::WzValue::Double(0.25);
+        assert_eq!(read_f64(&node), Some(0.25));
+        assert_eq!(value_text(&node).as_deref(), Some("0.25"));
+    }
+}

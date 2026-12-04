@@ -21,9 +21,15 @@ use std::path::PathBuf;
 use wcr_core::chara::Item;
 use wcr_core::chara::gear::{Gear, GearGrade};
 use wcr_core::chara::gear_prop::GearPropType;
+use wcr_core::chara::potential::{OptionRef, Potential};
+use wcr_core::chara::setitem::SetItem;
+use wcr_core::chara::skill::Skill;
 use wcr_core::chara::text::{SignFlag, gear_prop_string};
-use wcr_core::chara::tooltip::{gear_card, item_card};
-use wcr_core::string_linker::{StringLinker, StringResult, StringTable};
+use wcr_core::chara::tooltip::{
+    gear_card, item_card, mob_card, npc_card, setitem_card, skill_card,
+};
+use wcr_core::chara::{Mob, Npc};
+use wcr_core::string_linker::{SkillText, StringLinker, StringResult, StringTable};
 use wcr_wz::WzNode;
 
 fn golden_dir() -> PathBuf {
@@ -168,4 +174,120 @@ fn grade_labels_match_upstream() {
         ));
     }
     check("gear_grades.txt", text);
+}
+
+// ---------------------------------------------------------------------------
+// Slice 2 — 스킬·몹·NPC·세트 카드
+// ---------------------------------------------------------------------------
+
+fn chara_linker() -> StringLinker {
+    let mut linker = linker();
+    linker.insert(
+        StringTable::Mob,
+        100_100,
+        StringResult {
+            name: "달팽이".to_owned(),
+            ..StringResult::default()
+        },
+    );
+    linker.insert(
+        StringTable::Npc,
+        200_000,
+        StringResult {
+            name: "로저".to_owned(),
+            ..StringResult::default()
+        },
+    );
+    linker
+}
+
+#[test]
+fn skill_tooltip_card_matches_golden() {
+    let mut node = WzNode::directory("1001002");
+    let mut common = WzNode::directory("common");
+    common.push(WzNode::int("maxLevel", 10));
+    common.push(WzNode::string("x", "x * 2"));
+    node.push(common);
+    let mut levels = WzNode::directory("level");
+    let mut first = WzNode::directory("1");
+    first.push(WzNode::int("x", 2));
+    levels.push(first);
+    node.push(levels);
+    let skill = Skill::from_node(1_001_002, &node);
+    let text = SkillText {
+        name: "슬래시 블러스트".to_owned(),
+        desc: Some("전방을 공격한다.".to_owned()),
+        h: vec!["공격력 #x 증가".to_owned()],
+        ..SkillText::default()
+    };
+    let card = skill_card(&skill, Some(&text), 1, &chara_linker());
+    check("skill_card.txt", format!("{}\n", card.plain_text()));
+}
+
+#[test]
+fn mob_tooltip_card_matches_golden() {
+    let mut node = WzNode::directory("0100100.img");
+    let mut info = WzNode::directory("info");
+    info.push(WzNode::int("level", 10));
+    info.push(WzNode::int("maxHP", 1_250));
+    info.push(WzNode::int("maxMP", 30));
+    info.push(WzNode::int("PADamage", 30));
+    info.push(WzNode::int("MADamage", 12));
+    info.push(WzNode::int("PDDamage", 5));
+    info.push(WzNode::int("PDRate", 10));
+    info.push(WzNode::int("acc", 40));
+    info.push(WzNode::int("eva", 2));
+    info.push(WzNode::int("pushed", 1_500));
+    info.push(WzNode::int("exp", 12));
+    info.push(WzNode::string("elemAttr", "F1P2"));
+    info.push(WzNode::int("boss", 1));
+    node.push(info);
+    let mob = Mob::from_node(100_100, &node);
+    let card = mob_card(&mob, &chara_linker(), None, &[]);
+    check("mob_card.txt", format!("{}\n", card.plain_text()));
+}
+
+#[test]
+fn npc_tooltip_card_matches_golden() {
+    let mut node = WzNode::directory("0200000.img");
+    let mut info = WzNode::directory("info");
+    info.push(WzNode::int("shop", 1));
+    node.push(info);
+    let npc = Npc::from_node(200_000, &node);
+    let card = npc_card(
+        &npc,
+        &chara_linker(),
+        None,
+        &[(100_000_000, Some("헤네시스 : 헤네시스".to_owned()))],
+    );
+    check("npc_card.txt", format!("{}\n", card.plain_text()));
+}
+
+#[test]
+fn setitem_tooltip_card_matches_golden() {
+    let mut node = WzNode::directory("1000");
+    node.push(WzNode::string("setItemName", "빨간 세트"));
+    node.push(WzNode::int("completeCount", 3));
+    let mut item_ids = WzNode::directory("ItemID");
+    let mut cap = WzNode::directory("0");
+    cap.push(WzNode::string("representName", "빨간 모자"));
+    cap.push(WzNode::string("typeName", "모자"));
+    cap.push(WzNode::int("0", 1_002_000));
+    item_ids.push(cap);
+    node.push(item_ids);
+    let mut effects = WzNode::directory("Effect");
+    let mut three = WzNode::directory("3");
+    three.push(WzNode::int("incSTR", 5));
+    let mut option = WzNode::directory("Option");
+    let mut first = WzNode::directory("0");
+    first.push(WzNode::int("option", 4_030_000));
+    first.push(WzNode::int("level", 3));
+    option.push(first);
+    three.push(option);
+    effects.push(three);
+    node.push(effects);
+    let set = SetItem::from_node(1_000, &node);
+    let lookup = |_option: OptionRef| Some(Potential::new(4_030_000, "STR : +12"));
+    let card = setitem_card(&set, &chara_linker(), &lookup);
+    check("setitem_card.txt", format!("{}\n", card.plain_text()));
 }
