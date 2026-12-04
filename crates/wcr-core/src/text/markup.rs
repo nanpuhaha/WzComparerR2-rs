@@ -169,14 +169,18 @@ pub fn parse_with(input: &str, default_color: Color, names: &dyn NameResolver) -
                         offset += 2;
                         tail = &rest[offset..];
                     }
-                    if tail.len() >= 8 && tail.chars().nth(8) == Some('#') {
-                        let hex: String = tail.chars().take(8).collect();
-                        if let Some(color) = parse_argb(&hex) {
+                    // `#fc<AARRGGBB>#` — 8자리가 모두 16진수이고 뒤에 `#`이 있어야 태그다.
+                    // 잘못된 hex(`#fcZZZZZZZZ#`)를 태그로 보면 9글자가 소리 없이 사라진다.
+                    let hex: String = tail.chars().take(8).collect();
+                    let closed = tail.chars().nth(8) == Some('#');
+                    match parse_argb(&hex) {
+                        Some(color) if closed => {
                             colors.push(color);
+                            index += offset + 9;
                         }
-                        index += offset + 9;
+                        // 형식이 아니면 `#`만 소비한다(원본 `break`).
+                        _ => {}
                     }
-                    // 형식이 아니면 `#`만 소비한다(원본 `break`).
                 } else if rest.starts_with('k') {
                     flush(&mut buffer, &colors, &mut line);
                     if colors.len() > 1 {
@@ -185,7 +189,10 @@ pub fn parse_with(input: &str, default_color: Color, names: &dyn NameResolver) -
                     index += 1;
                 } else if rest.starts_with('$') && rest.chars().nth(1).is_some() {
                     let key: String = rest.chars().take(2).collect();
-                    if key == "$^" || key == "$$" {
+                    if key == "$^" && rest.chars().nth(2).is_some() {
+                        // 폰트 `#$^<key>` — 키 글자까지 소비한다(예전에는 `b`가 글자로 남았다).
+                        index += 3;
+                    } else if key == "$$" {
                         index += 2;
                     } else {
                         flush(&mut buffer, &colors, &mut line);
@@ -193,20 +200,23 @@ pub fn parse_with(input: &str, default_color: Color, names: &dyn NameResolver) -
                         index += 2;
                     }
                 } else if rest.starts_with('@') {
-                    flush(&mut buffer, &colors, &mut line);
-                    let mut consumed = 1;
+                    // `#@id/width/height@` — 닫는 `@`가 없으면 태그가 아니다(글자로 남긴다).
                     let mut spec = String::new();
+                    let mut closed = false;
                     for next in &chars[index + 1..] {
-                        consumed += 1;
                         if *next == '@' {
+                            closed = true;
                             break;
                         }
                         spec.push(*next);
                     }
-                    if let Some(image) = parse_image_spec(&spec) {
-                        rich.images.push(image);
+                    if closed {
+                        flush(&mut buffer, &colors, &mut line);
+                        if let Some(image) = parse_image_spec(&spec) {
+                            rich.images.push(image);
+                        }
+                        index += spec.chars().count() + 2;
                     }
-                    index = (index + consumed).min(chars.len());
                 } else if rest.starts_with('t') {
                     // `#t<id>...#` — 1~9자리 ID.
                     let digits: String = rest
@@ -291,9 +301,8 @@ fn color_for_key(key: &str, default_color: Color) -> Color {
 fn parse_image_spec(spec: &str) -> Option<InlineImage> {
     let mut parts = spec.split('/');
     let id = parts.next()?.to_owned();
-    if id.is_empty() {
-        return None;
-    }
+    // 원본 `Parser.appendImage`는 `int.TryParse`가 실패하면 이미지를 넣지 않는다.
+    id.parse::<i32>().ok()?;
     let width = parts
         .next()
         .and_then(|value| value.parse::<u32>().ok())
@@ -358,5 +367,30 @@ mod tests {
         assert_eq!(line[1].color, SKILL_ORANGE);
         assert_eq!(line[2].text, "z");
         assert_eq!(line[2].color, Color::WHITE);
+    }
+
+    /// 폰트 태그 `#$^<key>`는 키 글자까지 삼킨다(예전에는 `b`가 글자로 남았다).
+    #[test]
+    fn font_tag_consumes_its_key() {
+        let rich = parse_with("#$^b굵게#$$", Color::WHITE, &NoNames);
+        assert_eq!(rich.plain_text(), "굵게");
+    }
+
+    /// 잘못된 hex는 태그가 아니다 — 9글자를 지우지 않는다.
+    #[test]
+    fn invalid_fixed_color_keeps_the_text() {
+        let rich = parse_with("#fcZZZZZZZZ#hi", Color::WHITE, &NoNames);
+        let plain = rich.plain_text();
+        assert!(plain.contains("ZZZZZZZZ"), "hex가 사라졌다: {plain:?}");
+        assert!(plain.ends_with("hi"), "뒤 글자가 사라졌다: {plain:?}");
+        assert_eq!(rich.lines[0].first().map(|span| span.color), Some(Color::WHITE));
+    }
+
+    /// 닫는 `@`가 없는 인라인 이미지는 이미지가 아니라 글자다.
+    #[test]
+    fn unclosed_inline_image_is_text() {
+        let rich = parse_with("가격 #@100원", Color::WHITE, &NoNames);
+        assert!(rich.images.is_empty(), "가짜 이미지가 생겼다: {:?}", rich.images);
+        assert_eq!(rich.plain_text(), "가격 @100원");
     }
 }
