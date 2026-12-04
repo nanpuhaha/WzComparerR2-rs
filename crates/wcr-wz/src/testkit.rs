@@ -580,6 +580,316 @@ fn build_ms_target_image() -> Vec<u8> {
     builder.finish()
 }
 
+// ---------------------------------------------------------------------------
+// Slice 2 — 스킬·몹·NPC·세트·잠재 옵션 픽스처
+// ---------------------------------------------------------------------------
+
+/// CharaSim Slice 2 몹 WZ — 실제 `Mob.wz` 모양(`Mob/0100100.img`)이다.
+#[must_use]
+pub fn sample_mob_wz_bytes() -> Vec<u8> {
+    let image = leak(build_mob_tooltip_image());
+    let entries = vec![Spec::Image {
+        name: "0100100.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_mob_tooltip_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("level", ImgValue::Int(10)),
+                ("maxHP", ImgValue::Int(1_250)),
+                ("maxMP", ImgValue::Int(30)),
+                ("PADamage", ImgValue::Int(30)),
+                ("MADamage", ImgValue::Int(12)),
+                ("PDDamage", ImgValue::Int(5)),
+                ("PDRate", ImgValue::Int(10)),
+                ("acc", ImgValue::Int(40)),
+                ("eva", ImgValue::Int(2)),
+                ("pushed", ImgValue::Int(1_500)),
+                ("exp", ImgValue::Int(12)),
+                ("elemAttr", ImgValue::String("F1P2")),
+                ("boss", ImgValue::Int(1)),
+            ]),
+        ),
+        (
+            "stand",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Canvas {
+                    width: 2,
+                    height: 2,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &ITEM_ICON_PIXELS,
+                },
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
+/// CharaSim Slice 2 NPC WZ — 실제 `Npc.wz` 모양(`Npc/0200000.img`)이다.
+#[must_use]
+pub fn sample_npc_wz_bytes() -> Vec<u8> {
+    let image = leak(build_npc_tooltip_image());
+    let entries = vec![Spec::Image {
+        name: "0200000.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_npc_tooltip_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "info",
+        ImgValue::Object(vec![
+            ("shop", ImgValue::Int(1)),
+            (
+                "default",
+                ImgValue::Canvas {
+                    width: 2,
+                    height: 2,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &ITEM_ICON_PIXELS,
+                },
+            ),
+        ]),
+    )]);
+    builder.finish()
+}
+
+/// CharaSim Slice 2 스킬 WZ — 실제 모양(`Skill/100.img` 안 `skill/1001002`)이다.
+#[must_use]
+pub fn sample_skill_wz_bytes() -> Vec<u8> {
+    let image = leak(build_skill_tooltip_image());
+    let entries = vec![Spec::Image {
+        name: "100.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_skill_tooltip_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "skill",
+            ImgValue::Object(vec![(
+                "1001002",
+                ImgValue::Object(vec![
+                    (
+                        "common",
+                        ImgValue::Object(vec![
+                            ("maxLevel", ImgValue::Int(20)),
+                            ("x", ImgValue::String("x * 2")),
+                        ]),
+                    ),
+                    (
+                        "level",
+                        ImgValue::Object(vec![
+                            ("1", ImgValue::Object(vec![("x", ImgValue::Int(2))])),
+                            ("2", ImgValue::Object(vec![("x", ImgValue::Int(4))])),
+                        ]),
+                    ),
+                    (
+                        "icon",
+                        ImgValue::Canvas {
+                            width: 2,
+                            height: 2,
+                            format: 2,
+                            scale: 0,
+                            pages: 0,
+                            pixels: &ITEM_ICON_PIXELS,
+                        },
+                    ),
+                ]),
+            )]),
+        ),
+        ("type", ImgValue::Int(1)),
+    ]);
+    builder.finish()
+}
+
+/// CharaSim Slice 2 세트 WZ — 실제 모양(`Etc.wz`의 `SetItemInfo.img`)이다.
+#[must_use]
+pub fn sample_setitem_wz_bytes() -> Vec<u8> {
+    let image = leak(build_setitem_image());
+    let entries = vec![Spec::Image {
+        name: "SetItemInfo.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_setitem_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "1000",
+        ImgValue::Object(vec![
+            ("setItemName", ImgValue::String("빨간 세트")),
+            ("completeCount", ImgValue::Int(3)),
+            (
+                "ItemID",
+                ImgValue::Object(vec![
+                    ("0", ImgValue::Int(1_002_000)),
+                    (
+                        "1",
+                        ImgValue::Object(vec![
+                            ("representName", ImgValue::String("빨간 모자")),
+                            ("typeName", ImgValue::String("모자")),
+                            ("0", ImgValue::Int(1_002_000)),
+                        ]),
+                    ),
+                ]),
+            ),
+            (
+                "Effect",
+                ImgValue::Object(vec![(
+                    "3",
+                    ImgValue::Object(vec![
+                        ("incSTR", ImgValue::Int(5)),
+                        (
+                            "Option",
+                            ImgValue::Object(vec![(
+                                "0",
+                                ImgValue::Object(vec![
+                                    ("option", ImgValue::Int(4_030_000)),
+                                    ("level", ImgValue::Int(3)),
+                                ]),
+                            )]),
+                        ),
+                    ]),
+                )]),
+            ),
+        ]),
+    )]);
+    builder.finish()
+}
+
+/// `String.wz`(Mob/Npc/Skill.img) — Slice 2 카드의 이름·설명·요약문.
+#[must_use]
+pub fn sample_string_chara_wz_bytes() -> Vec<u8> {
+    let mob = leak(build_mob_string_image());
+    let npc = leak(build_npc_string_image());
+    let skill = leak(build_skill_string_image());
+    let entries = vec![
+        Spec::Image {
+            name: "Mob.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: mob,
+        },
+        Spec::Image {
+            name: "Npc.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: npc,
+        },
+        Spec::Image {
+            name: "Skill.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: skill,
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_mob_string_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "100100",
+        ImgValue::Object(vec![("name", ImgValue::String("달팽이"))]),
+    )]);
+    builder.finish()
+}
+
+fn build_npc_string_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "200000",
+        ImgValue::Object(vec![
+            ("name", ImgValue::String("로저")),
+            ("func", ImgValue::String("아이템 상점")),
+        ]),
+    )]);
+    builder.finish()
+}
+
+fn build_skill_string_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "1001002",
+        ImgValue::Object(vec![
+            ("name", ImgValue::String("슬래시 블러스트")),
+            ("desc", ImgValue::String("전방을 공격한다.")),
+            ("h", ImgValue::String("공격력 #x 증가")),
+            ("h1", ImgValue::String("공격력 2 증가")),
+        ]),
+    )]);
+    builder.finish()
+}
+
+/// `Item/ItemOption.img` — 잠재 옵션 픽스처(코드 4030000, 레벨 3).
+#[must_use]
+pub fn sample_item_option_wz_bytes() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "4030000",
+        ImgValue::Object(vec![
+            (
+                "info",
+                ImgValue::Object(vec![
+                    ("string", ImgValue::String("STR : +#incSTR")),
+                    ("optionType", ImgValue::Int(0)),
+                ]),
+            ),
+            (
+                "level",
+                ImgValue::Object(vec![(
+                    "3",
+                    ImgValue::Object(vec![("incSTR", ImgValue::Int(12))]),
+                )]),
+            ),
+        ]),
+    )]);
+    let image = leak(builder.finish());
+    let entries = vec![Spec::Image {
+        name: "ItemOption.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+/// Slice 2 — `Packs/Mob_*.ms` 모양의 몹 MS(v2). 루트 `Mob/` 폴더 아래 진짜 몹 이미지가 있다.
+#[must_use]
+pub fn sample_mob_ms_bytes() -> Vec<u8> {
+    let entries = vec![MsFixtureEntry {
+        name: "Mob/0100100.img",
+        payload: build_mob_tooltip_image(),
+    }];
+    build_ms("Mob_00001.ms", MsVersion::V2, &entries)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MS_FILE_NAME, WZ_FILE_NAME, sample_ms_bytes, sample_wz_bytes};
