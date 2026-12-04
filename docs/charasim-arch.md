@@ -35,6 +35,54 @@
 
 ---
 
+## 1.5 실제 배포 폴더 구조 (`C:\NEXON\MAPLE\DATA`, 2026-12-04 사용자 제공)
+
+Slice 2의 경로 규칙은 사용자가 공유한 실제 `DATA` 트리를 기준으로 한다. 이 구조를 모르면
+`_outlink`·`String.wz`·`ItemOption.img`를 찾지 못한다.
+
+```text
+DATA/Base/Base.wz, Base_000.wz, Base.ini
+DATA/Character/Character.wz, Character_000.wz      (루트 세트, 분류 폴더가 따로 있다)
+DATA/Character/<분류>/<분류>.wz, <분류>_000.wz, <분류>.ini, _Canvas/_Canvas.wz …
+      분류: Accessory Afterimage Android ArcaneForce AuthenticForce Bits Cap Cape Coat
+            Dragon EquipBag Face Glove Hair Longcoat Mechanic Pants PetEquip Ring Shield
+            Shoes TamingMob Weapon
+DATA/Effect/Effect.wz (+ Particles, _Canvas 0~56)
+DATA/Etc/Etc.wz, Etc_000~003.wz                    ← SetItemInfo.img, MobLocation.img, NpcLocation.img
+DATA/Etc/Achievement/AchievementData … / Android/_Canvas …
+DATA/Item/Item.wz, Item_000.wz                     ← ItemOption.img (잠재 옵션 정본)
+DATA/Item/<분류>/<분류>.wz + _Canvas/                분류: Cash Consume Etc Install Pet Special
+DATA/Map/Map.wz (+ Map/Map0~Map9, Back, Obj, Particle, Tile, WorldMap, _Canvas)
+DATA/Mob/Mob.wz, Mob.ini (+ BossPattern, QuestCountGroup, _Canvas 0~113)
+DATA/Morph/Morph.wz (+ _Canvas)
+DATA/Npc/Npc.wz, Npc_000.wz (+ _Canvas 0~36)
+DATA/Packs/Mob_00000~00002.ms, Skill_00000~00007.ms, digest.md5   ← `.ms` 배포본
+DATA/Quest/Quest.wz (+ QuestData, _Canvas)
+DATA/Reactor/Reactor.wz (+ _Canvas)
+DATA/Skill/Skill.wz, Skill.ini (+ Dragon, MobSkill, _Canvas 0~123)
+DATA/Sound/Sound.wz, Sound_000~054.wz
+DATA/String/String.wz, String_000.wz               ← 루트에 하나뿐(분류 폴더 없음)
+DATA/TamingMob/TamingMob.wz (+ _Canvas)
+DATA/UI/UI.wz, UI_000.wz (+ _Canvas 0~21…)
+```
+
+관찰과 그에 따른 규칙:
+
+1. **`String.wz`는 `DATA/String/` 한 곳**이다. 분류 세트(`Character/Cap/Cap.wz`)나 `Packs/*.ms`에서
+   위로 올라가 찾아야 한다(현재 최대 3단계, `DATA/Packs/Mob_00000.ms` → `DATA/String/String.wz`).
+2. **`_Canvas`는 분류 폴더마다** 있고 파일이 여러 개로 쪼개진다(`_Canvas_000.wz` …). `_outlink`의
+   `Set/분류` 접두를 `DATA` 루트에 붙여 `DATA/<Set>/<분류>/_Canvas/_Canvas.wz`를 연다(여러 조각은
+   `use_split_wz`가 병합). 문서 폴더 기준만 보면 `Character/Character.wz`를 열었을 때 실패한다.
+3. **`ItemOption.img`는 `Item/Item.wz`(루트)** 안의 이미지다. 잠재 옵션 문구를 만들려면 이 이미지를
+   한 번 열어 두고 `option`/`level`로 조회한다(앱이 캐시, `wcr-core`는 노드만 받는다).
+4. **세트·등장 위치는 `Etc/Etc.wz`** 안의 `SetItemInfo.img`·`MobLocation.img`·`NpcLocation.img`다.
+   `Item/Etc/Etc.wz`(아이템 기타 분류)와 이름이 같으므로 **폴더로 구분**해야 한다.
+5. **몹·스킬은 `Packs/*.ms`로도 배포된다**. `.ms` 루트는 `Mob/`·`Skill/` 폴더를 갖고 그 안에
+   `NNNNNNN.img`가 있다(`Mob_00000.ms` → `Mob/0100000.img`). 문서 이름이 `Mob_*`/`Skill_*`이면
+   트리 첫 폴더로 종류를 정한다.
+6. `TamingMob`은 `DATA/TamingMob`과 `DATA/Character/TamingMob` 양쪽에 있다. 스킬 툴팁의 탈것
+   카드는 원본이 `Character/TamingMob/{id}.img`를 본다(우리는 Slice 3).
+
 ## 2. 크레이트 배치
 
 ```
@@ -52,10 +100,19 @@ wcr-app       CharaSim 탭·String.wz 발견·미리보기 텍스처·PNG 저장
 | `string_linker` | `wcr-core` | `StringTable` 15종, `StringResult`, `load/update`, `_update` 우선 조회 | `StringLinker.cs` |
 | `chara::gear` | `wcr-core` | `GearPropType`, `GearType`, `GearGrade`, `Gear`, `from_node` | `Gear.cs` |
 | `chara::item` | `wcr-core` | `ItemPropType`, `ItemSpecType`, `ItemType`, `Item` | `Item.cs` |
-| `chara::text` | `wcr-core` | `ItemStringHelper` 이식: `gear_prop_string`, `gear_grade_string`, `gear_type_string`, `attack_speed_string`, `extra_job_req_string` | `ItemStringHelper.cs` |
+| `chara::text` | `wcr-core` | `ItemStringHelper` 이식: `gear_prop_string`, `gear_grade_string`, `gear_type_string`, `attack_speed_string`, `extra_job_req_string`, `job_name` | `ItemStringHelper.cs` |
+| `chara::skill` | `wcr-core` | `Skill`(common/level/PVP/attackInfo/lt/rb/req/action/flags)·`HyperSkillType`·`merged_common`·`level_cap` | `Skill.cs`, `SkillPropertyResolver.cs` |
+| `chara::mob` | `wcr-core` | `Mob`·`MobElemAttr`·`ElemResistance`·콤마 서식 | `Mob.cs`, `MobElemAttr.cs` |
+| `chara::npc` | `wcr-core` | `Npc`(shop/link/component/illustration) | `Npc.cs` |
+| `chara::setitem` | `wcr-core` | `SetItem`·`SetItemPart`·`SetItemEffectProp`·`OptionRef`·`Desc` 부위 합치기 | `SetItem*.cs` |
+| `chara::potential` | `wcr-core` | `Potential`(info/string/level)·`OptionRef`·`applies_to`·`level_for_req_level` | `Potential.cs` |
+| `chara::addition` | `wcr-core` | `Addition`·`AdditionType`·발동 조건/효과 문구 | `Addition.cs`, `AdditionType.cs` |
+| `chara::tooltip::others` | `wcr-core` | 스킬·몹·NPC·세트 카드 | `SkillTooltipRender2`, `MobTooltipRenderer`, `NpcTooltipRenderer`, `SetItemTooltipRender` |
+| `summary` | `wcr-core` | 값 치환(`#x`·`#cooltimeMS`·`%`), `Calculator` 부분집합, `SummaryOptions` | `SummaryParser.cs`, `Calculator.cs` |
+| `text::markup` | `wcr-core` | 색 스택·`#fc`·`#@`·`#t`·줄바꿈 → `RichText` | `Common/Text/Parser.cs` |
 | `tooltip::card` | `wcr-core` | `TooltipCard`(줄·색 역할·아이콘·구분선·요구치 표) — **렌더 비의존 뷰모델** | `GearTooltipRender2.RenderBase`의 줄 순서 |
 | `tooltip::layout` | `wcr-core` | `TextMeasure`로 줄 폭·줄바꿈·카드 높이 계산(결정적) | `TextRenderer.MeasureText` 대응 |
-| `tooltip` (paint) | `wcr-render` | `GlyphSource` 트레이트(`measure`/`draw`) + `paint_card(&TooltipCard) -> Rgba8Image` | GDI+ 그리기 대응 |
+| `tooltip` (paint) | `wcr-render` | `GlyphSource` 트레이트(`measure`/`draw`) + `paint_card(&TooltipCard) -> Rgba8Image` + `FrameStyle`(등급 테두리) + `enlarge_nearest`(2배 픽셀) | GDI+ 그리기 + `GearGraphics.EnlargeBitmap`/`GearItemBorderPen*` 대응 |
 | `tooltip_font` | `wcr-render` | `ab_glyph` 기반 `GlyphSource`(한글 포함, 순수 Rust) | `GearGraphics.ItemNameFont2` 등 |
 | `chara` 탭 | `wcr-app` | `Tab::CharaSim`, 미리보기·PNG 저장·StringLinker 연결 | `AfrmItem`/`AfrmTooltip` |
 
