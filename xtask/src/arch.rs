@@ -65,6 +65,7 @@ const RULES: &[Rule] = &[
             "pollster",
             "cpal",
             "symphonia",
+            "ab_glyph",
         ],
         forbidden_source: &["eframe", "egui_dock", "wcr_app"],
     },

@@ -24,6 +24,8 @@ wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 # 디코드는 항상 켠다: 순수 Rust라 헤드리스 CI·로컬에서도 같은 코드가 돈다.
 symphonia.workspace = true
+# 툴팁 글자 래스터라이즈(CHR-10). epaint가 이미 쓰는 순수 Rust 크레이트다(ADR 0013 D3).
+ab_glyph.workspace = true
 cpal = { workspace = true, optional = true }
 
 [lints]

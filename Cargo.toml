@@ -34,6 +34,9 @@ egui_kittest = "0.37"
 wgpu = "30"
 pollster = "0.4"
 
+# 툴팁 글자(CHR-10): epaint 0.37이 이미 쓰는 순수 Rust 래스터라이저(ADR 0013).
+ab_glyph = "0.2"
+
 # 오디오(MAP-11)
 # symphonia: 순수 Rust 디코더. WZ-08이 뽑은 MP3 원시 바이트를 PCM으로 푼다(ADR 0011).
 #   - 기본 기능은 필요한 것만 켠다(mp3·wav·pcm). 나머지는 빌드 시간만 늘린다.
