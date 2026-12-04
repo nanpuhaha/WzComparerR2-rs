@@ -77,3 +77,33 @@ ID 대역만 보면 `Item.wz` 안의 1xxxxxx를 장비로 잘못 읽는다. `det
 - 골든: `golden/charasim/{skill,mob,npc,setitem}_card.txt` 추가, `gear_*`·`item_card` 갱신.
 - 남은 것: 세트 부위 캐시 아이콘/`byGender`, 몹·NPC 일러스트 합성, 퀘스트/업적/리액터 렌더러,
   스킬 아이콘 줄·딜레이/범위·탈것 카드, `#[스킬ID]속성` 참조 해석.
+
+## 교차 리뷰 뒤 정정 (2026-12-04, `/interrogate`)
+
+Slice 2 머지 전 적대적 교차 리뷰에서 **실행으로 재현된** 결함을 고쳤다. 수치는 실제
+`/workspace/wz-real`(String.wz 34,508 문구, Character/Item 280장 카드)에서 측정했다.
+
+| 결함(재현) | 고친 것 | 회귀 테스트 |
+|---|---|---|
+| `substitute`가 `#c`·`#k`·`#fc…`를 **값 토큰으로 보고 지웠다.** String.wz 스킬 문구 21,262개 중 `#c`를 쓰는 **5,333개 전부** 색이 사라지고, 남은 `#`이 마크업에서 색을 밀어 넣어 뒤 문장까지 물들었다 | 해석에 실패한 토큰이 마크업 태그면 원문을 남긴다(원본 `SummaryParser`의 `#c`/`#$`/`#fc`/`#k` 분기) | `summary::tests::markup_color_tag_survives_substitution`·`fixed_color_tag_survives_substitution` |
+| `#x2`처럼 **해석된 접두 뒤의 글자를 통째로 삼켰다**(`#x2` → `6`, 원본은 `6`+`2`) | 가장 긴 접두 길이만 소비한다 | `resolved_prefix_keeps_the_rest_of_the_token` |
+| 식 끝의 짝 없는 `)`에서 NaN(원본 `Calculator`는 스킬 80003671·2·7을 위해 무시한다) | 끝의 닫는 괄호를 무시한다(안쪽 불일치는 그대로 실패) | `trailing_closing_bracket_is_ignored_but_inner_ones_are_not` |
+| `log1(x)`가 `inf`, `log0(x)`가 `-0`으로 **카드에 글자로 찍혔다**(원본은 decimal 캐스팅 예외 → NaN) | 밑이 1 이하면 NaN | `logarithm_with_base_one_is_nan` |
+| 문구 끝의 이스케이프 개행(`\r\n`)이 남아 카드 아래 빈 줄(실데이터 42건) | 원본 정규식처럼 끝의 이스케이프 개행을 지운다(실제 개행은 남긴다) | `trailing_escaped_newlines_are_trimmed` |
+| 몹 카드가 고정 데미지 **값**을 빼고 `[고정 데미지를 받음]`만 보였다 | `[{n}의 고정 데미지를 받음]`(원본 `MobTooltipRenderer` 126) | `chara::tooltip::others::tests::fixed_damage_flag_shows_the_amount` |
+| 세트 부위 줄에서 긴 이름이 오른쪽 분류 칸과 **겹쳐** 둘 다 읽을 수 없었다 | 오른쪽 칸 폭을 먼저 재고 왼쪽을 `..`로 자른다(원본 `Compact`) | `tooltip::tests::two_column_row_truncates_the_left_name_instead_of_overlapping` |
+
+검증: `cargo xtask gate` PASS(fmt·clippy·워크스페이스 테스트 400+·arch·golden 35),
+`formal_state_model` PASS(깊이 3 · 584 시퀀스), 실제 데이터 카드 280장 실패 0,
+`Mob_00000.ms` 몹 카드 3건·`Cap` 3건·`Item/Etc` 1건 통과.
+
+**확인했지만 고치지 않은 것(남은 위험)**
+
+- 몹/NPC 그림은 원본처럼 `info/link` 대상 이미지를 따라가지 않는다(같은 패키지의 다른 이미지를
+  열어야 한다). `Mob_00000.ms` 9,058몹에 `info/link`가 **0건**이라 실데이터 영향은 확인되지 않았다.
+- `#[스킬ID]속성#` 참조는 여전히 원문 유지(이 ADR의 "남은 것" 그대로, Slice 3).
+- 텍스트 마크업은 `#c`를 겹치면 매번 push한다(원본은 top이 `c`면 push하지 않는다). 실데이터에
+  `#c#c`가 **0건**이라 그대로 뒀다.
+- 세트 부위의 빈 `typeName`은 원본이 `()`로 감싸지만 우리는 빈 칸으로 둔다.
+- `Item/ItemOption.img` 첫 열기는 UI 스레드에서 **약 78ms**(Item.wz 32ms + 이미지 46ms)다 —
+  측정상 프레임이 멈출 수준이 아니라 워커로 옮기지 않았다.
