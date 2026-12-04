@@ -273,6 +273,16 @@ mod tests {
     }
 
     #[test]
+    fn taming3_gear_has_a_category_line() {
+        // 원본 `GetGearTypeString`: taming·taming2·taming3·tamingChair = "길들인 몬스터".
+        assert_eq!(
+            gear_type_text(GearType(199), false).as_deref(),
+            Some("장비분류 : 길들인 몬스터")
+        );
+        assert_eq!(GearType::from_code(1_990_000), GearType(199));
+    }
+
+    #[test]
     fn gear_type_prefix_and_hands() {
         assert_eq!(
             gear_type_text(GearType::CAP, false).as_deref(),

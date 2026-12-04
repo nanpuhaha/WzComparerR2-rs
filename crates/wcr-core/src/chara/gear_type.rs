@@ -330,6 +330,8 @@ impl GearType {
     pub const SADDLE: Self = Self(191);
     /// `taming2`
     pub const TAMING2: Self = Self(193);
+    /// `taming3`
+    pub const TAMING3: Self = Self(199);
     /// `tamingChair`
     pub const TAMING_CHAIR: Self = Self(198);
 }
@@ -426,6 +428,7 @@ impl GearType {
             196 => Some("dragonWings"),
             197 => Some("dragonTail"),
             198 => Some("tamingChair"),
+            199 => Some("taming3"),
             1098 => Some("soulShield"),
             1099 => Some("demonShield"),
             1212 => Some("shiningRod"),
@@ -591,6 +594,7 @@ impl GearType {
             196 => Some("날개장식"),
             197 => Some("꼬리장식"),
             198 => Some("길들인 몬스터"),
+            199 => Some("길들인 몬스터"),
             1098 => Some("소울실드"),
             1099 => Some("포스실드"),
             1212 => Some("샤이닝 로드"),
