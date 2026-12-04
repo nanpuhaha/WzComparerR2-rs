@@ -432,9 +432,7 @@ mod tests {
         let combined = super::combine_part(&mut parts, |gear_type| gear_type.is_weapon());
         assert_eq!(combined, Some(2));
         assert!(
-            parts
-                .iter()
-                .any(|part| part.item_ids == vec![1_002_000]),
+            parts.iter().any(|part| part.item_ids == vec![1_002_000]),
             "모자가 사라졌다: {parts:?}"
         );
         assert!(

@@ -383,14 +383,21 @@ mod tests {
         let plain = rich.plain_text();
         assert!(plain.contains("ZZZZZZZZ"), "hex가 사라졌다: {plain:?}");
         assert!(plain.ends_with("hi"), "뒤 글자가 사라졌다: {plain:?}");
-        assert_eq!(rich.lines[0].first().map(|span| span.color), Some(Color::WHITE));
+        assert_eq!(
+            rich.lines[0].first().map(|span| span.color),
+            Some(Color::WHITE)
+        );
     }
 
     /// 닫는 `@`가 없는 인라인 이미지는 이미지가 아니라 글자다.
     #[test]
     fn unclosed_inline_image_is_text() {
         let rich = parse_with("가격 #@100원", Color::WHITE, &NoNames);
-        assert!(rich.images.is_empty(), "가짜 이미지가 생겼다: {:?}", rich.images);
+        assert!(
+            rich.images.is_empty(),
+            "가짜 이미지가 생겼다: {:?}",
+            rich.images
+        );
         assert_eq!(rich.plain_text(), "가격 @100원");
     }
 }

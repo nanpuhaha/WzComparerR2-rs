@@ -15,24 +15,24 @@ use crate::node::{WzNode, WzValue};
 use crate::pkg2::Kmst1208Keys;
 
 /// 픽스처 엔트리.
-pub(crate) enum Spec {
+pub(crate) enum Spec<'a> {
     /// 디렉터리(자식 엔트리).
     Dir {
         /// 노드 이름.
-        name: &'static str,
+        name: &'a str,
         /// 자식.
-        children: Vec<Spec>,
+        children: Vec<Spec<'a>>,
     },
     /// 이미지(더미 페이로드).
     Image {
         /// 노드 이름.
-        name: &'static str,
+        name: &'a str,
         /// 이름을 UTF-16으로 저장할지(아니면 ASCII).
         utf16_name: bool,
         /// 이름을 문자열 풀 오프셋(0x02 노드)으로 저장할지.
         name_by_offset: bool,
         /// 페이로드 바이트.
-        payload: &'static [u8],
+        payload: &'a [u8],
     },
 }
 
@@ -42,7 +42,7 @@ pub(crate) enum Spec {
 pub(crate) fn build_pkg1(
     version: Option<i32>,
     key: KeyKind,
-    entries: &[Spec],
+    entries: &[Spec<'_>],
     copyright: &str,
 ) -> Vec<u8> {
     let mut cipher = DirCipher::for_kind(key).expect("cipher");
@@ -119,18 +119,18 @@ pub(crate) fn build_pkg1(
     file
 }
 
-fn write_entries(
+fn write_entries<'a>(
     out: &mut Vec<u8>,
-    entries: &[Spec],
+    entries: &[Spec<'a>],
     cipher: &mut DirCipher,
     name_patches: &mut Vec<(usize, String, bool)>,
     image_hash_patches: &mut Vec<(usize, usize)>,
     dir_hash_patches: &mut Vec<(usize, usize)>,
-    payloads: &mut Vec<&'static [u8]>,
+    payloads: &mut Vec<&'a [u8]>,
 ) {
     write_compressed_i32(out, entries.len() as i32);
 
-    let mut pending_dirs: Vec<(usize, &Vec<Spec>)> = Vec::new();
+    let mut pending_dirs: Vec<(usize, &Vec<Spec<'a>>)> = Vec::new();
 
     for entry in entries {
         match entry {
@@ -251,14 +251,14 @@ fn hashed_offset_for(target: u32, field_position: u32, header_len: u32, hash_ver
 /// 합성 PKG2 KMST1208 파일을 만든다(디렉터리 암호화·오프셋 짝맞추기까지 원본의 역순으로).
 ///
 /// `hash1`은 호출자가 정한다(헤더 `hash2`는 여기서 계산해 심는다). 이미지 페이로드는 더미다.
-pub(crate) fn build_pkg2_kmst1208(hash1: u64, entries: &[Spec]) -> Vec<u8> {
+pub(crate) fn build_pkg2_kmst1208(hash1: u64, entries: &[Spec<'_>]) -> Vec<u8> {
     let keys = Kmst1208Keys::new(
         hash1,
         crate::pkg2::hash_version_1208(),
         crate::pkg2::HEADER_LEN as u32,
     );
     let mut dir = Vec::new();
-    let mut payloads: Vec<&'static [u8]> = Vec::new();
+    let mut payloads: Vec<&[u8]> = Vec::new();
     let mut image_slots: Vec<(usize, usize)> = Vec::new();
     write_pkg2_dir(&mut dir, entries, &keys, &mut payloads, &mut image_slots);
 
@@ -286,16 +286,16 @@ pub(crate) fn build_pkg2_kmst1208(hash1: u64, entries: &[Spec]) -> Vec<u8> {
     file
 }
 
-fn write_pkg2_dir(
+fn write_pkg2_dir<'a>(
     dir: &mut Vec<u8>,
-    entries: &[Spec],
+    entries: &[Spec<'a>],
     keys: &Kmst1208Keys,
-    payloads: &mut Vec<&'static [u8]>,
+    payloads: &mut Vec<&'a [u8]>,
     image_slots: &mut Vec<(usize, usize)>,
 ) {
     write_compressed_i64(dir, keys.encode_entry_count(entries.len() as u64));
 
-    let mut directories: Vec<(usize, &Vec<Spec>)> = Vec::new();
+    let mut directories: Vec<(usize, &Vec<Spec<'a>>)> = Vec::new();
     let mut images: Vec<(usize, usize)> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         match entry {
@@ -498,7 +498,7 @@ mod tests {
     use crate::error::WzError;
     use crate::{LoadOptions, WzPackage};
 
-    fn sample() -> Vec<Spec> {
+    fn sample() -> Vec<Spec<'static>> {
         vec![
             Spec::Dir {
                 name: "Map",
@@ -690,7 +690,7 @@ mod tests {
 
     const PKG2_HASH1: u64 = 0x0123_4567_89AB_CDEF;
 
-    fn pkg2_sample() -> Vec<Spec> {
+    fn pkg2_sample() -> Vec<Spec<'static>> {
         vec![
             Spec::Dir {
                 name: "Map",

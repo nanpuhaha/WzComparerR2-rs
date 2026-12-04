@@ -23,7 +23,8 @@ impl Fixture {
     fn new(name: &str, bytes: &[u8]) -> (Self, PathBuf) {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("wcr-charsim-ui-{}-{sequence}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("wcr-charsim-ui-{}-{sequence}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("임시 폴더");
         let path = dir.join(name);
         std::fs::write(&path, bytes).expect("픽스처 쓰기");
@@ -123,10 +124,17 @@ fn skill_tab_shows_the_level_spin_button_with_its_role() {
         "카드가 그려지지 않았다: {:?}",
         harness.state().charsim.error
     );
-    assert_eq!(harness.state().charsim.preview.as_ref().map(|p| p.kind), Some(CharaSimKind::Skill));
+    assert_eq!(
+        harness.state().charsim.preview.as_ref().map(|p| p.kind),
+        Some(CharaSimKind::Skill)
+    );
     // 기본은 1레벨 카드다(레벨 0은 사용자가 고를 수 있다).
     assert_eq!(harness.state().charsim.skill_level, 1);
-    assert!(harness.unnamed_widgets().is_empty(), "{:?}", harness.unnamed_widgets());
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "{:?}",
+        harness.unnamed_widgets()
+    );
 }
 
 #[test]
@@ -137,7 +145,11 @@ fn choosing_level_zero_is_kept_and_shows_the_next_level_card() {
     harness.state_mut().charsim.invalidate();
     harness.run();
 
-    assert_eq!(harness.state().charsim.skill_level, 0, "레벨 0이 1로 되돌아갔다");
+    assert_eq!(
+        harness.state().charsim.skill_level,
+        0,
+        "레벨 0이 1로 되돌아갔다"
+    );
     let preview = harness.state().charsim.preview.as_ref().expect("미리보기");
     assert!(
         preview.plain.contains("[다음레벨 1]"),

@@ -312,7 +312,7 @@ pub fn paint_card(
         height = height.saturating_add(block_height(block, block_lines, options));
     }
     height = height.saturating_add(9); // 아래 여백
-    height = height.max(20).min(200_000);
+    height = height.clamp(20, 200_000);
 
     let mut image = Rgba8Image::new(width, height);
     image.fill_rect_over(0, 0, width, height, options.frame.background);
@@ -383,11 +383,7 @@ fn text_block_height(lines: usize) -> u32 {
     lines.max(1) as u32 * LINE_HEIGHT
 }
 
-fn block_height(
-    block: &CardBlock,
-    lines: &[Vec<(String, Color)>],
-    _options: &PaintOptions,
-) -> u32 {
+fn block_height(block: &CardBlock, lines: &[Vec<(String, Color)>], _options: &PaintOptions) -> u32 {
     match block {
         CardBlock::Title { .. } => TITLE_HEIGHT.max(text_block_height(lines.len()) + 8),
         CardBlock::Centered { .. }
@@ -407,11 +403,7 @@ fn block_height(
         CardBlock::Spacer { height } => *height,
         // `total = u32::MAX`에서 `* 18`이 넘쳐 패닉하던 것을 막는다(교차 리뷰 재현).
         // 그리기 루프도 유한해야 하므로 그릴 수 있는 별 수를 120개(8줄)로 묶는다.
-        CardBlock::Stars { total, .. } => (*total)
-            .min(120)
-            .div_ceil(15)
-            .max(1)
-            .saturating_mul(18),
+        CardBlock::Stars { total, .. } => (*total).min(120).div_ceil(15).max(1).saturating_mul(18),
         CardBlock::Hero { .. } => HERO_HEIGHT,
     }
 }
@@ -449,7 +441,8 @@ fn paint_block(
                 let total: f32 = spans
                     .iter()
                     .map(|(text, _)| glyphs.measure(text, size))
-                    .sum();                let mut x = if centered {
+                    .sum();
+                let mut x = if centered {
                     ((width as f32 - total) / 2.0).max(2.0) as i32
                 } else {
                     PADDING_X as i32

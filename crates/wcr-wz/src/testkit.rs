@@ -81,12 +81,12 @@ const fn make_samples() -> [u8; 480_000] {
 
 /// UI 테스트용 합성 WZ(PKG1/KMS) 바이트.
 ///
-/// 호출할 때마다 새로 만든다(빌더가 이미지 페이로드를 정적 슬라이스로 받으므로 내부에서
-/// `Box::leak`으로 고정한다 — 테스트 프로세스 한 번 사는 비용이다).
+/// 호출할 때마다 새로 만든다. 페이로드는 함수 안의 지역 값으로 두고 `Spec<'_>`가 빌려 간다
+/// (예전에는 `&'static`을 받으려고 `Box::leak`을 썼다).
 #[must_use]
 pub fn sample_wz_bytes() -> Vec<u8> {
-    let mob = leak(build_mob_image());
-    let item = leak(build_item_image());
+    let mob = build_mob_image();
+    let item = build_item_image();
     let broken: &'static [u8] = b"this is not an img";
 
     let entries = vec![
@@ -94,13 +94,13 @@ pub fn sample_wz_bytes() -> Vec<u8> {
             name: "Mob.img",
             utf16_name: false,
             name_by_offset: false,
-            payload: mob,
+            payload: &mob,
         },
         Spec::Image {
             name: "Item.img",
             utf16_name: false,
             name_by_offset: true,
-            payload: item,
+            payload: &item,
         },
         Spec::Image {
             name: "Broken.img",
@@ -123,13 +123,13 @@ pub fn sample_wz_bytes() -> Vec<u8> {
 /// (한 프레임에 수천 이미지를 열지 않는지) `wcr-app` 회귀 테스트가 검사한다.
 #[must_use]
 pub fn many_images_wz_bytes(count: usize) -> Vec<u8> {
-    let item = leak(build_item_image());
-    let entries: Vec<Spec> = (0..count)
+    let item = build_item_image();
+    let entries: Vec<Spec<'_>> = (0..count)
         .map(|_| Spec::Image {
             name: "dup.img",
             utf16_name: false,
             name_by_offset: false,
-            payload: item,
+            payload: &item,
         })
         .collect();
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
@@ -141,34 +141,34 @@ pub fn many_images_wz_bytes(count: usize) -> Vec<u8> {
 /// [`sample_string_eqp_wz_bytes`]를 `String.wz`로 두면 이름이 "빨간 모자"로 나온다.
 #[must_use]
 pub fn sample_gear_wz_bytes() -> Vec<u8> {
-    let image = leak(build_gear_image());
-    let icon_only = leak(build_gear_icon_only_image());
-    let outlink = leak(build_gear_outlink_image());
-    let inlink = leak(build_gear_inlink_image());
+    let image = build_gear_image();
+    let icon_only = build_gear_icon_only_image();
+    let outlink = build_gear_outlink_image();
+    let inlink = build_gear_inlink_image();
     let entries = vec![
         Spec::Image {
             name: "01002000.img",
             utf16_name: false,
             name_by_offset: false,
-            payload: image,
+            payload: &image,
         },
         Spec::Image {
             name: "01002001.img",
             utf16_name: false,
             name_by_offset: false,
-            payload: icon_only,
+            payload: &icon_only,
         },
         Spec::Image {
             name: "01002002.img",
             utf16_name: false,
             name_by_offset: false,
-            payload: outlink,
+            payload: &outlink,
         },
         Spec::Image {
             name: "01002003.img",
             utf16_name: false,
             name_by_offset: false,
-            payload: inlink,
+            payload: &inlink,
         },
     ];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
@@ -177,12 +177,12 @@ pub fn sample_gear_wz_bytes() -> Vec<u8> {
 /// CharaSim UI 테스트용 합성 `String.wz`(Eqp.img) 바이트.
 #[must_use]
 pub fn sample_string_eqp_wz_bytes() -> Vec<u8> {
-    let image = leak(build_eqp_string_image());
+    let image = build_eqp_string_image();
     let entries = vec![Spec::Image {
         name: "Eqp.img",
         utf16_name: false,
         name_by_offset: false,
-        payload: image,
+        payload: &image,
     }];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
@@ -302,12 +302,12 @@ pub fn sample_canvas_wz_bytes() -> Vec<u8> {
             },
         )]),
     )]);
-    let image = leak(builder.finish());
+    let image = builder.finish();
     let entries = vec![Spec::Image {
         name: "01002002.img",
         utf16_name: false,
         name_by_offset: false,
-        payload: image,
+        payload: &image,
     }];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
@@ -342,12 +342,12 @@ fn build_gear_icon_only_image() -> Vec<u8> {
 /// * `02000001` — `info/icon`만 있고 `iconRaw`가 없다(아이콘 대체 경로 검증)
 #[must_use]
 pub fn sample_item_wz_bytes() -> Vec<u8> {
-    let image = leak(build_category_item_image());
+    let image = build_category_item_image();
     let entries = vec![Spec::Image {
         name: "0200.img",
         utf16_name: false,
         name_by_offset: false,
-        payload: image,
+        payload: &image,
     }];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
@@ -355,12 +355,12 @@ pub fn sample_item_wz_bytes() -> Vec<u8> {
 /// CharaSim UI 테스트용 합성 `String.wz`(Consume.img) 바이트.
 #[must_use]
 pub fn sample_string_item_wz_bytes() -> Vec<u8> {
-    let image = leak(build_consume_string_image());
+    let image = build_consume_string_image();
     let entries = vec![Spec::Image {
         name: "Consume.img",
         utf16_name: false,
         name_by_offset: false,
-        payload: image,
+        payload: &image,
     }];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
@@ -433,11 +433,13 @@ fn build_category_item_image() -> Vec<u8> {
 #[must_use]
 pub fn sample_large_string_wz_bytes(entries: usize) -> Vec<u8> {
     let mut builder = ImgBuilder::new(KeyKind::Kms);
-    let mut children: Vec<(&'static str, ImgValue<'static>)> = Vec::with_capacity(entries);
-    for index in 0..entries {
-        let id = 100_000 + index;
+    let names: Vec<String> = (0..entries)
+        .map(|index| (100_000 + index).to_string())
+        .collect();
+    let mut children: Vec<(&str, ImgValue<'_>)> = Vec::with_capacity(entries);
+    for name in &names {
         children.push((
-            leak_str(format!("{id}")),
+            name.as_str(),
             ImgValue::Object(vec![
                 ("name", ImgValue::String("달팽이")),
                 ("desc", ImgValue::String("작은 달팽이")),
@@ -445,27 +447,23 @@ pub fn sample_large_string_wz_bytes(entries: usize) -> Vec<u8> {
         ));
     }
     builder.property(&children);
-    let image = leak(builder.finish());
-    let eqp = leak(build_eqp_string_image());
+    let image = builder.finish();
+    let eqp = build_eqp_string_image();
     let entries = vec![
         Spec::Image {
             name: "Mob.img",
             utf16_name: false,
             name_by_offset: false,
-            payload: image,
+            payload: &image,
         },
         Spec::Image {
             name: "Eqp.img",
             utf16_name: false,
             name_by_offset: false,
-            payload: eqp,
+            payload: &eqp,
         },
     ];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
-}
-
-fn leak_str(text: String) -> &'static str {
-    Box::leak(text.into_boxed_str())
 }
 
 fn build_consume_string_image() -> Vec<u8> {
@@ -535,10 +533,6 @@ pub const WZ_UOL_INNER: &str = "link";
 pub const WZ_UOL_CROSS_IMAGE: &str = "toItem";
 /// `Mob.img` 안의 UOL 노드 이름(트리 밖을 가리킨다).
 pub const WZ_UOL_ESCAPED: &str = "out";
-
-fn leak(bytes: Vec<u8>) -> &'static [u8] {
-    Box::leak(bytes.into_boxed_slice())
-}
 
 fn build_mob_image() -> Vec<u8> {
     let mut builder = ImgBuilder::new(KeyKind::Kms);
@@ -631,12 +625,12 @@ fn build_ms_target_image() -> Vec<u8> {
 /// CharaSim Slice 2 몹 WZ — 실제 `Mob.wz` 모양(`Mob/0100100.img`)이다.
 #[must_use]
 pub fn sample_mob_wz_bytes() -> Vec<u8> {
-    let image = leak(build_mob_tooltip_image());
+    let image = build_mob_tooltip_image();
     let entries = vec![Spec::Image {
         name: "0100100.img",
         utf16_name: false,
         name_by_offset: false,
-        payload: image,
+        payload: &image,
     }];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
@@ -683,12 +677,12 @@ fn build_mob_tooltip_image() -> Vec<u8> {
 /// CharaSim Slice 2 NPC WZ — 실제 `Npc.wz` 모양(`Npc/0200000.img`)이다.
 #[must_use]
 pub fn sample_npc_wz_bytes() -> Vec<u8> {
-    let image = leak(build_npc_tooltip_image());
+    let image = build_npc_tooltip_image();
     let entries = vec![Spec::Image {
         name: "0200000.img",
         utf16_name: false,
         name_by_offset: false,
-        payload: image,
+        payload: &image,
     }];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
@@ -718,12 +712,12 @@ fn build_npc_tooltip_image() -> Vec<u8> {
 /// CharaSim Slice 2 스킬 WZ — 실제 모양(`Skill/100.img` 안 `skill/1001002`)이다.
 #[must_use]
 pub fn sample_skill_wz_bytes() -> Vec<u8> {
-    let image = leak(build_skill_tooltip_image());
+    let image = build_skill_tooltip_image();
     let entries = vec![Spec::Image {
         name: "100.img",
         utf16_name: false,
         name_by_offset: false,
-        payload: image,
+        payload: &image,
     }];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
@@ -772,12 +766,12 @@ fn build_skill_tooltip_image() -> Vec<u8> {
 /// CharaSim Slice 2 세트 WZ — 실제 모양(`Etc.wz`의 `SetItemInfo.img`)이다.
 #[must_use]
 pub fn sample_setitem_wz_bytes() -> Vec<u8> {
-    let image = leak(build_setitem_image());
+    let image = build_setitem_image();
     let entries = vec![Spec::Image {
         name: "SetItemInfo.img",
         utf16_name: false,
         name_by_offset: false,
-        payload: image,
+        payload: &image,
     }];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
@@ -830,27 +824,27 @@ fn build_setitem_image() -> Vec<u8> {
 /// `String.wz`(Mob/Npc/Skill.img) — Slice 2 카드의 이름·설명·요약문.
 #[must_use]
 pub fn sample_string_chara_wz_bytes() -> Vec<u8> {
-    let mob = leak(build_mob_string_image());
-    let npc = leak(build_npc_string_image());
-    let skill = leak(build_skill_string_image());
+    let mob = build_mob_string_image();
+    let npc = build_npc_string_image();
+    let skill = build_skill_string_image();
     let entries = vec![
         Spec::Image {
             name: "Mob.img",
             utf16_name: false,
             name_by_offset: false,
-            payload: mob,
+            payload: &mob,
         },
         Spec::Image {
             name: "Npc.img",
             utf16_name: false,
             name_by_offset: false,
-            payload: npc,
+            payload: &npc,
         },
         Spec::Image {
             name: "Skill.img",
             utf16_name: false,
             name_by_offset: false,
-            payload: skill,
+            payload: &skill,
         },
     ];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
@@ -914,12 +908,12 @@ pub fn sample_item_option_wz_bytes() -> Vec<u8> {
             ),
         ]),
     )]);
-    let image = leak(builder.finish());
+    let image = builder.finish();
     let entries = vec![Spec::Image {
         name: "ItemOption.img",
         utf16_name: false,
         name_by_offset: false,
-        payload: image,
+        payload: &image,
     }];
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
@@ -1025,12 +1019,12 @@ const fn solid_24x12(rgba: [u8; 4]) -> [u8; 24 * 12 * 4] {
 /// ```
 #[must_use]
 pub fn sample_map_wz_bytes() -> Vec<u8> {
-    let map = leak(build_map_image());
-    let map_canvas = leak(build_map_canvas_image());
-    let back = leak(build_map_back_image());
-    let back_canvas = leak(build_map_back_canvas_image());
-    let tile = leak(build_map_tile_image());
-    let obj = leak(build_map_obj_image());
+    let map = build_map_image();
+    let map_canvas = build_map_canvas_image();
+    let back = build_map_back_image();
+    let back_canvas = build_map_back_canvas_image();
+    let tile = build_map_tile_image();
+    let obj = build_map_obj_image();
 
     let entries = vec![
         Spec::Dir {
@@ -1042,7 +1036,7 @@ pub fn sample_map_wz_bytes() -> Vec<u8> {
                         name: "100000000.img",
                         utf16_name: false,
                         name_by_offset: false,
-                        payload: map,
+                        payload: &map,
                     },
                     Spec::Dir {
                         name: "_Canvas",
@@ -1050,7 +1044,7 @@ pub fn sample_map_wz_bytes() -> Vec<u8> {
                             name: "100000000.img",
                             utf16_name: false,
                             name_by_offset: false,
-                            payload: map_canvas,
+                            payload: &map_canvas,
                         }],
                     },
                 ],
@@ -1063,7 +1057,7 @@ pub fn sample_map_wz_bytes() -> Vec<u8> {
                     name: "bgA.img",
                     utf16_name: false,
                     name_by_offset: false,
-                    payload: back,
+                    payload: &back,
                 },
                 Spec::Dir {
                     name: "_Canvas",
@@ -1071,7 +1065,7 @@ pub fn sample_map_wz_bytes() -> Vec<u8> {
                         name: "bgA.img",
                         utf16_name: false,
                         name_by_offset: false,
-                        payload: back_canvas,
+                        payload: &back_canvas,
                     }],
                 },
             ],
@@ -1082,7 +1076,7 @@ pub fn sample_map_wz_bytes() -> Vec<u8> {
                 name: "tsA.img",
                 utf16_name: false,
                 name_by_offset: false,
-                payload: tile,
+                payload: &tile,
             }],
         },
         Spec::Dir {
@@ -1091,7 +1085,7 @@ pub fn sample_map_wz_bytes() -> Vec<u8> {
                 name: "objA.img",
                 utf16_name: false,
                 name_by_offset: false,
-                payload: obj,
+                payload: &obj,
             }],
         },
     ];

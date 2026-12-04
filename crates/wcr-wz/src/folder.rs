@@ -304,7 +304,7 @@ mod tests {
         dir
     }
 
-    fn write_wz(path: &Path, spec: &[Spec]) {
+    fn write_wz(path: &Path, spec: &[Spec<'_>]) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).expect("mkdir parent");
         }
@@ -312,7 +312,7 @@ mod tests {
         std::fs::write(path, bytes).expect("write wz");
     }
 
-    fn image(name: &'static str, payload: &'static [u8]) -> Spec {
+    fn image(name: &'static str, payload: &'static [u8]) -> Spec<'static> {
         Spec::Image {
             name,
             utf16_name: false,

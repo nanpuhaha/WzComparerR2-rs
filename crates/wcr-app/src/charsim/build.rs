@@ -8,9 +8,7 @@ use std::path::Path;
 use wcr_core::chara::potential::OptionRef;
 use wcr_core::chara::tooltip::{GearCardSources, TooltipCard};
 
-use super::{
-    CharaSimKind, CharaSimState, classify_in_area, find_model_root, model_name,
-};
+use super::{CharaSimKind, CharaSimState, classify_in_area, find_model_root, model_name};
 use crate::Document;
 use crate::path::NodePath;
 
@@ -43,7 +41,15 @@ fn build(
     path: &NodePath,
     area: CharaSimKind,
     document_path: &Path,
-) -> Result<(TooltipCard, String, CharaSimKind, Option<wcr_core::chara::GearGrade>), String> {
+) -> Result<
+    (
+        TooltipCard,
+        String,
+        CharaSimKind,
+        Option<wcr_core::chara::GearGrade>,
+    ),
+    String,
+> {
     let (image_path, inner) = document
         .image_ancestor(path)
         .ok_or_else(|| "이미지 노드가 아니다".to_owned())?;
@@ -59,7 +65,8 @@ fn build(
     let model = model_name(&image_name, &inner_path);
     let kind = classify_in_area(area, &model).map_or(area, |(kind, _)| kind);
 
-    let Some((model_path, id)) = find_model_root(kind, &image.root, &image_name, &inner_path) else {
+    let Some((model_path, id)) = find_model_root(kind, &image.root, &image_name, &inner_path)
+    else {
         return Err(format!(
             "{}에서 {} 모델을 찾지 못했다 (선택: {}, 이미지 루트 '{}({}자식)', 안쪽 '{}')",
             image_path.key(),

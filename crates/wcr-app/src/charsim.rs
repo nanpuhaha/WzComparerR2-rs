@@ -1402,7 +1402,12 @@ mod tests {
         image.push(set);
         assert!(matches_node(CharaSimKind::SetItem, &image.children[0]));
         assert_eq!(
-            find_model_root(CharaSimKind::SetItem, &image, "SetItemInfo.img", "-1/Effect/0"),
+            find_model_root(
+                CharaSimKind::SetItem,
+                &image,
+                "SetItemInfo.img",
+                "-1/Effect/0"
+            ),
             Some(("-1".to_owned(), -1))
         );
     }

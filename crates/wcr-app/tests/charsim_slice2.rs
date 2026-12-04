@@ -225,7 +225,11 @@ fn inlink_icon_resolves_inside_the_same_image() {
         .charsim
         .icon_at(&path, &image.root, image, &["info/icon"])
         .expect("_inlink 아이콘");
-    assert_eq!((icon.width, icon.height), (2, 2), "_inlink 대상(2×2)이 아니다");
+    assert_eq!(
+        (icon.width, icon.height),
+        (2, 2),
+        "_inlink 대상(2×2)이 아니다"
+    );
     let first = &icon.rgba[..4];
     assert!(
         first != [255, 0, 255, 255],

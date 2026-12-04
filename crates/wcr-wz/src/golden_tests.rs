@@ -28,7 +28,7 @@ fn temp_workdir(tag: &str) -> PathBuf {
     dir
 }
 
-fn sample_spec() -> Vec<Spec> {
+fn sample_spec() -> Vec<Spec<'static>> {
     vec![
         Spec::Dir {
             name: "Map",
@@ -69,7 +69,7 @@ fn sample_spec() -> Vec<Spec> {
     ]
 }
 
-fn base_spec() -> Vec<Spec> {
+fn base_spec() -> Vec<Spec<'static>> {
     vec![Spec::Dir {
         name: "Map",
         children: vec![Spec::Image {
@@ -81,7 +81,7 @@ fn base_spec() -> Vec<Spec> {
     }]
 }
 
-fn ext_spec() -> Vec<Spec> {
+fn ext_spec() -> Vec<Spec<'static>> {
     vec![
         Spec::Image {
             name: "MapHelper.img",
@@ -281,7 +281,7 @@ const PKG2_HASH1: u64 = 0x0123_4567_89AB_CDEF;
 /// 분할 세트 조각 파일의 `hash1`(파일마다 다를 수 있다).
 const PKG2_PART_HASH1: u64 = 0x0FED_CBA9_8765_4321;
 
-fn pkg2_spec() -> Vec<Spec> {
+fn pkg2_spec() -> Vec<Spec<'static>> {
     vec![
         Spec::Dir {
             name: "Map",
@@ -322,7 +322,7 @@ fn pkg2_spec() -> Vec<Spec> {
     ]
 }
 
-fn pkg2_part_spec() -> Vec<Spec> {
+fn pkg2_part_spec() -> Vec<Spec<'static>> {
     vec![
         Spec::Image {
             name: "A.img",

@@ -977,7 +977,12 @@ mod tests {
             level: 1,
         };
         assert_eq!(
-            substitute("#c공격력 증가#", 1, Some(&source), SummaryOptions::default()),
+            substitute(
+                "#c공격력 증가#",
+                1,
+                Some(&source),
+                SummaryOptions::default()
+            ),
             "#c공격력 증가#"
         );
     }
