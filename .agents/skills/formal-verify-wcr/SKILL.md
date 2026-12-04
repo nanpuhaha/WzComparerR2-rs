@@ -23,9 +23,9 @@ description: "wcr-app의 문서 이미지 캐시(LRU·pin)와 트리 상태 기�
 | `crates/wcr-app/src/state.rs` | `AppState::ensure_expanded_images` / `ensure_tree_rows` | 프레임 동기화(pin 갱신, 한 프레임 8개 제한, 캐시 재계산) |
 | `crates/wcr-app/src/tree.rs` | `VisibleTree::ensure` / `rebuild` / `index_of` | 캐시 키(검색어·세대·문서 revision), 평탄화 결과 |
 
-**sync commit: `338a81b`** — 위 파일들이 이 커밋의 코드와 같다고 확인한 시점이다. 모델은
-`crates/wcr-app/tests/formal_state_model.rs`에 있고, 제품 코드는 읽기 전용 접근자
-(`open_image_keys`·`pinned_keys`)만 추가했다(검증이 캐시 내용을 직접 보기 위해서다).
+**sync commit: `397cfa0`** — 이 커밋에서 위 코드와 모델(`crates/wcr-app/tests/formal_state_model.rs`)이
+같이 있고, 깊이 3·4 탐색이 PASS하는 것을 확인했다(바로 앞 코드 상태 `338a81b`와의 차이는 읽기 전용
+접근자 `open_image_keys`·`pinned_keys` 추가뿐이다 — 검증이 캐시 내용을 직접 보기 위해서다).
 
 커버 목록의 파일이 바뀌면 아래 "코드가 바뀌면"을 따른다.
 
