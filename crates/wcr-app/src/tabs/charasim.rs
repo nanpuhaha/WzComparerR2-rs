@@ -38,9 +38,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             ui.label("문자열 사전(String.wz)을 읽는 중…");
             ui.weak("이미 열어 둔 문서는 그대로 쓸 수 있다 — 읽기가 끝나면 카드가 나온다.");
         } else {
-            ui.label(
-                "왼쪽 트리에서 장비(예: 01002000.img)나 아이템(예: 02000000.img)을 선택하세요.",
-            );
+            ui.label("왼쪽 트리에서 장비·아이템·스킬·몹·NPC·세트 항목을 선택하세요.");
         }
         return;
     };
@@ -54,12 +52,18 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 
     ui.label(format!("{kind} · {width}×{height}"));
     if card_kind == crate::CharaSimKind::Skill {
-        let max = state.charsim.skill_max.max(1);
+        let max = state.charsim.skill_max.max(0);
         let mut level = state.charsim.skill_level.clamp(0, max);
         ui.horizontal(|ui| {
             ui.label("스킬 레벨");
             let response = ui.add(egui::DragValue::new(&mut level).range(0..=max));
-            let _ = access::ensure_label(response, "스킬 레벨 입력");
+            // DragValue의 수치 입력 역할(Role::SpinButton)과 현재 값을 유지한 채 접근성 라벨을 붙인다.
+            let current_level = level;
+            response.widget_info(|| {
+                let mut info = egui::WidgetInfo::drag_value(true, f64::from(current_level));
+                info.label = Some("스킬 레벨 입력".to_owned());
+                info
+            });
             if level != state.charsim.skill_level {
                 state.charsim.skill_level = level;
                 state.charsim.invalidate();
@@ -84,30 +88,35 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let width = width as f32;
     let height = height as f32;
     let max_width = (ui.available_width() - 12.0).max(64.0);
-    let zoom = (max_width / width).max(0.5);
-    let size = egui::vec2(width * zoom, (height * zoom).min(MAX_PREVIEW_HEIGHT));
+    let zoom = (max_width / width).clamp(0.5, 1.0);
+    let size = egui::vec2(width * zoom, height * zoom);
 
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, 3.0, Color32::from_gray(32));
-    painter.image(
-        texture,
-        rect,
-        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        Color32::WHITE,
-    );
-    painter.text(
-        rect.left_bottom() + egui::vec2(4.0, -4.0),
-        Align2::LEFT_BOTTOM,
-        format!("{width:.0}×{height:.0} RGBA8"),
-        FontId::monospace(10.0),
-        Color32::from_gray(200),
-    );
-    let _ = access::label_a11y(
-        response,
-        egui::Role::Image,
-        format!("CharaSim 툴팁 미리보기 {width:.0}×{height:.0}"),
-    );
+    egui::ScrollArea::vertical()
+        .id_salt("wcr-charsim-preview-scroll")
+        .max_height(MAX_PREVIEW_HEIGHT)
+        .show(ui, |ui| {
+            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(rect, 3.0, Color32::from_gray(32));
+            painter.image(
+                texture,
+                rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            painter.text(
+                rect.left_bottom() + egui::vec2(4.0, -4.0),
+                Align2::LEFT_BOTTOM,
+                format!("{width:.0}×{height:.0} RGBA8"),
+                FontId::monospace(10.0),
+                Color32::from_gray(200),
+            );
+            let _ = access::label_a11y(
+                response,
+                egui::Role::Image,
+                format!("CharaSim 툴팁 미리보기 {width:.0}×{height:.0}"),
+            );
+        });
 
     ui.add_space(6.0);
     egui::CollapsingHeader::new("카드 텍스트로 보기")

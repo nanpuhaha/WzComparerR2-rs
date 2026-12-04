@@ -8,14 +8,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use egui::TextureHandle;
-use wcr_core::{Difference, StringLinker};
+use wcr_core::Difference;
 use wcr_render::Scene;
 use wcr_render::SceneLayer;
 use wcr_render::audio::{AudioClip, AudioEngine, AudioFormat};
 use wcr_wz::texture::decode::DecodedPixels;
 use wcr_wz::{WzCanvas, WzNode, WzSound, WzSoundType, WzValue};
 
-use crate::charsim::{self, CharaSimKind, CharaSimState};
+use crate::charsim::{self, CharaSimState};
 use crate::dialog::{DialogMode, FileDialog};
 use crate::document::{Document, UolInfo};
 use crate::fixture;
@@ -110,8 +110,6 @@ pub struct AppState {
     pub base: WzNode,
     /// 비교 대상(신 버전, 스타터 데모).
     pub target: WzNode,
-    /// 문자열 사전(`string.wz`).
-    pub linker: StringLinker,
     /// CharaSim 탭 상태(툴팁 카드 미리보기·문자열 사전).
     pub charsim: CharaSimState,
     /// 마지막 비교 결과.
@@ -146,24 +144,6 @@ impl AppState {
     /// 아무 문서도 열지 않은 상태.
     #[must_use]
     pub fn empty() -> Self {
-        let mut linker = StringLinker::new();
-        linker.insert(
-            wcr_core::string_linker::StringTable::Mob,
-            100_100,
-            wcr_core::string_linker::StringResult {
-                name: "달팽이".to_owned(),
-                ..Default::default()
-            },
-        );
-        linker.insert(
-            wcr_core::string_linker::StringTable::Mob,
-            100_101,
-            wcr_core::string_linker::StringResult {
-                name: "파란 달팽이".to_owned(),
-                ..Default::default()
-            },
-        );
-
         Self {
             document: None,
             selected: None,
@@ -178,7 +158,6 @@ impl AppState {
             last_export: None,
             base: fixture::demo_tree(),
             target: fixture::demo_tree_next(),
-            linker,
             charsim: CharaSimState::default(),
             differences: Vec::new(),
             only_changes: true,
@@ -255,6 +234,7 @@ impl AppState {
         self.expanded_rev = self.expanded_rev.wrapping_add(1);
         self.preview = None;
         self.preview_error = None;
+        self.charsim.clear();
         self.last_export = None;
         self.status = summary;
         // 최근 문서(APP-02): 열린 것만 남긴다. 저장에 실패해도 여는 일은 계속된다.
@@ -858,261 +838,18 @@ impl AppState {
         }
     }
 
-    /// CharaSim 탭의 미리보기를 최신 선택에 맞춘다(장비/아이템 노드만).
+    /// CharaSim 탭의 미리보기를 최신 선택에 맞춘다.
     ///
-    /// 같은 선택이면 다시 그리지 않는다. 장비/아이템이 아니면 미리보기를 비우고 조용히 돌아간다.
+    /// 같은 선택이면 다시 그리지 않는다. CharaSim 대상이 아니면 미리보기를 비우고 조용히 돌아간다.
     /// 문자열 사전은 워커 스레드가 읽으며(`CharaSimState::ensure_linker`), 아직 준비되지 않았으면
-    /// 이번 프레임은 비우고 돌아간다(다음 프레임에 이어서 만든다).
+    /// 재그리기를 예약하고 돌아간다(완료 프레임에 이어서 만든다).
     pub fn refresh_charsim(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.selected.clone() else {
-            self.charsim.clear();
-            return;
-        };
-        let key = path.key();
-        if self.charsim.cache_key() == Some(key.as_str()) {
-            return;
-        }
-        self.charsim.clear();
-        self.charsim.poll_linker();
-
-        let (name, document_title, document_path, root_name) = {
-            let Some(document) = self.document.as_ref() else {
-                return;
-            };
-            let Some(node) = document.node(&path) else {
-                return;
-            };
-            let root_name = path.steps().next().map(|step| step.name.clone());
-            (
-                node.name.clone(),
-                document.title().to_owned(),
-                document.path().to_path_buf(),
-                root_name,
-            )
-        };
-
-        let image_name = self
-            .document
-            .as_ref()
-            .and_then(|document| document.image_ancestor(&path))
-            .and_then(|(image_path, _)| {
-                self.document
-                    .as_ref()
-                    .and_then(|document| document.node(&image_path))
-                    .map(|node| node.name.clone())
-            });
-        let Some(area) =
-            charsim::detect_area(&document_title, root_name.as_deref(), image_name.as_deref())
-        else {
-            return;
-        };
-        // 세트가 종류를 정본으로 정하되, `Item` 세트 안의 1xxxxxx(픽스처)만 장비로 되돌린다.
-        // 이름이 숫자가 아닌 깊은 노드(예: `info/price`)는 위로 올라가 모델을 찾으므로 그대로 둔다.
-        let kind =
-            charsim::classify_in_area(area, &name).map_or_else(|| area.kind(), |(kind, _)| kind);
-
-        self.charsim.ensure_data_root(&document_path);
-        self.charsim.ensure_linker(&document_path);
-        self.charsim.ensure_font();
-        if self.charsim.linker_loading() {
-            return;
-        }
-
-        let Self {
-            document, charsim, ..
-        } = self;
-        let Some(document) = document.as_mut() else {
-            return;
-        };
-
-        let built = (|| -> Result<(wcr_core::chara::tooltip::TooltipCard, String), String> {
-            let (image_path, inner) = document
-                .image_ancestor(&path)
-                .ok_or_else(|| "이미지 노드가 아니다".to_owned())?;
-            document.ensure_open(&image_path)?;
-            let image = document.open_image_for(&path)?;
-            let inner_path = inner.name_path();
-            let image_name = image_path
-                .last()
-                .map_or(String::new(), |step| step.name.clone());
-            let Some((model_path, id)) =
-                charsim::find_model_root(kind, &image.root, &image_name, &inner_path)
-            else {
-                return Err(format!(
-                    "{}에서 {} 모델을 찾지 못했다 (선택: {}, 이미지 루트 '{}({}자식)', 안쪽 '{}')",
-                    image_path.key(),
-                    kind.label(),
-                    name,
-                    image.root.name,
-                    image.root.children.len(),
-                    inner_path
-                ));
-            };
-            let root = if model_path.is_empty() {
-                &image.root
-            } else {
-                image
-                    .root
-                    .find_path(&model_path)
-                    .ok_or_else(|| format!("이미지 안에서 {model_path}를 찾지 못했다"))?
-            };
-
-            match kind {
-                CharaSimKind::Gear => {
-                    let gear = wcr_core::chara::Gear::from_node(id, root)
-                        .map_err(|error| format!("장비를 읽지 못했다: {error}"))?;
-                    let icon = charsim.icon(&document_path, root, image);
-                    let req_level = gear.value(wcr_core::chara::GearPropType::ReqLevel);
-                    let mut potentials = Vec::new();
-                    for slot in &gear.option_slots {
-                        if slot.option == 0 {
-                            continue;
-                        }
-                        if let Some(potential) = charsim.potential(*slot, req_level)
-                            && potential.applies_to(gear.gear_type)
-                        {
-                            potentials.push(potential);
-                        }
-                    }
-                    let sources = wcr_core::chara::tooltip::GearCardSources {
-                        icon,
-                        potentials,
-                        additional_potentials: Vec::new(),
-                    };
-                    let title = charsim
-                        .linker
-                        .eqp(id)
-                        .map_or_else(|| format!("{id}"), |entry| entry.name.clone());
-                    Ok((
-                        wcr_core::chara::tooltip::gear_card_with_sources(
-                            &gear,
-                            &charsim.linker,
-                            &sources,
-                        ),
-                        title,
-                    ))
-                }
-                CharaSimKind::Item => {
-                    let item = wcr_core::chara::Item::from_node(id, root)
-                        .map_err(|error| format!("아이템을 읽지 못했다: {error}"))?;
-                    let icon = charsim.icon(&document_path, root, image);
-                    let title = charsim
-                        .linker
-                        .item(id)
-                        .map_or_else(|| format!("{id}"), |entry| entry.name.clone());
-                    Ok((
-                        wcr_core::chara::tooltip::item_card_with_icon(&item, &charsim.linker, icon),
-                        title,
-                    ))
-                }
-                CharaSimKind::Skill => {
-                    let skill = wcr_core::chara::Skill::from_node(id, root);
-                    let max = skill.max_level().max(1);
-                    charsim.skill_max = max;
-                    if charsim.skill_level <= 0 {
-                        charsim.skill_level = 1;
-                    }
-                    if charsim.skill_level > max {
-                        charsim.skill_level = max;
-                    }
-                    let level = charsim.skill_level;
-                    let text = charsim.linker.skill_text(id);
-                    let title = text
-                        .map(|text| text.name.clone())
-                        .or_else(|| {
-                            charsim
-                                .linker
-                                .get(wcr_core::string_linker::StringTable::Skill, id)
-                                .map(|entry| entry.name.clone())
-                        })
-                        .unwrap_or_else(|| format!("{id}"));
-                    Ok((
-                        wcr_core::chara::tooltip::skill_card(&skill, text, level, &charsim.linker),
-                        title,
-                    ))
-                }
-                CharaSimKind::Mob => {
-                    let mob = wcr_core::chara::Mob::from_node(id, root);
-                    let portrait = charsim.mob_portrait(&document_path, root, image);
-                    let locations = charsim.mob_locations(id);
-                    let title = charsim
-                        .linker
-                        .mob(id)
-                        .map_or_else(|| format!("{id}"), |entry| entry.name.clone());
-                    Ok((
-                        wcr_core::chara::tooltip::mob_card(
-                            &mob,
-                            &charsim.linker,
-                            portrait,
-                            &locations,
-                        ),
-                        title,
-                    ))
-                }
-                CharaSimKind::Npc => {
-                    let npc = wcr_core::chara::Npc::from_node(id, root);
-                    let portrait = charsim.npc_portrait(&document_path, root, image);
-                    let locations = charsim.npc_locations(id);
-                    let title = charsim
-                        .linker
-                        .npc(id)
-                        .map_or_else(|| format!("{id}"), |entry| entry.name.clone());
-                    Ok((
-                        wcr_core::chara::tooltip::npc_card(
-                            &npc,
-                            &charsim.linker,
-                            portrait,
-                            &locations,
-                        ),
-                        title,
-                    ))
-                }
-                CharaSimKind::SetItem => {
-                    let set = wcr_core::chara::SetItem::from_node(id, root);
-                    // 세트 효과의 잠재 옵션 참조를 먼저 전부 해석한다(카드 빌더는 콜백만 쓴다).
-                    let mut resolved = std::collections::BTreeMap::new();
-                    for effect in set.effects.values() {
-                        for prop in &effect.props {
-                            let wcr_core::chara::setitem::SetItemEffectProp::Option(options) = prop
-                            else {
-                                continue;
-                            };
-                            for option in options {
-                                if let Some(potential) = charsim.potential(*option, 0) {
-                                    resolved.insert((option.option, option.level), potential);
-                                }
-                            }
-                        }
-                    }
-                    let lookup = |option: wcr_core::chara::setitem::OptionRef| {
-                        resolved.get(&(option.option, option.level)).cloned()
-                    };
-                    let title = set
-                        .name
-                        .clone()
-                        .or_else(|| {
-                            charsim
-                                .linker
-                                .get(wcr_core::string_linker::StringTable::SetItem, id)
-                                .map(|entry| entry.name.clone())
-                        })
-                        .unwrap_or_else(|| format!("세트 {id}"));
-                    Ok((
-                        wcr_core::chara::tooltip::setitem_card(&set, &charsim.linker, &lookup),
-                        title,
-                    ))
-                }
-            }
-        })();
-
-        match built {
-            Ok((card, title)) => {
-                if let Err(error) = charsim.build_preview(ctx, &key, kind, card, title) {
-                    charsim.error = Some(error);
-                }
-            }
-            Err(error) => charsim.error = Some(error),
-        }
+        charsim::build::refresh_for_selection(
+            &mut self.document,
+            &mut self.charsim,
+            self.selected.as_ref(),
+            ctx,
+        );
     }
 
     /// CharaSim 미리보기를 `export_dir/<이름>.png`로 저장한다(EXP-02).
