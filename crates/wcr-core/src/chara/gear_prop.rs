@@ -810,10 +810,15 @@ impl GearPropType {
         }
     }
 
-    /// WZ `info` 자식 이름으로 찾는다(대소문자 무시).
+    /// WZ `info` 자식 이름으로 찾는다(대소문자 무시, 앞뒤 공백 무시).
+    ///
+    /// 원본은 `Enum.TryParse(text, true, …)`이고 .NET의 `Enum.TryParse`는 **앞뒤 공백을
+    /// 허용**한다. 실제 `Character.wz`에는 `reqJob `·`reqLevel `처럼 끝에 공백이 붙은 키가
+    /// 수백 개 있어(2026-12-04 `Cap`·`Weapon`·`Coat` 등), 공백을 지우지 않으면 그 장비의
+    /// 요구 직업·레벨이 통째로 0이 된다.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
+        match name.trim().to_ascii_lowercase().as_str() {
             "incarc" => Some(Self::IncArc),
             "incaut" => Some(Self::IncAut),
             "incstr" => Some(Self::IncStr),

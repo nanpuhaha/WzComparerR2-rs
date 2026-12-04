@@ -190,7 +190,7 @@ impl ItemPropType {
     /// WZ `info` 자식 이름으로 찾는다(대소문자 무시).
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
+        match name.trim().to_ascii_lowercase().as_str() {
             "price" => Some(Self::Price),
             "lv" => Some(Self::Lv),
             "reqlevel" => Some(Self::ReqLevel),
@@ -298,7 +298,7 @@ impl ItemSpecType {
     /// WZ `info` 자식 이름으로 찾는다(대소문자 무시).
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
+        match name.trim().to_ascii_lowercase().as_str() {
             "recipe" => Some(Self::Recipe),
             "reqskill" => Some(Self::ReqSkill),
             "reqskilllevel" => Some(Self::ReqSkillLevel),
@@ -386,7 +386,7 @@ impl ItemCoreSpecType {
     /// WZ `info` 자식 이름으로 찾는다(대소문자 무시).
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
+        match name.trim().to_ascii_lowercase().as_str() {
             "ctrl_moblv" => Some(Self::CtrlMobLv),
             "ctrl_mobhprate" => Some(Self::CtrlMobHpRate),
             "ctrl_mobrate" => Some(Self::CtrlMobRate),

@@ -518,6 +518,23 @@ mod tests {
     }
 
     #[test]
+    fn whitespace_padded_prop_names_are_parsed() {
+        // .NET `Enum.TryParse`와 같다 — 실제 `Character.wz`에 `reqJob `·`reqLevel ` 키가 있다.
+        assert_eq!(
+            GearPropType::from_name("reqJob "),
+            Some(GearPropType::ReqJob)
+        );
+        assert_eq!(
+            GearPropType::from_name(" reqLevel"),
+            Some(GearPropType::ReqLevel)
+        );
+        assert_eq!(
+            GearPropType::from_name("\tincSTR\n"),
+            Some(GearPropType::IncStr)
+        );
+    }
+
+    #[test]
     fn demon_shield_moves_mmp_to_mdf() {
         let mut node = WzNode::directory("01099000.img");
         let mut info = WzNode::directory("info");
