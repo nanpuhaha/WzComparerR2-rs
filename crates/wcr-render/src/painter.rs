@@ -68,6 +68,24 @@ impl RasterImage {
         self.height
     }
 
+    /// RGBA8 버퍼로 만든다(길이가 `width * height * 4`가 아니면 `None`).
+    ///
+    /// WZ 캔버스를 디코드한 픽셀을 그대로 받기 위한 입구다(MAP-02/03).
+    #[must_use]
+    pub fn from_rgba8(width: u32, height: u32, pixels: Vec<u8>) -> Option<Self> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if pixels.len() != expected {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
     /// 픽셀 데이터(RGBA8).
     #[must_use]
     pub fn pixels(&self) -> &[u8] {
