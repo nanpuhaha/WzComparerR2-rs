@@ -10,6 +10,9 @@
 //! * XML — `<wcr-search source="…" query="…" count="…"><hit path="…" type="…">값</hit>…`.
 //!
 //! JSON·XML은 직접 이스케이프한다(새 크레이트 없이, `serde` 미도입 — ADR 0012).
+//! XML 1.0은 제어 문자(`U+0000`~`U+001F` 중 탭·줄바꿈·복귀 제외)를 **문서에 담을 수 없다**
+//! (문자 참조도 허용되지 않는다). 그래서 그 글자는 `U+FFFD`(치환 문자)로 바꾼다 —
+//! 그대로 쓰면 파서가 문서 전체를 거부한다.
 //! 골든: `golden/search/hits.{txt,json,xml}`.
 
 use crate::query::SearchHit;
@@ -144,10 +147,17 @@ fn xml_escape(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            // XML 1.0의 Char 프로덕션 밖(제어 문자·U+FFFE·U+FFFF)은 표현할 수 없다.
+            character if is_xml_forbidden(character) => out.push('\u{FFFD}'),
             other => out.push(other),
         }
     }
     out
+}
+
+/// XML 1.0 문서에 넣을 수 없는 글자인가.
+fn is_xml_forbidden(character: char) -> bool {
+    matches!(character as u32, 0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F | 0xFFFE | 0xFFFF)
 }
 
 #[cfg(test)]
@@ -204,6 +214,30 @@ mod tests {
         assert!(xml.contains("count=\"2\""));
         assert!(xml.contains("a&lt;b &amp; c"));
         assert!(xml.contains("indices=\"0,2\""));
+    }
+
+    #[test]
+    fn xml_replaces_characters_xml_cannot_carry() {
+        // WZ 값에 섞일 수 있는 제어 문자는 XML 1.0 문서에 담을 수 없다(문자 참조도 금지).
+        // 그대로 쓰면 파서가 문서 전체를 거부하므로 치환 문자로 바꿉다.
+        let export = SearchExport::new(
+            "String.wz",
+            "질의",
+            vec![SearchHit {
+                name_path: "Mob.img/bell".to_owned(),
+                indices: vec![0, 1],
+                type_name: "string".to_owned(),
+                value: "bell\u{07}char\u{0B}".to_owned(),
+            }],
+        );
+        let xml = to_xml(&export);
+        assert!(!xml.contains('\u{07}'), "XML에 제어 문자가 그대로 들어갔다");
+        assert!(!xml.contains('\u{0B}'));
+        assert!(xml.contains("bell\u{FFFD}char\u{FFFD}"), "{xml}");
+        // 탭·줄바꿈·복귀는 정상 문자다.
+        let export = SearchExport::new("X.wz", "a\tb\nc\rd", Vec::new());
+        let xml = to_xml(&export);
+        assert!(xml.contains("a\tb\nc\rd"), "{xml}");
     }
 
     #[test]

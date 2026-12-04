@@ -152,12 +152,18 @@ impl TextPattern {
                 )?,
             ),
             mode => {
+                // 대소문자 무시일 때만 바늘을 소문자로 접는다. 구분일 때는 원문 그대로 비교한다
+                // (예전에는 바늘에 대문자가 없으면 입력을 접어 'abc'가 'ABC'와 일치했다).
                 let needle = if self.case_sensitive {
                     self.text.clone()
                 } else {
                     self.text.to_lowercase()
                 };
-                TextMatcher::Literal { needle, mode }
+                TextMatcher::Literal {
+                    needle,
+                    mode,
+                    case_sensitive: self.case_sensitive,
+                }
             }
         };
         Ok(matcher)
@@ -173,6 +179,8 @@ pub enum TextMatcher {
         needle: String,
         /// 비교 방식(Contains/StartsWith/EndsWith/Equals 중 하나).
         mode: TextMatchMode,
+        /// 대소문자 구분 여부(무시면 양쪽을 소문자로 접어 비교한다).
+        case_sensitive: bool,
     },
     /// 정규식(와일드카드 포함).
     Regex(Regex),
@@ -184,10 +192,15 @@ impl TextMatcher {
     pub fn is_match(&self, haystack: &str) -> bool {
         match self {
             Self::Regex(regex) => regex.is_match(haystack),
-            Self::Literal { needle, mode } => {
-                // 대소문자 무시는 바늘을 소문자로 접어 두었으므로 여기서도 접는다.
+            Self::Literal {
+                needle,
+                mode,
+                case_sensitive,
+            } => {
+                // 구분이면 원문 그대로, 무시면 양쪽을 같은 규칙으로 접어 비교한다.
+                // (예전에는 '바늘에 대문자가 있는가'로 접을지 말지 정해서 구분 모드가 깨졌다.)
                 let folded;
-                let text = if needle.chars().any(char::is_uppercase) {
+                let text = if *case_sensitive {
                     haystack
                 } else if haystack.chars().any(char::is_uppercase) {
                     folded = haystack.to_lowercase();
@@ -434,6 +447,9 @@ impl QuerySpec {
 
     /// 저장 파일 텍스트를 읽는다.
     ///
+    /// 값(`name_text`·`value_text`)의 앞뒤 공백은 **그대로 보존한다** — 정규식 끝 공백처럼
+    /// 의미가 있는 글자를 잃지 않기 위해서다. 키만 trim하고, 줄 끝 개행(`\r\n`)만 걷어낸다.
+    ///
     /// # Errors
     ///
     /// 모르는 키·숫자 형식 오류를 [`QueryError::Text`]로 돌려준다.
@@ -449,13 +465,14 @@ impl QuerySpec {
         for (index, raw) in text.lines().enumerate() {
             let line_number = index + 1;
             let line = raw.trim_end_matches('\r');
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
+            // 줄 앞쪽 공백만 무시한다. 값의 뒤 공백은 의미가 있으므로 자르지 않는다.
+            let content = line.trim_start();
+            if content.trim().is_empty() || content.starts_with('#') {
                 continue;
             }
-            let (key, value) = trimmed.split_once('=').ok_or_else(|| QueryError::Text {
+            let (key, value) = content.split_once('=').ok_or_else(|| QueryError::Text {
                 line: line_number,
-                message: format!("'key=value' 형식이 아니다: {trimmed}"),
+                message: format!("'key=value' 형식이 아니다: {}", content.trim_end()),
             })?;
             let key = key.trim();
             let value = unescape(value);
@@ -1044,6 +1061,105 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn case_sensitive_literals_compare_the_original_haystack() {
+        // 예전에는 바늘에 대문자가 없으면 (= 소문자만 넣으면) 입력을 소문자로 접어
+        // 대소문자 구분이 무시됐다. 네 가지 비교 방식 전부 원문 그대로 비교해야 한다.
+        let cases = [
+            (TextMatchMode::Contains, "xxABCxx", "xxabcxx"),
+            (TextMatchMode::StartsWith, "ABCxx", "abcxx"),
+            (TextMatchMode::EndsWith, "xxABC", "xxabc"),
+            (TextMatchMode::Equals, "ABC", "abc"),
+        ];
+        for (mode, upper, lower) in cases {
+            let pattern = TextPattern {
+                text: "abc".to_owned(),
+                mode,
+                case_sensitive: true,
+            };
+            let matcher = pattern.compile().expect("compile");
+            assert!(
+                !matcher.is_match(upper),
+                "{mode:?}: 대소문자를 구분해야 하는데 '{upper}'가 일치했다"
+            );
+            assert!(
+                matcher.is_match(lower),
+                "{mode:?}: 같은 글자는 일치해야 한다"
+            );
+
+            let insensitive = TextPattern {
+                case_sensitive: false,
+                ..pattern.clone()
+            };
+            assert!(
+                insensitive.compile().expect("compile").is_match(upper),
+                "{mode:?}: 대소문자 무시는 여전히 일치해야 한다"
+            );
+        }
+
+        // 질의 전체 경로(CompiledQuery)에서도 같다.
+        let spec = QuerySpec {
+            name: Some(TextPattern {
+                text: "mob".to_owned(),
+                mode: TextMatchMode::Contains,
+                case_sensitive: true,
+            }),
+            ..QuerySpec::default()
+        };
+        let query = spec.compile().expect("compile");
+        let root = fixture();
+        assert!(
+            !query.matches(&root.children[0], 1),
+            "'mob'이 'Mob.img'에 일치했다"
+        );
+        let exact = QuerySpec {
+            name: Some(TextPattern {
+                text: "Mob".to_owned(),
+                mode: TextMatchMode::Contains,
+                case_sensitive: true,
+            }),
+            ..QuerySpec::default()
+        }
+        .compile()
+        .expect("compile");
+        assert!(exact.matches(&root.children[0], 1));
+    }
+
+    #[test]
+    fn spec_text_keeps_leading_and_trailing_spaces() {
+        let spec = QuerySpec {
+            name: Some(TextPattern {
+                text: "^Mob ".to_owned(),
+                mode: TextMatchMode::Regex,
+                case_sensitive: true,
+            }),
+            value: Some(TextPattern {
+                text: " a=b ".to_owned(),
+                mode: TextMatchMode::Equals,
+                case_sensitive: false,
+            }),
+            number_min: Some(1.0),
+            max_depth: Some(2),
+            result_limit: 77,
+            ..QuerySpec::default()
+        };
+        let restored = QuerySpec::from_text(&spec.to_text()).expect("parse");
+        assert_eq!(
+            restored.name.as_ref().map(|pattern| pattern.text.as_str()),
+            Some("^Mob "),
+            "정규식 끝 공백이 저장/불러오기에서 사라졌다"
+        );
+        assert_eq!(
+            restored.value.as_ref().map(|pattern| pattern.text.as_str()),
+            Some(" a=b ")
+        );
+        assert_eq!(restored, spec);
+
+        // CRLF 파일도 같은 값으로 읽는다(줄 끝 개행만 걷어낸다).
+        let crlf = spec.to_text().replace('\n', "\r\n");
+        assert_eq!(QuerySpec::from_text(&crlf).expect("parse"), spec);
     }
 
     #[test]

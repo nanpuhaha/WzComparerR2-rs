@@ -19,6 +19,12 @@
 //! | `(...)` `(?:...)` | 그룹(캡처는 하지 않는다 — 일치 여부만 본다) |
 //! | `a|b` | 선택 |
 //!
+//! 지원하지 않는 문법은 **조용히 리터럴로 바꾸지 않고 오류로 돌려준다**: 역참조(`\1`),
+//! 단어 경계(`\b`·`\B`), 앵커(`\A`·`\Z`·`\z`·`\G`), 유니코드 속성(`\p`·`\P`),
+//! 16·32진 이스케이프(`\x`·`\u`·`\U`), 이름 있는 역참조(`\k`), 인용 구간(`\Q…\E`),
+//! 중첩 수량자(`a{2}{3}`), 괄호 깊이 128 초과. 예전에는 `\1`이 리터럴 '1'로,
+//! `\b`가 'b'로 해석되어 **다른 뜻의 검색**이 조용히 실행됐다(ADR 0012 위반).
+//!
 //! # 왜 Pike VM인가
 //!
 //! 백트래킹 엔진은 `(a+)+$` 같은 패턴에서 지수 시간이 걸린다. 검색은 수백만 노드에
@@ -36,6 +42,12 @@ use std::fmt;
 const MAX_PROGRAM: usize = 100_000;
 /// `{n,m}` 반복을 펼칠 때 복사하는 최대 횟수.
 const MAX_REPEAT: usize = 1_000;
+/// 괄호 중첩 깊이 상한.
+///
+/// 파서·컴파일러는 그룹마다 재귀한다. 깊이를 제한하지 않으면 `((((…` 같은 패턴 하나로
+/// 스택이 넘쳐 프로세스가 `abort`된다(되돌릴 수 없는 실패). 128단계면 실제 검색 패턴에는
+/// 넉넉하고, 2MB 테스트 스레드 스택에서도 안전하다.
+const MAX_NESTING: usize = 128;
 
 /// 정규식 오류.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +144,7 @@ impl Regex {
         let mut parser = Parser {
             chars: pattern.chars().collect(),
             position: 0,
+            depth: 0,
         };
         let ast = parser.parse_alternation()?;
         if parser.position < parser.chars.len() {
@@ -307,6 +320,8 @@ impl ThreadList {
 struct Parser {
     chars: Vec<char>,
     position: usize,
+    /// 지금 열려 있는 그룹 수(재귀 깊이).
+    depth: usize,
 }
 
 impl Parser {
@@ -371,11 +386,19 @@ impl Parser {
         };
         match character {
             '(' => {
+                if self.depth >= MAX_NESTING {
+                    return Err(
+                        self.error(format!("괄호 중첩이 너무 깊다(상한 {MAX_NESTING}단계)"))
+                    );
+                }
                 // `(?:...)`는 캡처하지 않는다(우리는 일치 여부만 본다).
                 if self.peek() == Some('?') && self.chars.get(self.position + 1) == Some(&':') {
                     self.position += 2;
                 }
-                let inner = self.parse_alternation()?;
+                self.depth += 1;
+                let inner = self.parse_alternation();
+                self.depth -= 1;
+                let inner = inner?;
                 if !self.eat(')') {
                     return Err(self.error("닫는 괄호 ')'가 없다"));
                 }
@@ -425,9 +448,19 @@ impl Parser {
             }
             _ => return Ok(atom),
         };
-        // `a**` 같은 이중 반복은 오류로 둔다(의도가 분명하지 않다).
+        // `a**`·`a{2}{3}` 같은 이중 반복은 오류로 둔다(의도가 분명하지 않다).
         if matches!(self.peek(), Some('*' | '+' | '?')) {
             return Err(self.error("반복 기호가 연달아 나왔다"));
+        }
+        if self.peek() == Some('{') {
+            // `{` 뒤가 숫자가 아니면 리터럴이다(`a{2}{x}`). 그때만 통과시킨다.
+            let saved = self.position;
+            self.position += 1;
+            let nested = self.parse_braces().is_some();
+            self.position = saved;
+            if nested {
+                return Err(self.error("반복 기호가 연달아 나왔다"));
+            }
         }
         Ok(Ast::Repeat {
             node: Box::new(atom),
@@ -561,9 +594,35 @@ impl Parser {
             'n' => Escape::Char('\n'),
             'r' => Escape::Char('\r'),
             't' => Escape::Char('\t'),
+            'a' => Escape::Char('\u{07}'),
+            'f' => Escape::Char('\u{0C}'),
+            'v' => Escape::Char('\u{0B}'),
+            'e' => Escape::Char('\u{1B}'),
             '0' => Escape::Char('\0'),
-            other => Escape::Char(other),
+            // 이스케이프한 문장부호(`\.`·`\[`·`\\` 등)는 그 글자 자체다.
+            other if other.is_ascii() && !other.is_ascii_alphanumeric() => Escape::Char(other),
+            // 그 밖의 ASCII 영숫자·비ASCII 글자는 문법이 있지만 이 엔진이 모르는 것이다.
+            // 리터럴로 조용히 바꾸면 `\1`·`\b`가 **다른 뜻**으로 검색된다(ADR 0012 위반).
+            other => return Err(self.error(unsupported_escape(other))),
         })
+    }
+}
+
+/// 지원하지 않는 이스케이프의 안내 문구(조용한 리터럴 치환 금지 — ADR 0012).
+fn unsupported_escape(character: char) -> String {
+    match character {
+        '1'..='9' => format!("역참조 '\\{character}'는 지원하지 않는다"),
+        'b' | 'B' => "단어 경계 '\\b'·'\\B'는 지원하지 않는다(경계는 ^·$로만 지정)".to_owned(),
+        'A' | 'Z' | 'z' | 'G' => {
+            format!("앵커 '\\{character}'는 지원하지 않는다(문자열 시작·끝은 ^·$)")
+        }
+        'p' | 'P' => "유니코드 속성 '\\p'·'\\P'는 지원하지 않는다".to_owned(),
+        'x' | 'u' | 'U' => {
+            format!("16·32진 이스케이프 '\\{character}'는 지원하지 않는다(글자를 그대로 쓰세요)")
+        }
+        'k' => "이름 있는 역참조 '\\k'는 지원하지 않는다".to_owned(),
+        'Q' | 'E' => "인용 구간 '\\Q…\\E'는 지원하지 않는다".to_owned(),
+        _ => format!("지원하지 않는 이스케이프 '\\{character}'"),
     }
 }
 
@@ -812,6 +871,55 @@ mod tests {
         let regex = Regex::new(&wildcard_to_regex("Mob?.img")).expect("compile");
         assert!(regex.is_match("Mob1.img"));
         assert!(!regex.is_match("Mob.img"));
+    }
+
+    #[test]
+    fn unsupported_escapes_are_errors_not_literals() {
+        // 예전에는 `\1`이 리터털 '1', `\b`가 'b'로 조용히 바뀌여 **다른 뜻**의 검색이 됐다.
+        for pattern in [
+            r"\1",
+            r"(a)\1",
+            r"^\bMob\b$",
+            r"\B",
+            r"\Aabc",
+            r"abc\Z",
+            r"abc\z",
+            r"\p{L}+",
+            r"\P{L}+",
+            r"\x41",
+            r"\u0041",
+            r"\k<n>",
+            r"\Qa.b\E",
+            r"a{2}{3}",
+            r"[\b]",
+        ] {
+            let error = Regex::new(pattern).expect_err("문법 오류여야 한다");
+            assert!(!error.message.is_empty(), "{pattern}: 메시지가 비었다");
+        }
+
+        // 지원하는 이스케이프는 그대로 동작한다(문장부호·제어 문자·문자 클래스).
+        assert!(matches(r"^a\.b$", "a.b"));
+        assert!(matches(r"^\[x\]$", "[x]"));
+        assert!(matches(r"^a\tb$", "a\tb"));
+        assert!(
+            matches("^a{2}{x}$", "aa{x}"),
+            "`{{` 뒤가 숫자가 아니면 리터털이다"
+        );
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error_not_a_stack_overflow() {
+        let pattern = "(".repeat(4_000) + "a" + &")".repeat(4_000);
+        let error = Regex::new(&pattern).expect_err("중첩 상한");
+        assert!(error.message.contains("중첩"), "{error}");
+
+        // 상한 안쪽은 그대로 컴파일·일치한다.
+        let pattern = "(".repeat(64) + "a" + &")".repeat(64);
+        assert!(
+            Regex::new(&pattern)
+                .map(|regex| regex.is_match("a"))
+                .unwrap_or(false)
+        );
     }
 
     #[test]
