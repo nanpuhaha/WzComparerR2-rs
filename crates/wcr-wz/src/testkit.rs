@@ -247,17 +247,20 @@ fn build_gear_outlink_image() -> Vec<u8> {
     builder.finish()
 }
 
-/// 같은 이미지 안 `info/iconRaw`를 `_inlink`로 가리키는 장비 이미지.
+/// 같은 이미지 안 `info/icon`을 `info/iconRaw`가 `_inlink`로 가리키는 장비 이미지.
 ///
 /// `_inlink`는 `_outlink`와 달리 **이미지 안 경로**다(원본 `Wz_NodeExtension2`).
+/// `CharaSimState::icon`은 `info/iconRaw`를 먼저 보므로, `iconRaw`에 1×1 자리표시자와
+/// `_inlink = "info/icon"`을 두어 실제 `_inlink` 경로가 실행되도록 한다.
 fn build_gear_inlink_image() -> Vec<u8> {
     let mut builder = ImgBuilder::new(KeyKind::Kms);
     builder.property(&[(
         "info",
         ImgValue::Object(vec![
             ("reqLevel", ImgValue::Int(10)),
+            ("fixedGrade", ImgValue::Int(5)),
             (
-                "icon",
+                "iconRaw",
                 ImgValue::CanvasWithChildren {
                     width: 1,
                     height: 1,
@@ -265,11 +268,11 @@ fn build_gear_inlink_image() -> Vec<u8> {
                     scale: 0,
                     pages: 0,
                     pixels: &PLACEHOLDER_PIXELS,
-                    children: vec![("_inlink", ImgValue::String("info/iconRaw"))],
+                    children: vec![("_inlink", ImgValue::String("info/icon"))],
                 },
             ),
             (
-                "iconRaw",
+                "icon",
                 ImgValue::Canvas {
                     width: 2,
                     height: 2,

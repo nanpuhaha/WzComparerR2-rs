@@ -106,6 +106,10 @@ cargo test -p wcr-app --test ui_smoke clicking_a_search_result_jumps_and_expands
 # 2단계 리뷰 회귀(접기·모두 펼치기·점프·내보내기)
 cargo test -p wcr-app --test stage2_regressions -- --nocapture
 
+# CharaSim Slice 1~2(장비·아이템·스킬·몹·NPC·세트·접근성·_inlink/_outlink)
+cargo test -p wcr-app --test charsim_regressions -- --nocapture
+cargo test -p wcr-app --test charsim_slice2 -- --nocapture
+
 # 실제 WZ 세트(저장소 밖, 있을 때만)
 WCR_REAL_WZ_DIR=/workspace/wz-real cargo test -p wcr-app --test real_wz_ui -- --nocapture
 ```
@@ -138,7 +142,7 @@ assert!(harness.state().status().contains("열림"));
 ```
 
 우리 패널만 띄울 때는 접근성 검사를 **켠 채로** `harness.unnamed_widgets()`가 비었는지 확인한다
-(`ui_smoke.rs`의 `wz_tree_panel_has_no_unnamed_inputs`).
+(`ui_smoke.rs`의 `wz_tree_panel_has_no_unnamed_inputs`, `charsim_slice2.rs`의 `charsim_tab_skill_ui_exposes_spin_button_and_preserves_level_zero`).
 
 ### 라벨 표(실제 문자열)
 
@@ -149,6 +153,7 @@ assert!(harness.state().status().contains("열림"));
 | 상태 줄·트리 위 | `행 N개 · 평탄화 M회`, `이미지 캐시 N개 / …`, `패키지 경고 N건` |
 | 프로퍼티 | `프로퍼티`, `내부 노드 열기` |
 | 뷰어 | `경로: …`, `값: …`, `캔버스 W × H · 표시 ×N`, `PNG로 저장`, `사운드 내보내기`, `재생`, `일시정지`, `정지`, `볼륨`, `UOL: "…"`, `해석: …`, `대상: …`, `대상 값: …` |
+| CharaSim 탭 | `CharaSim`, `스킬 레벨 입력`(`SpinButton`), `PNG로 저장`, `CharaSim 툴팁 미리보기 W×H`, `카드 텍스트로 보기` |
 | 검색 탭 | `검색 실행`, `취소`, `조건 저장`, `조건 불러오기`, `TXT 내보내기`, `JSON 내보내기`, `XML 내보내기`, `이전 페이지`, `다음 페이지`, 진행 줄 `완료: N건 · 노드 … · 이미지 … · Nms` |
 | 시작 화면 | `최근: <경로>`, `최근 문서 비우기` |
 

@@ -267,8 +267,8 @@ fn real_character_and_item_categories_all_build_cards() {
                 if group == "Character" {
                     row.label.ends_with(".img")
                 } else {
-                    // 아이템은 분류 이미지(`0400.img`) **안쪽** 노드가 아이템이다.
-                    row.label.bytes().all(|byte| byte.is_ascii_digit())
+                    // 아이템은 분류 이미지(`0400.img`) **안쪽** 6~8자리 숫자 노드가 아이템이다.
+                    row.label.len() >= 6 && row.label.bytes().all(|byte| byte.is_ascii_digit())
                 }
             })
             .map(|row| row.path.clone())
