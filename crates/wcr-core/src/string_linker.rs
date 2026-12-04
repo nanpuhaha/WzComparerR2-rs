@@ -346,7 +346,7 @@ impl StringLinker {
             (SourceArea::String, "Skill.img") => {
                 let mut count = 0;
                 for entry in &root.children {
-                    let Some(link) = resolved(root, &entry.name) else {
+                    let Some(link) = resolved_child(root, entry) else {
                         continue;
                     };
                     let mut result = self.take_named(StringTable::Skill2, &entry.name, update);
@@ -440,7 +440,7 @@ impl StringLinker {
             let Some(id) = parse_id(&entry.name) else {
                 continue;
             };
-            let Some(link) = resolved(root, &entry.name) else {
+            let Some(link) = resolved_child(root, entry) else {
                 continue;
             };
             let mut result = self.take_existing(table, id, update);
@@ -530,11 +530,14 @@ fn parse_id(name: &str) -> Option<i32> {
 }
 
 /// 항목 노드(필요하면 UOL을 따라간 것)를 찾는다.
-fn resolved<'a>(root: &'a WzNode, path: &str) -> Option<&'a WzNode> {
-    let node = root.find_path(path)?;
+///
+/// 이미 순회 중인 노드는 그대로 쓰고, UOL일 때만 경로로 따라간다. 예전 구현은 항목마다
+/// `find_path`로 자식 목록을 **선형 탐색**해 큰 `String.wz`(Eqp 40,207개)에서 O(n²)이 됐다
+/// (`Mob.img` 3만 항목이 5.0초).
+fn resolved_child<'a>(parent: &'a WzNode, node: &'a WzNode) -> Option<&'a WzNode> {
     if matches!(node.value, WzValue::Uol(_)) {
-        match root.resolve_uol(path, UOL_HOPS) {
-            UolResolution::Found(target) => root.find_path(&target),
+        match parent.resolve_uol(&node.name, UOL_HOPS) {
+            UolResolution::Found(target) => parent.find_path(&target),
             _ => None,
         }
     } else {
@@ -682,6 +685,28 @@ mod tests {
             .expect("monsterbook");
         assert_eq!(card.name, "달팽이");
         assert_eq!(card.desc.as_deref(), Some("1화"));
+    }
+
+    #[test]
+    fn uol_entry_node_is_resolved_to_its_target() {
+        let mut linker = StringLinker::new();
+        let mut image = WzNode::directory("Mob.img");
+        let mut target = WzNode::directory("100100");
+        target.push(WzNode::string("name", "달팽이"));
+        image.push(target);
+        let mut link = WzNode::directory("100101");
+        link.value = wcr_wz::WzValue::Uol("100100".to_owned());
+        image.push(link);
+
+        assert_eq!(
+            linker.load_image(SourceArea::String, "Mob.img", &image, false),
+            2
+        );
+        assert_eq!(
+            linker.mob(100_101).map(|entry| entry.name.as_str()),
+            Some("달팽이"),
+            "UOL 항목은 가리키는 노드를 읽어야 한다"
+        );
     }
 
     #[test]
