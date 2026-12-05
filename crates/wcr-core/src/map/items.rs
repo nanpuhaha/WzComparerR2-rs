@@ -279,6 +279,243 @@ impl Tile {
     }
 }
 
+/// 오브젝트 이동 한 구간(원본 `MoveNode`).
+///
+/// 실제 데이터는 오브젝트 그림 세트(`Map/Obj/<oS>.img/<l0>/<l1>/<l2>/0`)의 자식에 있다.
+/// 그래서 [`Obj`]가 아니라 [`ObjMotion`]이 따로 들고, 앱이 그림을 해석할 때 함께 읽는다.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ObjMoveNode {
+    /// `moveW` — 가로 진폭(또는 이동 거리).
+    pub move_w: i32,
+    /// `moveH` — 세로 진폭.
+    pub move_h: i32,
+    /// `moveP` — 한 주기(ms, 기본 5000).
+    pub move_p: i32,
+    /// `moveDelay` — 시작 전 대기(ms).
+    pub move_delay: i32,
+    /// 이 구간의 시작 위치(앞 구간 누적, 원본 `StartPos`).
+    pub start_pos: (i32, i32),
+    /// 이 구간의 시작 시각(앞 구간 누적, 원본 `StartTime`).
+    pub start_time: i32,
+    /// 마지막 구간인가(원본 `IsLastNode` — 알파 페이드아웃에 쓴다).
+    pub is_last: bool,
+}
+
+impl ObjMoveNode {
+    /// 구간 길이(대기 포함).
+    #[must_use]
+    pub const fn total_period(&self) -> i32 {
+        self.move_p.saturating_add(self.move_delay)
+    }
+
+    /// 첫 구간인가(원본 `IsFirstNode` = `StartTime == 0`).
+    #[must_use]
+    pub const fn is_first(&self) -> bool {
+        self.start_time == 0
+    }
+}
+
+/// 오브젝트 이동(원본 `ObjItem.MoveType` + `MoveNode[]`).
+///
+/// `moveType`별 이동식은 원본 `FrmMapRender2.GetMovingObjPos` 그대로다.
+///
+/// | `moveType` | 움직임 |
+/// |---|---|
+/// | 1, 2 | 직선(`w·cos`, `h·cos`) |
+/// | 3 | 원(`w·cos`, `h·sin`) |
+/// | 6 | 편도(대기 → 이동, 처음/끝 알파 페이드) |
+/// | 7 | 왕복(이동 후 되돌아온다) |
+/// | 8 | 왕복 + 되돌아올 때 좌우 뒤집기 |
+///
+/// `moveR`은 원본 렌더가 읽지 않아 값만 보존한다(`zM`과 같은 처리).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ObjMotion {
+    /// `moveType`(0이면 움직이지 않는다).
+    pub move_type: i32,
+    /// `moveR` — 원본 렌더 미사용(보존만).
+    pub move_r: i32,
+    /// 이동 구간.
+    pub nodes: Vec<ObjMoveNode>,
+}
+
+impl ObjMotion {
+    /// 그림 노드(프레임 0) 하나에서 이동 정보를 읽는다.
+    ///
+    /// 원본 `ObjItem.LoadFromNode`는 `Map/Obj/.../<l2>/0`에서 `moveType`·`moveNode`·
+    /// `moveW`/`moveH`/`moveP`/`moveDelay`를 읽는다. `moveType`이 없으면 `None`이다.
+    #[must_use]
+    pub fn from_node(node: &WzNode) -> Option<Self> {
+        let move_type = int_of(node.find("moveType"))?;
+        if move_type <= 0 {
+            return None;
+        }
+        let move_r = int_of(node.find("moveR")).unwrap_or(0);
+        let mut nodes = Vec::new();
+        match node.find("moveNode") {
+            Some(move_node) => {
+                let mut start_pos = (0_i32, 0_i32);
+                let mut start_time = 0_i32;
+                for child in &move_node.children {
+                    let node = ObjMoveNode {
+                        move_w: int_of(child.find("moveW")).unwrap_or(0),
+                        move_h: int_of(child.find("moveH")).unwrap_or(0),
+                        move_p: int_of(child.find("moveP")).unwrap_or(5000),
+                        move_delay: int_of(child.find("moveDelay")).unwrap_or(0),
+                        start_pos,
+                        start_time,
+                        is_last: false,
+                    };
+                    start_pos.0 = start_pos.0.saturating_add(node.move_w);
+                    start_pos.1 = start_pos.1.saturating_add(node.move_h);
+                    start_time = start_time.saturating_add(node.total_period());
+                    nodes.push(node);
+                }
+            }
+            None => nodes.push(ObjMoveNode {
+                move_w: int_of(node.find("moveW")).unwrap_or(0),
+                move_h: int_of(node.find("moveH")).unwrap_or(0),
+                move_p: int_of(node.find("moveP")).unwrap_or(5000),
+                move_delay: int_of(node.find("moveDelay")).unwrap_or(0),
+                start_pos: (0, 0),
+                start_time: 0,
+                is_last: false,
+            }),
+        }
+        if nodes.is_empty() {
+            return None;
+        }
+        if let Some(last) = nodes.last_mut() {
+            last.is_last = true;
+        }
+        Some(Self {
+            move_type,
+            move_r,
+            nodes,
+        })
+    }
+
+    /// 전체 주기(ms) — 0이면 움직이지 않는다.
+    #[must_use]
+    pub fn total_period(&self) -> i32 {
+        self.nodes
+            .last()
+            .map(|node| node.start_time.saturating_add(node.total_period()))
+            .unwrap_or(0)
+    }
+
+    /// `time_ms`가 속한 구간(원본 `CurrentMoveNode`).
+    fn current_node(&self, time_ms: i64) -> Option<&ObjMoveNode> {
+        let total = i64::from(self.total_period());
+        if total <= 0 {
+            return None;
+        }
+        let time = time_ms.rem_euclid(total);
+        self.nodes
+            .iter()
+            .find(|node| time < i64::from(node.start_time) + i64::from(node.total_period()))
+    }
+
+    /// `time_ms`에서의 위치 보정(원본 `GetMovingObjPos`).
+    #[must_use]
+    pub fn offset(&self, time_ms: u32) -> (f32, f32) {
+        let Some(node) = self.current_node(i64::from(time_ms)) else {
+            return (0.0, 0.0);
+        };
+        if node.move_p <= 0 {
+            return (0.0, 0.0);
+        }
+        let period = f64::from(node.move_p);
+        let mut time = f64::from(time_ms);
+        let (w, h) = (f64::from(node.move_w), f64::from(node.move_h));
+        let lerp = |from: f64, to: f64, progress: f64| from + (to - from) * progress;
+        let (dx, dy) = match self.move_type {
+            1 | 2 => {
+                let angle = time * std::f64::consts::TAU / period;
+                (w * angle.cos(), h * angle.cos())
+            }
+            3 => {
+                let angle = time * std::f64::consts::TAU / period;
+                (w * angle.cos(), h * angle.sin())
+            }
+            6 => {
+                let total = f64::from(self.total_period());
+                if total <= 0.0 {
+                    return (0.0, 0.0);
+                }
+                time = time.rem_euclid(total) - f64::from(node.start_time);
+                let progress = ((time - f64::from(node.move_delay)) / period).clamp(0.0, 1.0);
+                (
+                    lerp(0.0, w, progress) + f64::from(node.start_pos.0),
+                    lerp(0.0, h, progress) + f64::from(node.start_pos.1),
+                )
+            }
+            7 | 8 => {
+                let half = (f64::from(node.move_delay) + period) * 2.0;
+                time = time.rem_euclid(half);
+                let back = time >= half / 2.0;
+                if back {
+                    time -= half / 2.0;
+                }
+                let mut progress = ((time - f64::from(node.move_delay)) / period).clamp(0.0, 1.0);
+                if back {
+                    progress = 1.0 - progress;
+                }
+                (w * progress, h * progress)
+            }
+            _ => (0.0, 0.0),
+        };
+        (dx as f32, dy as f32)
+    }
+
+    /// `time_ms`에서의 알파(원본 `GetMovingObjPos`의 `View.Alpha`).
+    ///
+    /// 편도(`moveType == 6`)만 처음·끝에서 페이드한다. 나머지는 255다.
+    #[must_use]
+    pub fn alpha(&self, time_ms: u32) -> u8 {
+        if self.move_type != 6 {
+            return 255;
+        }
+        let Some(node) = self.current_node(i64::from(time_ms)) else {
+            return 255;
+        };
+        let total = i64::from(self.total_period());
+        if total <= 0 || node.move_p <= 0 {
+            return 255;
+        }
+        let time = f64::from(time_ms).rem_euclid(total as f64) - f64::from(node.start_time);
+        let fade = (f64::from(node.move_p) * 0.1).min(300.0);
+        if fade <= 0.0 {
+            return 255;
+        }
+        let delay = f64::from(node.move_delay);
+        let progress = if node.is_first() && time <= delay + fade {
+            ((time - delay) / fade).clamp(0.0, 1.0)
+        } else if node.is_last && time >= delay + f64::from(node.move_p) - fade {
+            ((delay + f64::from(node.move_p) - time) / fade).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        (255.0 * progress).round().clamp(0.0, 255.0) as u8
+    }
+
+    /// `time_ms`에서의 좌우 뒤집힘(원본 `moveType == 8`의 `View.Flip`).
+    #[must_use]
+    pub fn flip(&self, time_ms: u32, base: bool) -> bool {
+        if self.move_type != 8 {
+            return base;
+        }
+        let Some(node) = self.current_node(i64::from(time_ms)) else {
+            return base;
+        };
+        let half = (f64::from(node.move_delay) + f64::from(node.move_p)) * 2.0;
+        if half <= 0.0 {
+            return base;
+        }
+        let back = f64::from(time_ms).rem_euclid(half) >= half / 2.0;
+        if back { !base } else { base }
+    }
+}
+
 /// 오브젝트 하나(원본 `ObjItem`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Obj {
@@ -343,7 +580,7 @@ impl Obj {
 mod tests {
     use wcr_wz::WzNode;
 
-    use super::{Back, Obj, Tile, TileMode};
+    use super::{Back, Obj, ObjMotion, Tile, TileMode};
 
     #[test]
     fn tile_mode_follows_upstream_type_table() {
@@ -399,6 +636,88 @@ mod tests {
         broken.push(WzNode::int("ani", 9));
         broken.push(WzNode::string("no", "1"));
         assert_eq!(Back::from_node(&broken, 0).sprite_key(), None);
+    }
+
+    #[test]
+    fn obj_motion_reads_move_nodes_and_offsets() {
+        // 원본 `ObjItem.LoadFromNode`는 프레임 0 노드에서 moveType/moveNode를 읽는다.
+        let mut frame = WzNode::directory("0");
+        frame.push(WzNode::int("moveType", 7));
+        frame.push(WzNode::int("moveR", 3));
+        let mut move_node = WzNode::directory("moveNode");
+        let mut first = WzNode::directory("0");
+        first.push(WzNode::int("moveW", 20));
+        first.push(WzNode::int("moveH", 0));
+        first.push(WzNode::int("moveP", 1000));
+        first.push(WzNode::int("moveDelay", 250));
+        move_node.push(first);
+        frame.push(move_node);
+        let motion = ObjMotion::from_node(&frame).expect("이동 정보");
+        assert_eq!(motion.move_type, 7);
+        assert_eq!(motion.move_r, 3);
+        assert_eq!(motion.total_period(), 1250);
+        assert_eq!(motion.nodes[0].total_period(), 1250);
+        assert!(motion.nodes[0].is_first() && motion.nodes[0].is_last);
+
+        // 왕복: 대기 250ms 동안 0, 이동 끝(1250ms)에 20, 되돌아온 끝(2250ms)에 0.
+        assert!((motion.offset(0).0 - 0.0).abs() < 1e-3);
+        assert!(
+            (motion.offset(1_250).0 - 20.0).abs() < 1e-3,
+            "{:?}",
+            motion.offset(1_250)
+        );
+        // 되돌아오는 중(2250ms)에는 1/4쯤 남고, 주기 끝(2500ms)에 0으로 돌아온다.
+        assert!(
+            (motion.offset(2_250).0 - 5.0).abs() < 1e-3,
+            "{:?}",
+            motion.offset(2_250)
+        );
+        assert!((motion.offset(2_500).0 - 0.0).abs() < 1e-3);
+        assert_eq!(motion.alpha(0), 255);
+        assert!(!motion.flip(0, false));
+
+        // moveType 8은 되돌아올 때 뒤집힌다.
+        let mut frame8 = WzNode::directory("0");
+        frame8.push(WzNode::int("moveType", 8));
+        let mut move_node8 = WzNode::directory("moveNode");
+        let mut leg = WzNode::directory("0");
+        leg.push(WzNode::int("moveW", 10));
+        leg.push(WzNode::int("moveP", 1000));
+        move_node8.push(leg);
+        frame8.push(move_node8);
+        let motion8 = ObjMotion::from_node(&frame8).expect("이동 정보");
+        assert!(!motion8.flip(100, false));
+        assert!(motion8.flip(1_100, false));
+
+        // moveType 6은 처음에 알파가 0에서 올라온다.
+        let mut frame6 = WzNode::directory("0");
+        frame6.push(WzNode::int("moveType", 6));
+        let mut move_node6 = WzNode::directory("moveNode");
+        let mut one_way = WzNode::directory("0");
+        one_way.push(WzNode::int("moveW", 30));
+        one_way.push(WzNode::int("moveP", 2000));
+        one_way.push(WzNode::int("moveDelay", 100));
+        move_node6.push(one_way);
+        frame6.push(move_node6);
+        let motion6 = ObjMotion::from_node(&frame6).expect("이동 정보");
+        assert_eq!(motion6.alpha(0), 0);
+        assert_eq!(motion6.alpha(300), 255);
+        // 주기(대기 100 + 이동 2000) 끝에서 거의 30에 닿고, 다음 주기 시작에서 0으로 돌아간다.
+        assert!(
+            motion6.offset(2_099).0 > 28.0,
+            "{:?}",
+            motion6.offset(2_099)
+        );
+        assert_eq!(motion6.offset(2_100).0, 0.0);
+    }
+
+    #[test]
+    fn obj_motion_absent_without_move_type() {
+        let frame = WzNode::directory("0");
+        assert!(ObjMotion::from_node(&frame).is_none());
+        let mut still = WzNode::directory("0");
+        still.push(WzNode::int("moveType", 0));
+        assert!(ObjMotion::from_node(&still).is_none());
     }
 
     #[test]
