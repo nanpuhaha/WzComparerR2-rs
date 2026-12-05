@@ -2524,6 +2524,286 @@ fn build_map_slice2_strings() -> Vec<u8> {
     builder.finish()
 }
 
+// ---------------------------------------------------------------------------
+// MapRender Slice 3 픽스처 — 이어진 발판·사다리·움직이는 몹·스킬 미리보기
+// ---------------------------------------------------------------------------
+
+/// Slice 3 몹의 `move` 프레임(6×6, 빨강).
+const MAP_SLICE3_MOVE_PIXELS: [u8; 6 * 6 * 4] = solid_6x6([230, 60, 60, 255]);
+/// Slice 3 몹의 `jump` 프레임(6×6, 파랑).
+const MAP_SLICE3_JUMP_PIXELS: [u8; 6 * 6 * 4] = solid_6x6([60, 90, 230, 255]);
+/// Slice 3 미리보기 스킬 그림(8×8, 초록).
+const MAP_SLICE3_SKILL_PIXELS: [u8; 8 * 8 * 4] = solid_8x8([50, 210, 80, 255]);
+
+/// MapRender **Slice 3** UI·골든 테스트용 합성 `Map.wz`(PKG1/KMS) 바이트.
+///
+/// Slice 3가 다루는 것만 담는다:
+///
+/// ```text
+/// Map/Map2/100000002.img   info(0,0,200,120) · 0(tile) · foothold 사슬 3개 + 벽 1
+///                          · ladderRope(x=100, y=20..80) · life(몹 rx0/rx1, NPC)
+/// Mob/0100100.img          stand/0 · move/0 · jump/0
+/// Npc/9010000.img          stand/0 (_inlink)
+/// Skill/50000.img          summon/0 — 미리보기용
+/// Tile/tsA.img             bsc/0 (10×10)
+/// ```
+///
+/// 발판: `1`(0,80)-(60,80) ↔ `2`(60,80)-(120,80) ↔ `3`(120,80)-(180,60), 벽 `4`(200,80)-(200,40).
+#[must_use]
+pub fn sample_maprender_slice3_bytes() -> Vec<u8> {
+    let map = build_map_slice3_image();
+    let mob = build_map_slice3_mob();
+    let npc = build_map_slice2_inlinked_npc();
+    let tile = build_map_tile_image();
+    let skill = build_map_slice3_skill();
+
+    let entries = vec![
+        Spec::Dir {
+            name: "Map",
+            children: vec![Spec::Dir {
+                name: "Map2",
+                children: vec![Spec::Image {
+                    name: "100000002.img",
+                    utf16_name: false,
+                    name_by_offset: false,
+                    payload: &map,
+                }],
+            }],
+        },
+        Spec::Dir {
+            name: "Mob",
+            children: vec![Spec::Image {
+                name: "0100100.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &mob,
+            }],
+        },
+        Spec::Dir {
+            name: "Npc",
+            children: vec![Spec::Image {
+                name: "9010000.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &npc,
+            }],
+        },
+        Spec::Dir {
+            name: "Skill",
+            children: vec![Spec::Image {
+                name: "50000.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &skill,
+            }],
+        },
+        Spec::Dir {
+            name: "Tile",
+            children: vec![Spec::Image {
+                name: "tsA.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &tile,
+            }],
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_map_slice3_image() -> Vec<u8> {
+    let foothold = |x1: i32, y1: i32, x2: i32, y2: i32, prev: i32, next: i32| {
+        ImgValue::Object(vec![
+            ("x1", ImgValue::Int(x1)),
+            ("y1", ImgValue::Int(y1)),
+            ("x2", ImgValue::Int(x2)),
+            ("y2", ImgValue::Int(y2)),
+            ("prev", ImgValue::Int(prev)),
+            ("next", ImgValue::Int(next)),
+        ])
+    };
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("VRLeft", ImgValue::Int(0)),
+                ("VRTop", ImgValue::Int(0)),
+                ("VRRight", ImgValue::Int(200)),
+                ("VRBottom", ImgValue::Int(120)),
+            ]),
+        ),
+        (
+            "0",
+            ImgValue::Object(vec![
+                (
+                    "info",
+                    ImgValue::Object(vec![("tS", ImgValue::String("tsA"))]),
+                ),
+                (
+                    "tile",
+                    ImgValue::Object(vec![(
+                        "0",
+                        ImgValue::Object(vec![
+                            ("x", ImgValue::Int(0)),
+                            ("y", ImgValue::Int(0)),
+                            ("u", ImgValue::String("bsc")),
+                            ("no", ImgValue::Int(0)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        ),
+        (
+            "foothold",
+            ImgValue::Object(vec![
+                (
+                    "0",
+                    ImgValue::Object(vec![(
+                        "0",
+                        ImgValue::Object(vec![
+                            ("1", foothold(0, 80, 60, 80, 0, 2)),
+                            ("2", foothold(60, 80, 120, 80, 1, 3)),
+                            ("3", foothold(120, 80, 180, 60, 2, 0)),
+                        ]),
+                    )]),
+                ),
+                (
+                    "1",
+                    ImgValue::Object(vec![(
+                        "0",
+                        ImgValue::Object(vec![("4", foothold(200, 80, 200, 40, 0, 0))]),
+                    )]),
+                ),
+            ]),
+        ),
+        (
+            "ladderRope",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![
+                    ("x", ImgValue::Int(100)),
+                    ("y1", ImgValue::Int(20)),
+                    ("y2", ImgValue::Int(80)),
+                    ("l", ImgValue::Int(1)),
+                    ("uf", ImgValue::Int(1)),
+                    ("page", ImgValue::Int(0)),
+                ]),
+            )]),
+        ),
+        (
+            "life",
+            ImgValue::Object(vec![
+                (
+                    "0",
+                    ImgValue::Object(vec![
+                        ("type", ImgValue::String("m")),
+                        ("id", ImgValue::String("100100")),
+                        ("x", ImgValue::Int(30)),
+                        ("y", ImgValue::Int(70)),
+                        ("fh", ImgValue::Int(1)),
+                        ("cy", ImgValue::Int(80)),
+                        ("rx0", ImgValue::Int(10)),
+                        ("rx1", ImgValue::Int(170)),
+                    ]),
+                ),
+                (
+                    "1",
+                    ImgValue::Object(vec![
+                        ("type", ImgValue::String("n")),
+                        ("id", ImgValue::Int(9_010_000)),
+                        ("x", ImgValue::Int(170)),
+                        ("y", ImgValue::Int(60)),
+                        ("fh", ImgValue::Int(3)),
+                        ("cy", ImgValue::Int(60)),
+                    ]),
+                ),
+            ]),
+        ),
+    ]);
+    builder.finish()
+}
+
+fn build_map_slice3_mob() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "stand",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::CanvasWithChildren {
+                    width: 6,
+                    height: 6,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_MOB_PIXELS,
+                    children: vec![
+                        ("origin", ImgValue::Vector(3, 6)),
+                        ("delay", ImgValue::Int(180)),
+                    ],
+                },
+            )]),
+        ),
+        (
+            "move",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::CanvasWithChildren {
+                    width: 6,
+                    height: 6,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_SLICE3_MOVE_PIXELS,
+                    children: vec![
+                        ("origin", ImgValue::Vector(3, 6)),
+                        ("delay", ImgValue::Int(120)),
+                    ],
+                },
+            )]),
+        ),
+        (
+            "jump",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::CanvasWithChildren {
+                    width: 6,
+                    height: 6,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_SLICE3_JUMP_PIXELS,
+                    children: vec![
+                        ("origin", ImgValue::Vector(3, 6)),
+                        ("delay", ImgValue::Int(120)),
+                    ],
+                },
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
+fn build_map_slice3_skill() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "summon",
+        ImgValue::Object(vec![(
+            "0",
+            ImgValue::CanvasWithChildren {
+                width: 8,
+                height: 8,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &MAP_SLICE3_SKILL_PIXELS,
+                children: vec![("origin", ImgValue::Vector(4, 8))],
+            },
+        )]),
+    )]);
+    builder.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MS_FILE_NAME, WZ_FILE_NAME, sample_ms_bytes, sample_wz_bytes};

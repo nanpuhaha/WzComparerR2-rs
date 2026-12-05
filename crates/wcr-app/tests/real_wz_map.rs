@@ -347,3 +347,132 @@ fn real_map_slice2_life_reactor_minimap_and_screen_mode() {
         "포탈 안내가 있어야 한다"
     );
 }
+
+/// MapRender Slice 3 실데이터 검증 — 발판 그래프·몹 AI·사다리·전체 맵 캡처(MAP-07/13/14).
+///
+/// 헤네시스(`100000000.img`)의 실제 발판 사슬로 몹 AI를 결정적으로 돌리고, 발판·사다리·경계를
+/// 집계한 뒤 전체 맵 PNG를 만든다. 로컬 자산에 `Mob` 세트가 없으면 그림은 `missing`이지만
+/// AI·그래프·캡처는 데이터만으로 검증된다.
+#[test]
+#[ignore = "실제 게임 자산이 필요하다(WCR_REAL_WZ_DIR)"]
+fn real_map_slice3_foothold_ai_and_full_capture() {
+    let Some(root) = real_root() else {
+        println!("WCR_REAL_WZ_DIR 없음 — 건너뛴다");
+        return;
+    };
+    let map_dir = root.join("Map");
+    let mut state = AppState::empty();
+    state.open_path(&map_dir).expect("Map 폴더 열기");
+    let Some(path) = path_for(&state, "Map/Map1/100000000.img") else {
+        println!("헤네시스를 찾지 못했다 — 건너뛴다");
+        return;
+    };
+    state.selected = Some(path);
+    let context = egui::Context::default();
+    state.maprender.options.show_footholds = true;
+    state.maprender.options.show_ladders = true;
+    state.refresh_maprender(&context, (960.0, 600.0));
+
+    let Some(data) = state.maprender.data.as_ref() else {
+        panic!("헤네시스 데이터 없음");
+    };
+    let graph = wcr_core::map::FootholdGraph::build(&data.footholds);
+    let ropes = data.ladder_ropes.clone();
+    let bounds = data.bounds();
+    let walls = graph
+        .group_indices()
+        .flat_map(|group| graph.group_members(group).to_vec())
+        .filter(|index| graph.get(*index).is_some_and(|fh| fh.is_wall()))
+        .count();
+    let linked = (0..graph.len())
+        .filter(|index| graph.next_of(*index).is_some())
+        .count();
+    println!(
+        "발판 그래프: 그룹 {} · 발판 {} · 벽 {} · next 연결 {} · 사다리 {} · 경계 {:?}",
+        graph.group_count(),
+        graph.len(),
+        walls,
+        linked,
+        ropes.len(),
+        graph.area()
+    );
+    assert!(graph.group_count() > 0, "발판 그룹이 없다");
+    assert!(!graph.is_empty(), "발판이 없다");
+
+    // 사다리 탑승/이동/하차(있을 때만).
+    if let Some((index, rope)) = ropes
+        .iter()
+        .enumerate()
+        .find(|(_, rope)| rope.length() > 20)
+    {
+        let ride = wcr_core::map::LadderRide::mount(
+            &ropes,
+            rope.x as f32 + 2.0,
+            (rope.top() + 5) as f32,
+            4.0,
+        )
+        .unwrap_or_else(|| panic!("사다리 {index}에 붙지 못했다"));
+        let mut ride = ride;
+        let exit = ride.climb(rope, 10_000.0);
+        println!(
+            "사다리: index={index} x={} y1={} y2={} → exit={exit:?} y={}",
+            rope.x, rope.y1, rope.y2, ride.y
+        );
+        assert_eq!(exit, wcr_core::map::LadderExit::Bottom);
+    } else {
+        println!("사다리 없음 — 탑승 검사 건너뜀");
+    }
+
+    // AI: 3초(90스텝) 결정적으로 진행하고, 결과 자세가 맵 경계 안인지 본다.
+    state.map_sim_reset();
+    for _ in 0..90 {
+        state.map_sim_step();
+    }
+    state.refresh_maprender(&context, (960.0, 600.0));
+    let poses = state.maprender.life_poses();
+    let mut outside = 0;
+    for (index, pose) in &poses {
+        let inside = pose.x >= bounds.left as f32 - 1.0
+            && pose.x <= bounds.right as f32 + 1.0
+            && pose.y >= bounds.top as f32 - 200.0
+            && pose.y <= bounds.bottom as f32 + 200.0;
+        if !inside {
+            println!("경계 밖 자세: life{index} {pose:?}");
+            outside += 1;
+        }
+    }
+    println!(
+        "AI: 스텝 {} · 몹/NPC {} · 걷는 중 {} · 경계 밖 {} · stats {:?}",
+        state.maprender.sim_steps,
+        poses.len(),
+        state.maprender.simulation_summary().1,
+        outside,
+        state.maprender.stats
+    );
+    assert_eq!(outside, 0, "AI 자세가 맵 밖으로 나갔다");
+
+    // 전체 맵 캡처 — 헤네시스 VR 5830×1764(1:1, 픽셀 상한 안).
+    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.verify-evidence/map");
+    std::fs::create_dir_all(&out_dir).ok();
+    state.export_dir = out_dir.clone();
+    match state.export_map_full_png() {
+        Ok(target) => {
+            let bytes = std::fs::read(&target).expect("캡처 읽기");
+            let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+            let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+            let copy = out_dir.join("henesys-full.png");
+            let _ = std::fs::copy(&target, &copy);
+            println!(
+                "전체 맵 캡처: {}×{} · {}바이트 → {}",
+                width,
+                height,
+                bytes.len(),
+                copy.display()
+            );
+            assert!(width > 0 && height > 0);
+            assert_eq!(width as i32, bounds.width().max(1));
+            assert_eq!(height as i32, bounds.height().max(1));
+        }
+        Err(error) => panic!("전체 맵 캡처 실패: {error}"),
+    }
+}
