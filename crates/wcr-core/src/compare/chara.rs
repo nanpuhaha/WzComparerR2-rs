@@ -605,12 +605,27 @@ pub fn skill_fields(skill: &Skill, level: i32) -> Vec<Field> {
 /// 스킬 두 개의 차이(같은 레벨에서 비교).
 #[must_use]
 pub fn diff_skill(old: &Skill, new: &Skill, level: i32, name: &str) -> CharaDiff {
+    diff_skill_levels(old, level, new, level, name)
+}
+
+/// 스킬 두 개의 차이(A·B 각자의 레벨에서 비교).
+///
+/// EasyComparer는 A·B를 따로 고정하므로, 한 문서 안 같은 스킬의 다른 레벨을 A/B로 잡으면
+/// 레벨에 따른 스탯·요약 차이를 보여 줘야 한다(`SnapshotModel::Skill`의 `level`).
+#[must_use]
+pub fn diff_skill_levels(
+    old: &Skill,
+    old_level: i32,
+    new: &Skill,
+    new_level: i32,
+    name: &str,
+) -> CharaDiff {
     diff_fields(
         CharaKind::Skill,
         new.id,
         name,
-        &skill_fields(old, level),
-        &skill_fields(new, level),
+        &skill_fields(old, old_level),
+        &skill_fields(new, new_level),
     )
 }
 

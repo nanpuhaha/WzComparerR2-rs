@@ -9,7 +9,7 @@
 
 use wcr_core::chara::{Gear, Item, Mob, Npc, Skill};
 use wcr_core::compare::chara::{
-    CharaDiff, CharaKind, diff_gear, diff_item, diff_mob, diff_npc, diff_skill,
+    CharaDiff, CharaKind, diff_gear, diff_item, diff_mob, diff_npc, diff_skill_levels,
 };
 
 use super::{CharaSimKind, CharaSimState, resolve_model_root};
@@ -173,15 +173,75 @@ pub fn diff(left: &Snapshot, right: &Snapshot) -> Result<CharaDiff, String> {
         (
             SnapshotModel::Skill {
                 skill: old,
-                level: _,
+                level: left_level,
             },
             SnapshotModel::Skill {
                 skill: new,
                 level: right_level,
             },
-        ) => Ok(diff_skill(old, new, *right_level, &right.name)),
+        ) => Ok(diff_skill_levels(
+            old,
+            *left_level,
+            new,
+            *right_level,
+            &right.name,
+        )),
         (SnapshotModel::Mob(old), SnapshotModel::Mob(new)) => Ok(diff_mob(old, new, &right.name)),
         (SnapshotModel::Npc(old), SnapshotModel::Npc(new)) => Ok(diff_npc(old, new, &right.name)),
         _ => Err("모델 종류가 맞지 않는다".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wcr_core::chara::Skill;
+    use wcr_core::compare::CharaKind;
+    use wcr_wz::WzNode;
+
+    use super::{Snapshot, SnapshotModel, diff};
+
+    /// `common/maxLevel`과 `level/1`~`level/10`(패드 10~100)이 있는 최소 스킬 노드.
+    fn skill_node() -> WzNode {
+        let mut root = WzNode::directory("1001002");
+        let mut common = WzNode::directory("common");
+        common.push(WzNode::int("maxLevel", 10));
+        root.push(common);
+        let mut level = WzNode::directory("level");
+        for index in 1..=10 {
+            let mut entry = WzNode::directory(index.to_string());
+            entry.push(WzNode::int("pad", index * 10));
+            level.push(entry);
+        }
+        root.push(level);
+        root
+    }
+
+    fn snapshot(level: i32) -> Snapshot {
+        let skill = Skill::from_node(1_001_002, &skill_node());
+        Snapshot {
+            kind: CharaKind::Skill,
+            id: skill.id,
+            name: "테스트 스킬".to_owned(),
+            source: "100.img/skill/1001002".to_owned(),
+            model: SnapshotModel::Skill { skill, level },
+        }
+    }
+
+    /// A·B가 같은 스킬이라도 **각자의 레벨**로 비교해야 한다(Minor 3).
+    #[test]
+    fn skill_diff_uses_each_side_level() {
+        let first = diff(&snapshot(1), &snapshot(10)).expect("스킬 비교");
+        let pad = first.find("pad").expect("pad 차이");
+        assert_eq!(pad.old.as_deref(), Some("10"));
+        assert_eq!(pad.new.as_deref(), Some("100"));
+        assert_eq!(
+            pad.kind,
+            wcr_core::compare::ChangeKind::Increased,
+            "레벨이 다르면 스탯 차이가 보여야 한다: {first:?}"
+        );
+
+        // 같은 레벨이면 차이가 없다.
+        let same = diff(&snapshot(10), &snapshot(10)).expect("스킬 비교");
+        assert!(same.is_empty(), "같은 레벨인데 차이가 있다: {same:?}");
     }
 }

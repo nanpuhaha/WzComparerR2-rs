@@ -477,6 +477,9 @@ fn compare_and_batch_tabs_warn_when_the_korean_font_is_missing() {
     let missing = "시스템에 한글 폰트가 없다";
 
     let (mut easy_state, _fixture) = gear_pair_state();
+    // 탭이 `ensure_font`를 부른다(Minor 4) — 먼저 한 번 돌려 두고 오류를 넣는다
+    // (환경 폰트 유무와 무관하게, 그리고 탭이 다시 읽어 덮어쓰지 않게).
+    easy_state.charsim.ensure_font();
     easy_state.charsim.font_error = Some(missing.to_owned());
     let mut easy = Harness::builder()
         .with_size(egui::vec2(900.0, 700.0))
@@ -492,6 +495,26 @@ fn compare_and_batch_tabs_warn_when_the_korean_font_is_missing() {
         ))
         .is_some(),
         "비교 탭에 폰트 경고가 없다"
+    );
+    assert!(
+        easy.state().charsim.font_checked(),
+        "비교 탭이 A/B를 고정하기 전에 폰트를 먼저 확인해야 한다"
+    );
+
+    // 아무 것도 넣지 않은 새 상태로도 탭이 폰트를 먼저 확인한다(Minor 4 — `tabs/batch.rs`와 같게).
+    let (fresh, _fixture) = gear_pair_state();
+    assert!(!fresh.charsim.font_checked());
+    let mut fresh = Harness::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::easycompare::show(ui, state),
+            fresh,
+        );
+    fresh.run();
+    assert!(
+        fresh.state().charsim.font_checked(),
+        "비교 탭이 폰트를 확인하지 않았다"
     );
 
     let (mut batch_state, _fixture) = gear_pair_state();
@@ -513,5 +536,54 @@ fn compare_and_batch_tabs_warn_when_the_korean_font_is_missing() {
             ))
             .is_some(),
         "배치 탭에 폰트 경고가 없다"
+    );
+}
+
+/// EXP-05 회귀: 스킬은 카테고리 이미지 안 `skill/<ID>`(2단계)에 있으므로 일괄 내보내기가 그
+/// 경로를 따라가야 한다. 예전에는 1단계 숫자 자식만 봐서 카드를 0장 저장했다(리뷰 Major 1).
+#[test]
+fn batch_export_writes_pngs_for_every_skill() {
+    let (fixture, path) = Fixture::new("Skill.wz", &testkit::sample_skill_cross_wz_bytes());
+    fixture.write(
+        "String/String.wz",
+        &testkit::sample_string_skill_cross_wz_bytes(),
+    );
+    let output = fixture.join("skill-out");
+    let session = BatchSession::spawn(BatchRequest {
+        document: path,
+        folder: String::new(),
+        filter: BatchFilter::Skill,
+        output: output.clone(),
+        max_items: 10,
+    })
+    .expect("배치 시작");
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut done = None;
+    while Instant::now() < deadline {
+        if let Some(result) = session.poll() {
+            done = Some(result);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let done = done.expect("배치가 끝나지 않았다").expect("배치 실패");
+    assert!(done.written >= 2, "저장 {}건 ({done:?})", done.written);
+    assert_eq!(done.error_count, 0, "오류: {:?}", done.errors);
+    assert!(done.skipped <= 1, "건너뜀: {}", done.skipped);
+
+    let mut pngs = 0;
+    for folder in [output.join("skill"), output.clone()] {
+        if let Ok(entries) = std::fs::read_dir(&folder) {
+            pngs += entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "png"))
+                .count();
+        }
+    }
+    assert!(
+        pngs >= 2,
+        "PNG가 없다 (찾은 수: {pngs}, 폴더: {})",
+        output.display()
     );
 }

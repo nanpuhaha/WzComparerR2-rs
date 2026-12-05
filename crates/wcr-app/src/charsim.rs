@@ -492,6 +492,12 @@ impl CharaSimState {
             .collect()
     }
 
+    /// 폰트를 이미 확인했는가(진단 — 탭이 `ensure_font`를 먼저 부르는지 테스트가 본다).
+    #[must_use]
+    pub const fn font_checked(&self) -> bool {
+        self.font_checked
+    }
+
     /// 폰트를 한 번만 찾는다.
     pub fn ensure_font(&mut self) {
         if self.font_checked {

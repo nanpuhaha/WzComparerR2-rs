@@ -88,10 +88,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             state.batch.status = "취소를 요청했다 — 지금 이미지가 끝나면 멈춘다".to_owned();
         }
     } else {
-        let (_, total, written, errors) = state.batch.progress;
+        let (processed, total, written, errors) = state.batch.progress;
         if total > 0 {
+            // 취소·`max_items` 상한으로 멈춰도 남은 이미지를 처리한 것으로 보이지 않게 실제 수를 쓴다.
             ui.label(format!(
-                "마지막 작업: 처리 {total}/{total} · 저장 {written} · 오류 {errors}"
+                "마지막 작업: 처리 {processed}/{total} · 저장 {written} · 오류 {errors}"
             ));
         }
     }

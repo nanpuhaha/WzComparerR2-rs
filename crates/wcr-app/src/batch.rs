@@ -316,15 +316,13 @@ fn run_worker(
             let path = if inner.is_empty() {
                 image_path.clone()
             } else {
-                let index = document.open_image_for(image_path).ok().and_then(|image| {
-                    image
-                        .root
-                        .children
-                        .iter()
-                        .position(|child| child.name == inner)
-                });
-                match index {
-                    Some(index) => image_path.join(index, inner.clone()),
+                // 후보는 이미지 안쪽 **다단계** 이름 경로다(`skill/1001002`).
+                let joined = document
+                    .open_image_for(image_path)
+                    .ok()
+                    .and_then(|image| join_inner(image_path, &image.root, &inner));
+                match joined {
+                    Some(path) => path,
                     None => continue,
                 }
             };
@@ -393,6 +391,8 @@ fn push_error(errors: &mut Vec<String>, count: &mut usize, message: String) {
 /// 이미지 안에서 모델이 될 수 있는 안쪽 경로들(빈 문자열 = 이미지 루트).
 ///
 /// 실제 `Item/Etc/Etc.wz`는 분류 이미지(`0200.img`) **안쪽 노드**가 아이템이다(progress CHR-02).
+/// 스킬은 한 단계 더 들어간다 — `Skill/100.img`의 `skill/<ID>`가 모델이라 후보가
+/// `skill/1001002` 같은 두 마디 경로가 된다(EXP-05).
 fn model_candidates(
     document: &mut Document,
     image_path: &NodePath,
@@ -406,14 +406,50 @@ fn model_candidates(
     if resolve_model_root(area, &image.root, image_name, "").is_some() {
         return candidates;
     }
+    if area == CharaSimKind::Skill
+        && let Some(skills) = image.root.find(SKILL_FOLDER)
+    {
+        let found: Vec<String> = skills
+            .children
+            .iter()
+            .filter(|child| numeric_name(&child.name))
+            .map(|child| format!("{SKILL_FOLDER}/{}", child.name))
+            .collect();
+        if !found.is_empty() {
+            return found;
+        }
+    }
     for child in &image.root.children {
-        let stem = child.name.strip_suffix(".img").unwrap_or(&child.name);
-        let digits = stem.strip_prefix('-').unwrap_or(stem);
-        if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        if numeric_name(&child.name) {
             candidates.push(child.name.clone());
         }
     }
     candidates
+}
+
+/// 스킬 모델이 들어 있는 이미지 안 폴더 이름(`100.img/skill/1001002`).
+const SKILL_FOLDER: &str = "skill";
+
+/// 이름이 숫자(또는 `숫자.img`, 음수)인가 — 모델 노드 이름 규약.
+fn numeric_name(name: &str) -> bool {
+    let stem = name.strip_suffix(".img").unwrap_or(name);
+    let digits = stem.strip_prefix('-').unwrap_or(stem);
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// 이미지 안쪽 이름 경로(`skill/1001002`)를 문서 경로로 잇는다(색인까지 담는다).
+fn join_inner(base: &NodePath, root: &WzNode, inner: &str) -> Option<NodePath> {
+    let mut node = root;
+    let mut path = base.clone();
+    for component in inner.split('/').filter(|part| !part.is_empty()) {
+        let index = node
+            .children
+            .iter()
+            .position(|child| child.name == component)?;
+        node = &node.children[index];
+        path = path.join(index, node.name.clone());
+    }
+    Some(path)
 }
 
 /// 카드를 PNG로 저장한다(이름이 겹치면 `-2`).

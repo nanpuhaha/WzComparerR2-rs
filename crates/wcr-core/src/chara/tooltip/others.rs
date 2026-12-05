@@ -66,7 +66,10 @@ pub fn skill_card(
 
 /// 다른 스킬 참조(`#[스킬ID]속성`)까지 푸는 스킬 카드(원본 `SourceWzNode` + `SkillPropertyResolver`).
 ///
-/// `cross`는 참조 스킬의 **속성 식**을 돌려주는 해석기다. 원본처럼 지금 레벨로 계산한다.
+/// `cross`는 참조 스킬의 **속성 식**을 돌려주는 해석기다. 원본처럼 다른 스킬 참조는 그 스킬의
+/// **마스터 레벨**로, 자기 참조(`#[자기ID]속성`)만 지금 레벨로 계산해 `cross`에 넣어 두어야 한다
+/// (앱 층의 `CrossSkills` — `da65d46`). 이 함수는 받은 식을 그대로 쓴다(어느 레벨로 풀지는
+/// 해석기가 정한다).
 #[must_use]
 pub fn skill_card_with_cross(
     skill: &Skill,

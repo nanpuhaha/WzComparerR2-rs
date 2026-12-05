@@ -15,7 +15,7 @@ pub mod chara;
 
 pub use chara::{
     ChangeKind, CharaDiff, CharaKind, DiffCounts, Field, FieldChange, diff_fields, diff_gear,
-    diff_item, diff_mob, diff_npc, diff_skill,
+    diff_item, diff_mob, diff_npc, diff_skill, diff_skill_levels,
 };
 
 use wcr_wz::{WzNode, WzValue};
