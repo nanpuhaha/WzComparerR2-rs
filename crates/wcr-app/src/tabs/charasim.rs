@@ -75,6 +75,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         });
     }
     ui.label(format!("이름: {title}"));
+    if state.charsim.cross_refs > 0 {
+        ui.weak(format!(
+            "다른 스킬 참조 {}개를 이 문서에서 풀었다",
+            state.charsim.cross_refs
+        ));
+    }
 
     ui.horizontal(|ui| {
         if ui.button("PNG로 저장").clicked()

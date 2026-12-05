@@ -1,0 +1,432 @@
+//! CharaSim Slice 3 통합 테스트 — EasyComparer(CHR-11)·일괄 내보내기(EXP-04/05)·카탈로그.
+//!
+//! * EasyComparer 탭은 실제 `egui_kittest`로 버튼을 눌러 A/B를 고정하고, 차이 목록이 화면에
+//!   나오며 PNG 저장이 파일을 만드는지 본다.
+//! * 일괄 내보내기는 진짜 워커 스레드를 돌려 파일이 만들어지는지 본다(UI 없이 진행률·오류).
+//! * 카탈로그는 문자열 사전에서 이름을 찾아 트리로 점프하는지 본다.
+//! * 교차 스킬 참조(`#[스킬ID]속성`)는 실제 문서 경로(`Skill/100.img/skill/...`)로 푼다.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use egui_kittest::Harness;
+use kittest::Queryable as _;
+use wcr_app::batch::BatchRequest;
+use wcr_app::{
+    AppState, BatchFilter, BatchSession, CatalogKind, CharaSimKind, CompareSide, NodePath,
+};
+use wcr_wz::testkit;
+
+struct Fixture {
+    dir: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str, bytes: &[u8]) -> (Self, PathBuf) {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("wcr-slice3-{}-{sequence}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("임시 폴더");
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("픽스처 쓰기");
+        (Self { dir }, path)
+    }
+
+    fn write(&self, relative: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.dir.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("상위 폴더");
+        }
+        std::fs::write(&path, bytes).expect("추가 픽스처 쓰기");
+        path
+    }
+
+    fn join(&self, relative: &str) -> PathBuf {
+        self.dir.join(relative)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+fn expand_everything(state: &mut AppState) {
+    state.expand_all();
+    state.ensure_tree_rows();
+    let images: Vec<NodePath> = state
+        .tree
+        .rows()
+        .iter()
+        .filter(|row| {
+            state
+                .document()
+                .is_some_and(|document| document.is_image_node(&row.path))
+        })
+        .map(|row| row.path.clone())
+        .collect();
+    for path in images {
+        state.toggle(&path);
+    }
+    while state.ensure_expanded_images() {}
+    state.expand_all();
+    state.ensure_tree_rows();
+}
+
+fn find_row(state: &AppState, name: &str) -> NodePath {
+    state
+        .tree
+        .rows()
+        .iter()
+        .find(|row| row.label == name)
+        .unwrap_or_else(|| panic!("{name} 행이 없다"))
+        .path
+        .clone()
+}
+
+fn wait_for_linker(state: &mut AppState, path: &std::path::Path) {
+    state.charsim.ensure_linker(path);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while state.charsim.linker_loading() && Instant::now() < deadline {
+        state.charsim.poll_linker();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// 두 버전 장비 픽스처(`Cap.wz` + `String/String.wz`)를 연 상태.
+fn gear_pair_state() -> (AppState, Fixture) {
+    let (fixture, path) = Fixture::new("Cap.wz", &testkit::sample_gear_pair_wz_bytes());
+    fixture.write("String/String.wz", &testkit::sample_string_eqp_wz_bytes());
+    let mut state = AppState::empty();
+    state.open_path(&path).expect("픽스처 열기");
+    expand_everything(&mut state);
+    wait_for_linker(&mut state, &path);
+    (state, fixture)
+}
+
+fn easycompare_harness(state: AppState) -> Harness<'static, AppState> {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 900.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::easycompare::show(ui, state),
+            state,
+        );
+    harness.run();
+    harness
+}
+
+#[test]
+fn easycompare_captures_two_versions_and_shows_the_diff() {
+    let (mut state, _fixture) = gear_pair_state();
+    let old = find_row(&state, "01002000.img");
+    state.select(&old);
+    state.compare_capture(CompareSide::Left).expect("A 고정");
+    let new = find_row(&state, "01002010.img");
+    state.select(&new);
+    state.compare_capture(CompareSide::Right).expect("B 고정");
+
+    let mut harness = easycompare_harness(state);
+    harness.run();
+
+    // 화면: 차이 목록과 패널이 있다.
+    assert!(
+        harness.query_by_label("~ 공격력: 7 → 9 (+2)").is_some(),
+        "증가 줄이 화면에 없다"
+    );
+    assert!(
+        harness.query_by_label("~ STR: 3 → 5 (+2)").is_some(),
+        "STR 증가 줄이 화면에 없다"
+    );
+    assert!(
+        harness.query_by_label("~ tuc: 7 → 6 (-1)").is_some(),
+        "감소 줄이 화면에 없다"
+    );
+
+    let state = harness.state();
+    let diff = state.easycompare.diff.as_ref().expect("차이");
+    assert_eq!(diff.kind, wcr_core::compare::CharaKind::Gear);
+    assert_eq!(
+        diff.find("incPAD").map(|field| field.kind),
+        Some(wcr_core::compare::ChangeKind::Increased)
+    );
+    let preview = state.easycompare.preview.as_ref().expect("패널");
+    assert!(preview.width > 0 && preview.height > 0);
+
+    // PNG 저장은 파일을 만든다.
+    let mut state = harness.into_state();
+    let target = state.export_compare_png().expect("비교 PNG 저장");
+    assert!(target.is_file(), "{}가 없다", target.display());
+}
+
+#[test]
+fn easycompare_buttons_are_labelled_and_clear_works() {
+    let (mut state, _fixture) = gear_pair_state();
+    let old = find_row(&state, "01002000.img");
+    state.select(&old);
+    let mut harness = easycompare_harness(state);
+    harness.run();
+
+    harness.get_by_label("A(구버전)로 고정").click();
+    harness.run();
+    assert!(
+        harness.state().easycompare.left.is_some(),
+        "A 버튼이 스냅샷을 만들지 않았다"
+    );
+    harness.get_by_label("A ↔ B").click();
+    harness.run();
+    assert!(
+        harness.state().easycompare.right.is_some(),
+        "A↔B가 오른쪽으로 옮기지 않았다"
+    );
+    harness.get_by_label("비교 비우기").click();
+    harness.run();
+    let state = harness.state();
+    assert!(state.easycompare.left.is_none() && state.easycompare.right.is_none());
+}
+
+#[test]
+fn catalog_lists_names_and_jumps_to_the_model_node() {
+    let (mut state, _fixture) = gear_pair_state();
+    state.set_catalog_kind(CatalogKind::Gear);
+    state.refresh_catalog();
+    assert!(
+        !state.catalog.entries.is_empty(),
+        "카탈로그가 비었다: {}",
+        state.catalog.status
+    );
+    assert!(
+        state
+            .catalog
+            .entries
+            .iter()
+            .any(|entry| entry.name == "빨간 모자" && entry.id == 1_002_000),
+        "빨간 모자가 없다: {:?}",
+        state.catalog.entries
+    );
+
+    state
+        .catalog_jump(CharaSimKind::Gear, 1_002_000)
+        .expect("트리 이동");
+    let selected = state.selected.clone().expect("선택");
+    assert!(
+        selected.key().contains("01002000.img"),
+        "01002000.img로 가지 않았다: {}",
+        selected.display()
+    );
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::catalog::show(ui, state),
+            state,
+        );
+    harness.run();
+    assert!(
+        harness.query_by_label("카탈로그 이름 필터").is_some(),
+        "이름 필터의 접근성 이름이 없다"
+    );
+    assert!(
+        harness.query_by_label("1002000 미리보기").is_some(),
+        "항목 미리보기 버튼이 없다"
+    );
+}
+
+#[test]
+fn batch_tab_widgets_are_labelled() {
+    let (state, _fixture) = gear_pair_state();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::batch::show(ui, state),
+            state,
+        );
+    harness.run();
+    for label in [
+        "내보낼 종류",
+        "내보낼 폴더 접두",
+        "최대 카드 수 입력",
+        "내보내기 시작",
+    ] {
+        assert!(
+            harness.query_by_label(label).is_some(),
+            "'{label}' 위젯의 접근성 이름이 없다"
+        );
+    }
+}
+
+#[test]
+fn catalog_locates_items_inside_category_images_and_skills_inside_skill_images() {
+    // 아이템 배포 구조: `0200.img/02000000`(분류 이미지 안쪽 노드).
+    let (fixture, path) = Fixture::new("Etc.wz", &testkit::sample_item_wz_bytes());
+    let document = wcr_app::Document::open(&path).expect("아이템 픽스처");
+    let located = wcr_app::catalog::locate(&document, CharaSimKind::Item, 2_000_000)
+        .expect("0200.img/02000000");
+    assert_eq!(located.name_path(), "0200.img/02000000");
+    let _ = fixture;
+
+    // 스킬 배포 구조: `100.img/skill/1001002`.
+    let (fixture, path) = Fixture::new("Skill.wz", &testkit::sample_skill_cross_wz_bytes());
+    let document = wcr_app::Document::open(&path).expect("스킬 픽스처");
+    let located = wcr_app::catalog::locate(&document, CharaSimKind::Skill, 1_001_002)
+        .expect("100.img/skill/1001002");
+    assert_eq!(located.name_path(), "100.img/skill/1001002");
+    // 없는 ID는 넘겨짚지 않는다.
+    assert!(wcr_app::catalog::locate(&document, CharaSimKind::Skill, 9_999_999).is_none());
+    let _ = fixture;
+}
+
+#[test]
+fn batch_export_writes_pngs_for_every_gear_and_reports_progress() {
+    let (fixture, path) = Fixture::new("Cap.wz", &testkit::sample_gear_pair_wz_bytes());
+    fixture.write("String/String.wz", &testkit::sample_string_eqp_wz_bytes());
+    let output = fixture.join("out");
+    let session = BatchSession::spawn(BatchRequest {
+        document: path,
+        folder: String::new(),
+        filter: BatchFilter::Gear,
+        output: output.clone(),
+        max_items: 10,
+    })
+    .expect("배치 시작");
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut done = None;
+    while Instant::now() < deadline {
+        if let Some(result) = session.poll() {
+            done = Some(result);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let done = done.expect("배치가 끝나지 않았다").expect("배치 실패");
+    assert!(done.written >= 2, "저장 {}건", done.written);
+    assert_eq!(done.error_count, 0, "오류: {:?}", done.errors);
+    let (processed, total, written, _) = session.progress().snapshot();
+    assert_eq!(processed, total);
+    assert_eq!(written, done.written);
+
+    let mut pngs = 0;
+    for folder in [
+        output.join("gear").join("gear"),
+        output.join("gear"),
+        output.clone(),
+    ] {
+        if let Ok(entries) = std::fs::read_dir(&folder) {
+            pngs += entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "png"))
+                .count();
+        }
+    }
+    assert!(
+        pngs >= 2,
+        "PNG가 없다 (찾은 수: {pngs}, 폴더: {})",
+        output.display()
+    );
+}
+
+#[test]
+fn batch_export_cancels_without_losing_written_files() {
+    let (fixture, path) = Fixture::new("Cap.wz", &testkit::sample_gear_pair_wz_bytes());
+    fixture.write("String/String.wz", &testkit::sample_string_eqp_wz_bytes());
+    let session = BatchSession::spawn(BatchRequest {
+        document: path,
+        folder: String::new(),
+        filter: BatchFilter::All,
+        output: fixture.join("cancel-out"),
+        max_items: 10,
+    })
+    .expect("배치 시작");
+    session.cancel();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut done = None;
+    while Instant::now() < deadline {
+        if let Some(result) = session.poll() {
+            done = Some(result);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let done = done.expect("취소가 끝나지 않았다").expect("배치 실패");
+    assert!(
+        done.cancelled || done.written >= 1,
+        "취소 결과가 이상하다: {done:?}"
+    );
+}
+
+#[test]
+fn cross_skill_reference_is_resolved_from_the_document() {
+    let (fixture, path) = Fixture::new("Skill.wz", &testkit::sample_skill_cross_wz_bytes());
+    fixture.write(
+        "String/String.wz",
+        &testkit::sample_string_skill_cross_wz_bytes(),
+    );
+    let mut state = AppState::empty();
+    state.open_path(&path).expect("스킬 픽스처 열기");
+    expand_everything(&mut state);
+    wait_for_linker(&mut state, &path);
+    let skill = find_row(&state, "1001003");
+    state.select(&skill);
+    let context = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        state.refresh_charsim(&context);
+        if let Some(preview) = state.charsim.preview.as_ref() {
+            assert!(
+                preview.plain.contains("공격력 5 증가"),
+                "참조가 풀리지 않았다:\n{}",
+                preview.plain
+            );
+            assert!(
+                !preview.plain.contains("[1001002]"),
+                "원문 참조가 남았다:\n{}",
+                preview.plain
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "카드가 나오지 않았다: {:?} / {:?}",
+            state.charsim.error,
+            state.charsim.linker_error
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(state.charsim.cross_refs, 1, "참조를 하나 풀어야 한다");
+}
+
+#[test]
+fn linked_mob_portrait_uses_the_linked_image() {
+    // `info/link`만 있는 몹은 연결된 몹의 그림을 써야 한다(원본 `Mob.CreateFromNode`).
+    let (fixture, path) = Fixture::new("Mob.wz", &testkit::sample_mob_link_wz_bytes());
+    let mut state = AppState::empty();
+    state.open_path(&path).expect("몹 픽스처 열기");
+    expand_everything(&mut state);
+    let mob = find_row(&state, "0100100.img");
+    state.select(&mob);
+    let context = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while state.charsim.preview.is_none() {
+        state.refresh_charsim(&context);
+        assert!(
+            Instant::now() < deadline,
+            "카드가 나오지 않았다: {:?}",
+            state.charsim.error
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let plain = state.charsim.preview.as_ref().expect("카드").plain.clone();
+    assert!(
+        plain.contains("[그림:"),
+        "연결된 몹의 그림이 카드에 없다:\n{plain}"
+    );
+    let _ = fixture;
+}

@@ -2,11 +2,24 @@
 //!
 //! `AppState`(1,500줄)에 섞여 있던 카드 조합 290줄을 여기로 옮겼다. 상태(`Document`)와
 //! 캐시(`CharaSimState`)를 따로 받으므로 `AppState`를 빌리지 않고도 검사할 수 있다.
+//!
+//! Slice 3에서 문서를 **다시 보는** 두 가지가 붙었다(원본 `SkillPropertyResolver`·
+//! `Mob.CreateFromNode`의 `linkNode`):
+//!
+//! * `#[스킬ID]속성` 참조 — 참조 스킬 노드를 열어 속성 식을 모은다([`cross_skills`]).
+//! * `info/link` 그림 — 연결된 몹/NPC 이미지의 그림을 쓴다([`linked_portrait`]).
+//!
+//! 둘 다 `Document`를 빌려야 하므로, 이미지 대여(`&WzImage`)는 **짧은 블록 안에서만** 유지한다.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use wcr_core::chara::potential::OptionRef;
+use wcr_core::chara::skill::Skill;
 use wcr_core::chara::tooltip::{GearCardSources, TooltipCard};
+use wcr_core::string_linker::SkillText;
+use wcr_core::summary::{ResolvedProperty, SkillPropertySource, referenced_skills};
+use wcr_wz::{WzImage, WzNode, WzValue};
 
 use super::{CharaSimKind, CharaSimState, resolve_model_root};
 use crate::Document;
@@ -35,7 +48,7 @@ pub(crate) fn build_card(
     }
 }
 
-fn build(
+pub(crate) fn build(
     document: &mut Document,
     charsim: &mut CharaSimState,
     path: &NodePath,
@@ -54,7 +67,6 @@ fn build(
         .image_ancestor(path)
         .ok_or_else(|| "이미지 노드가 아니다".to_owned())?;
     document.ensure_open(&image_path)?;
-    let image = document.open_image_for(path)?;
     let inner_path = inner.name_path();
     let image_name = image_path
         .last()
@@ -63,33 +75,31 @@ fn build(
     // 선택이 `info/price`처럼 깊어도 모델 이름(`01002000.img`)으로 종류를 확정한다.
     // 이렇게 해야 `Item.wz` 안의 장비 픽스처가 빈 아이템 카드로 가지 않는다.
     // (분류→모델 루트→재분류 순서는 [`resolve_model_root`]가 맡는다.)
-    let Some((kind, model_path, id)) =
-        resolve_model_root(area, &image.root, &image_name, &inner_path)
-    else {
-        return Err(format!(
-            "{}에서 {} 모델을 찾지 못했다 (선택: {}, 이미지 루트 '{}({}자식)', 안쪽 '{}')",
-            image_path.key(),
-            area.label(),
-            path.display(),
-            image.root.name,
-            image.root.children.len(),
-            inner_path
-        ));
-    };
-    let root = if model_path.is_empty() {
-        &image.root
-    } else {
-        image
-            .root
-            .find_path(&model_path)
-            .ok_or_else(|| format!("이미지 안에서 {model_path}를 찾지 못했다"))?
+    let (kind, model_path, id) = {
+        let image = document.open_image_for(path)?;
+        resolve_model_root(area, &image.root, &image_name, &inner_path).ok_or_else(|| {
+            format!(
+                "{}에서 {} 모델을 찾지 못했다 (선택: {}, 이미지 루트 '{}({}자식)', 안쪽 '{}')",
+                image_path.key(),
+                area.label(),
+                path.display(),
+                image.root.name,
+                image.root.children.len(),
+                inner_path
+            )
+        })?
     };
 
     match kind {
         CharaSimKind::Gear => {
-            let gear = wcr_core::chara::Gear::from_node(id, root)
-                .map_err(|error| format!("장비를 읽지 못했다: {error}"))?;
-            let icon = charsim.icon(document_path, root, image);
+            let (gear, icon) = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                let gear = wcr_core::chara::Gear::from_node(id, root)
+                    .map_err(|error| format!("장비를 읽지 못했다: {error}"))?;
+                let icon = charsim.icon(document_path, root, image);
+                (gear, icon)
+            };
             let req_level = gear.value(wcr_core::chara::GearPropType::ReqLevel);
             let mut potentials = Vec::new();
             for slot in &gear.option_slots {
@@ -119,9 +129,14 @@ fn build(
             ))
         }
         CharaSimKind::Item => {
-            let item = wcr_core::chara::Item::from_node(id, root)
-                .map_err(|error| format!("아이템을 읽지 못했다: {error}"))?;
-            let icon = charsim.icon(document_path, root, image);
+            let (item, icon) = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                let item = wcr_core::chara::Item::from_node(id, root)
+                    .map_err(|error| format!("아이템을 읽지 못했다: {error}"))?;
+                let icon = charsim.icon(document_path, root, image);
+                (item, icon)
+            };
             let title = charsim
                 .linker
                 .item(id)
@@ -134,16 +149,21 @@ fn build(
             ))
         }
         CharaSimKind::Skill => {
-            let skill = wcr_core::chara::Skill::from_node(id, root);
-            // `level_cap()`은 컴뱃오더스·V스킬의 100 상한을 반영한다(`max_level()`만 쓰면 100을 못 쓴다).
-            let cap = skill.level_cap().max(0);
-            charsim.skill_max = cap;
-            if !charsim.skill_level_chosen && cap > 0 && charsim.skill_level == 0 {
-                // 사용자가 아직 고르지 않았으면 1레벨 카드를 보여 준다(0은 고를 수 있다).
-                charsim.skill_level = 1;
-            }
-            charsim.skill_level = charsim.skill_level.clamp(0, cap);
-            let level = charsim.skill_level;
+            let (skill, level) = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                let skill = Skill::from_node(id, root);
+                // `level_cap()`은 컴뱃오더스·V스킬의 100 상한을 반영한다(`max_level()`만 쓰면 100을 못 쓴다).
+                let cap = skill.level_cap().max(0);
+                charsim.skill_max = cap;
+                if !charsim.skill_level_chosen && cap > 0 && charsim.skill_level == 0 {
+                    // 사용자가 아직 고르지 않았으면 1레벨 카드를 보여 준다(0은 고를 수 있다).
+                    charsim.skill_level = 1;
+                }
+                charsim.skill_level = charsim.skill_level.clamp(0, cap);
+                let level = charsim.skill_level;
+                (skill, level)
+            };
             let text = charsim.linker.skill_text(id);
             let title = text
                 .map(|text| text.name.clone())
@@ -154,16 +174,35 @@ fn build(
                         .map(|entry| entry.name.clone())
                 })
                 .unwrap_or_else(|| format!("{id}"));
+            // `#[스킬ID]속성` 참조는 참조 스킬 노드를 열어야 풀린다(wcr-core는 다른 WZ를 열지 않는다).
+            let cross = cross_skills(document, text, &[level, level + 1]);
+            charsim.cross_refs = cross.len();
             Ok((
-                wcr_core::chara::tooltip::skill_card(&skill, text, level, &charsim.linker),
+                wcr_core::chara::tooltip::skill_card_with_cross(
+                    &skill,
+                    text,
+                    level,
+                    &charsim.linker,
+                    Some(&cross),
+                ),
                 title,
                 kind,
                 None,
             ))
         }
         CharaSimKind::Mob => {
-            let mob = wcr_core::chara::Mob::from_node(id, root);
-            let portrait = charsim.mob_portrait(document_path, root, image);
+            let (mob, portrait) = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                let mob = wcr_core::chara::Mob::from_node(id, root);
+                let portrait = charsim.mob_portrait(document_path, root, image);
+                (mob, portrait)
+            };
+            // 원본 `Mob.CreateFromNode`는 `info/link`가 있으면 **연결된 몹**의 그림을 쓴다.
+            let portrait = portrait.or_else(|| {
+                let link = mob.link?;
+                linked_portrait(document, charsim, document_path, link, false)
+            });
             let locations = charsim.mob_locations(id);
             let title = charsim
                 .linker
@@ -177,8 +216,18 @@ fn build(
             ))
         }
         CharaSimKind::Npc => {
-            let npc = wcr_core::chara::Npc::from_node(id, root);
-            let portrait = charsim.npc_portrait(document_path, root, image);
+            let (npc, portrait) = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                let npc = wcr_core::chara::Npc::from_node(id, root);
+                let portrait = charsim.npc_portrait(document_path, root, image);
+                (npc, portrait)
+            };
+            // 원본 `Npc.CreateFromNode`도 `info/link`의 그림을 먼저 본다.
+            let portrait = portrait.or_else(|| {
+                let link = npc.link?;
+                linked_portrait(document, charsim, document_path, link, true)
+            });
             let locations = charsim.npc_locations(id);
             let title = charsim
                 .linker
@@ -192,9 +241,13 @@ fn build(
             ))
         }
         CharaSimKind::SetItem => {
-            let set = wcr_core::chara::SetItem::from_node(id, root);
+            let set = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                wcr_core::chara::SetItem::from_node(id, root)
+            };
             // 세트 효과의 잠재 옵션 참조를 먼저 전부 해석한다(카드 빌더는 콜백만 쓴다).
-            let mut resolved = std::collections::BTreeMap::new();
+            let mut resolved = BTreeMap::new();
             for effect in set.effects.values() {
                 for prop in &effect.props {
                     let wcr_core::chara::setitem::SetItemEffectProp::Option(options) = prop else {
@@ -225,5 +278,170 @@ fn build(
                 None,
             ))
         }
+    }
+}
+
+/// 이미지 안의 모델 루트(빈 경로면 이미지 루트).
+fn model_root<'a>(image: &'a WzImage, model_path: &str) -> Result<&'a WzNode, String> {
+    if model_path.is_empty() {
+        return Ok(&image.root);
+    }
+    image
+        .root
+        .find_path(model_path)
+        .ok_or_else(|| format!("이미지 안에서 {model_path}를 찾지 못했다"))
+}
+
+/// `#[스킬ID]속성` 참조(`docs/charasim-arch.md` §4 Slice 3).
+///
+/// 원본 `SkillPropertyResolver.TryResolve(name, skillId, …)`는 `SourceWzNode`에서 참조 스킬을
+/// 찾아 그 속성 식을 돌려준다. 여기서는 그 식만 모아 두고, 계산은 `wcr-core::summary`가
+/// **지금 레벨**로 한다(원본 `EvaluationLevel ?? Level`).
+#[derive(Debug, Default)]
+pub(crate) struct CrossSkills {
+    expressions: BTreeMap<(i32, String), String>,
+}
+
+impl SkillPropertySource for CrossSkills {
+    fn resolve(&self, _level: i32, _name: &str) -> Option<ResolvedProperty> {
+        None
+    }
+
+    fn resolve_skill(&self, _level: i32, skill_id: i32, name: &str) -> Option<String> {
+        self.expressions
+            .get(&(skill_id, name.to_ascii_lowercase()))
+            .cloned()
+    }
+}
+
+impl CrossSkills {
+    /// 모은 참조 수(진단·테스트).
+    #[must_use]
+    pub(crate) fn len(&self) -> usize {
+        self.expressions.len()
+    }
+}
+
+/// 참조 스킬을 문서에서 찾아 식을 모은다.
+///
+/// 못 찾은 참조는 그대로 둔다(요약문이 원문을 유지한다 — 원본도 `null`이면 원문).
+pub(crate) fn cross_skills(
+    document: &Document,
+    text: Option<&SkillText>,
+    levels: &[i32],
+) -> CrossSkills {
+    let mut cross = CrossSkills::default();
+    let Some(text) = text else {
+        return cross;
+    };
+    let mut wanted: Vec<(i32, String)> = Vec::new();
+    if let Some(desc) = text.desc.as_deref() {
+        wanted.extend(referenced_skills(desc));
+    }
+    for level in levels {
+        if let Some(summary) = text.summary(*level) {
+            wanted.extend(referenced_skills(summary));
+        }
+    }
+    for (skill_id, property) in wanted {
+        let key = (skill_id, property.to_ascii_lowercase());
+        if cross.expressions.contains_key(&key) {
+            continue;
+        }
+        let Some(skill) = linked_skill(document, skill_id) else {
+            continue;
+        };
+        if let Some(expression) = skill.property(1, &property) {
+            cross.expressions.insert(key, expression);
+        }
+    }
+    cross
+}
+
+/// 문서에서 스킬 ID의 노드를 찾아 모델로 만든다(`Skill/NNN.img/skill/NNNNNNN`).
+fn linked_skill(document: &Document, skill_id: i32) -> Option<Skill> {
+    let image_name = if skill_id / 10_000_000 == 8 {
+        format!("{:03}.img", skill_id / 100)
+    } else {
+        format!("{:03}.img", skill_id / 10_000)
+    };
+    let path = find_image_node(document.root(), &NodePath::root(), &image_name, 3)?;
+    let image = document.open_image_by_path(&path.name_path()).ok()?;
+    let node = image.root.find_path(&format!("skill/{skill_id:07}"))?;
+    Some(Skill::from_node(skill_id, node))
+}
+
+/// `info/link`가 가리키는 몹/NPC의 그림(원본 `Mob.CreateFromNode`의 `linkNode`).
+fn linked_portrait(
+    document: &Document,
+    charsim: &mut CharaSimState,
+    document_path: &Path,
+    id: i32,
+    npc: bool,
+) -> Option<wcr_core::chara::tooltip::IconImage> {
+    let name = format!("{id:07}.img");
+    let path = find_image_node(document.root(), &NodePath::root(), &name, 3)?;
+    let image = document.open_image_by_path(&path.name_path()).ok()?;
+    if npc {
+        charsim.npc_portrait(document_path, &image.root, &image)
+    } else {
+        charsim.mob_portrait(document_path, &image.root, &image)
+    }
+}
+
+/// 이름이 같은 이미지 노드를 컨테이너 트리에서 찾는다(깊이 제한 — 배포 트리는 얕다).
+fn find_image_node(node: &WzNode, path: &NodePath, name: &str, depth: usize) -> Option<NodePath> {
+    for (index, child) in node.children.iter().enumerate() {
+        let child_path = path.join(index, child.name.clone());
+        if matches!(child.value, WzValue::Image(_) | WzValue::MsImage(_)) {
+            if child.name.eq_ignore_ascii_case(name) {
+                return Some(child_path);
+            }
+            continue;
+        }
+        if depth > 0
+            && let Some(found) = find_image_node(child, &child_path, name, depth - 1)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cross_skills, linked_skill};
+    use crate::Document;
+    use wcr_core::string_linker::SkillText;
+    use wcr_wz::testkit;
+
+    #[test]
+    fn skill_nodes_are_found_by_the_upstream_path() {
+        let dir = std::env::temp_dir().join(format!("wcr-cross-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp");
+        let path = dir.join("Skill.wz");
+        std::fs::write(&path, testkit::sample_skill_cross_wz_bytes()).expect("write");
+        let document = Document::open(&path).expect("open");
+        let skill = linked_skill(&document, 1_001_002).expect("1001002");
+        assert_eq!(skill.property(1, "x").as_deref(), Some("5"));
+        assert!(linked_skill(&document, 9_999_999).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn cross_reference_expressions_are_collected() {
+        let dir = std::env::temp_dir().join(format!("wcr-cross2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp");
+        let path = dir.join("Skill.wz");
+        std::fs::write(&path, testkit::sample_skill_cross_wz_bytes()).expect("write");
+        let document = Document::open(&path).expect("open");
+        let text = SkillText {
+            name: "참조 스킬".to_owned(),
+            h: vec!["공격력 #[1001002]x 증가".to_owned()],
+            ..SkillText::default()
+        };
+        let cross = cross_skills(&document, Some(&text), &[1, 2]);
+        assert_eq!(cross.len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

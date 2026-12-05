@@ -20,9 +20,12 @@
 
 pub mod access;
 pub mod app;
+pub mod batch;
+pub mod catalog;
 pub mod charsim;
 pub mod dialog;
 pub mod document;
+pub mod easycompare;
 pub mod fixture;
 pub mod fonts;
 pub mod maprender;
@@ -34,9 +37,12 @@ pub mod tabs;
 pub mod tree;
 
 pub use app::WcrApp;
-pub use charsim::{CharaSimKind, CharaSimPreview, CharaSimState};
+pub use batch::{BatchFilter, BatchPanel, BatchRequest, BatchSession};
+pub use catalog::{CatalogEntry, CatalogKind, CatalogState};
+pub use charsim::{CharaSimKind, CharaSimPreview, CharaSimState, Snapshot, SnapshotModel};
 pub use dialog::{DialogMode, FileDialog};
 pub use document::{Document, DocumentKind, UolInfo};
+pub use easycompare::{CompareSide, EasyCompareState};
 pub use maprender::{MapPreview, MapRenderState};
 pub use path::{NodePath, PathStep};
 pub use search::{ExportFormat, SearchPanel, SearchSession};

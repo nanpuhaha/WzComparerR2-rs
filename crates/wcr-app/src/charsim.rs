@@ -34,13 +34,31 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 mod area;
-mod build;
+pub(crate) mod build;
+pub mod compare;
 mod resources;
 
 pub use area::{
     classify, classify_in_area, detect_area, find_model_root, model_name, resolve_model_root,
 };
 pub(crate) use build::build_card;
+pub use compare::{Snapshot, SnapshotModel, compare_kind, diff as compare_diff, snapshot};
+
+/// 선택 노드의 카드 종류(문서 제목·트리 첫 폴더·이미지 이름).
+///
+/// CharaSim 탭과 EasyComparer·카탈로그가 같은 판단을 쓰도록 한 곳에 둔다.
+#[must_use]
+pub fn area_of(document: &crate::Document, path: &crate::path::NodePath) -> Option<CharaSimKind> {
+    let root_name = path.steps().next().map(|step| step.name.clone());
+    let image_name = document
+        .image_ancestor(path)
+        .and_then(|(image_path, _)| document.node(&image_path).map(|node| node.name.clone()));
+    detect_area(
+        document.title(),
+        root_name.as_deref(),
+        image_name.as_deref(),
+    )
+}
 use resources::{
     LinkedCanvasCache, LocationTables, OptionImages, canvas_in, decode_canvas_icon, link_value,
 };
@@ -186,6 +204,8 @@ pub struct CharaSimState {
     pub skill_level_chosen: bool,
     /// 지금 카드의 스킬 최대 레벨(레벨 입력 범위).
     pub skill_max: i32,
+    /// 마지막 스킬 카드가 푼 `#[스킬ID]속성` 참조 수(진단 — 화면·테스트가 확인한다).
+    pub cross_refs: usize,
 }
 
 impl CharaSimState {
@@ -217,6 +237,7 @@ impl CharaSimState {
         self.preview = None;
         self.error = None;
         self.cache_key = None;
+        self.cross_refs = 0;
     }
 
     /// 문서가 속한 `DATA` 루트(없으면 `None`).

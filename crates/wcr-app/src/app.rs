@@ -466,14 +466,22 @@ pub fn default_layout() -> DockState<Tab> {
 #[must_use]
 pub fn default_layout_with(fractions: LayoutFractions) -> DockState<Tab> {
     let fractions = fractions.sanitized();
-    let mut dock = DockState::new(vec![Tab::Viewer, Tab::CharaSim, Tab::MapRender]);
+    let mut dock = DockState::new(vec![
+        Tab::Viewer,
+        Tab::CharaSim,
+        Tab::EasyCompare,
+        Tab::MapRender,
+    ]);
 
     let surface = dock.main_surface_mut();
     let [center, _properties] =
         surface.split_right(NodeIndex::root(), fractions.right, vec![Tab::Properties]);
     // 비교 탭 옆에 검색 탭(SRCH-02)을 둔다 — 같은 아래 패널에서 결과를 보며 트리로 점프한다.
-    let [_center, _compare] =
-        surface.split_below(center, fractions.bottom, vec![Tab::Compare, Tab::Search]);
+    let [_center, _compare] = surface.split_below(
+        center,
+        fractions.bottom,
+        vec![Tab::Compare, Tab::Catalog, Tab::Batch, Tab::Search],
+    );
     let [_tree, _center] = surface.split_left(NodeIndex::root(), fractions.left, vec![Tab::WzTree]);
 
     dock
