@@ -421,6 +421,8 @@ pub struct MapViewOptions {
     pub show_particles: bool,
     /// 조명 위치 표식(Slice 2는 표식만 — 원본 `MapLight`).
     pub show_lights: bool,
+    /// 미니맵 오버레이(앱이 [`render_minimap`]으로 합성한다 — `render_map`은 쓰지 않는다).
+    pub show_minimap: bool,
     /// 포탈 표식(디버그).
     pub show_portals: bool,
     /// 발판 선(디버그).
@@ -452,6 +454,7 @@ impl Default for MapViewOptions {
             show_reactors: true,
             show_particles: false,
             show_lights: false,
+            show_minimap: true,
             show_portals: false,
             show_footholds: false,
             show_bounds: false,
