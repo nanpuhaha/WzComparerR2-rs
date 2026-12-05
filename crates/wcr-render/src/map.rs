@@ -34,6 +34,7 @@
 //!
 //! 스파인, 물·조명 셰이더, 실제 파티클 시스템(MAP-06/05/12 — Slice 4).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use wcr_core::Color;
@@ -549,6 +550,14 @@ struct FramePainter<'a> {
 
 impl FramePainter<'_> {
     fn draw(&mut self, data: &MapData, sprites: &mut dyn SpriteSource, options: &MapViewOptions) {
+        // 발판 id → 층. 원본 `LoadLife`는 생명체를 발판 컨테이너(층 안 `Tile` 뒤)에 붙이고,
+        // 발판이 없는 것만 `Fly.Sky`(층 다음)에 둔다.
+        let life_layers: BTreeMap<i32, u8> = data
+            .footholds
+            .iter()
+            .flat_map(|group| group.footholds.iter())
+            .map(|foothold| (foothold.id, foothold.layer))
+            .collect();
         if options.show_back {
             for back in ordered_backs(data, false) {
                 if self.draw_back(back, sprites, options) {
@@ -585,9 +594,11 @@ impl FramePainter<'_> {
                     }
                 }
             }
+            // 원본 `LayerNode.Foothold` 컨테이너 — 타일 뒤, 이 층에 붙은 생명체.
+            self.draw_life(data, sprites, options, Some(layer.level), &life_layers);
         }
         // 원본 `Fly` 컨테이너(층 다음, 앞 배경 전): 발판에 붙은 생명체가 여기 있다.
-        self.draw_life(data, sprites, options);
+        self.draw_life(data, sprites, options, None, &life_layers);
         if options.show_front {
             for back in ordered_backs(data, true) {
                 if self.draw_back(back, sprites, options) {
@@ -817,13 +828,15 @@ impl FramePainter<'_> {
         data: &MapData,
         sprites: &mut dyn SpriteSource,
         options: &MapViewOptions,
+        layer: Option<u8>,
+        life_layers: &BTreeMap<i32, u8>,
     ) {
         if !options.show_life {
             return;
         }
         let mut items: Vec<(&Life, Option<SpriteFrame>)> = Vec::new();
         for life in &data.life {
-            if life.hide {
+            if life.hide || life_layer(life, life_layers) != layer {
                 continue;
             }
             let visible = match life.kind {
@@ -903,7 +916,7 @@ impl FramePainter<'_> {
                     if placement.start_hidden {
                         continue;
                     }
-                    self.draw_marker(
+                    if self.draw_marker(
                         placement.x,
                         placement.y,
                         Color {
@@ -912,8 +925,9 @@ impl FramePainter<'_> {
                             b: 255,
                             a: 220,
                         },
-                    );
-                    self.stats.particles += 1;
+                    ) {
+                        self.stats.particles += 1;
+                    }
                 }
             }
         }
@@ -921,7 +935,7 @@ impl FramePainter<'_> {
             && let Some(light) = data.light.as_ref()
         {
             for item in &light.lights {
-                self.draw_marker(
+                if self.draw_marker(
                     item.x,
                     item.y,
                     Color {
@@ -930,14 +944,15 @@ impl FramePainter<'_> {
                         b: 120,
                         a: 220,
                     },
-                );
-                self.stats.lights += 1;
+                ) {
+                    self.stats.lights += 1;
+                }
             }
         }
     }
 
     /// 월드 좌표에 작은 마름모 표식을 찍는다(화면 밖이면 건너뛴다).
-    fn draw_marker(&mut self, world_x: i32, world_y: i32, color: Color) {
+    fn draw_marker(&mut self, world_x: i32, world_y: i32, color: Color) -> bool {
         let (x, y) = self.camera.world_to_screen(world_x as f32, world_y as f32);
         let center = (x.round() as i32, y.round() as i32);
         if center.0 < -4
@@ -945,7 +960,7 @@ impl FramePainter<'_> {
             || center.0 > self.camera.width() as i32 + 4
             || center.1 > self.camera.height() as i32 + 4
         {
-            return;
+            return false;
         }
         self.frame
             .draw_line(center.0 - 3, center.1, center.0, center.1 - 3, color);
@@ -955,6 +970,7 @@ impl FramePainter<'_> {
             .draw_line(center.0 + 3, center.1, center.0, center.1 + 3, color);
         self.frame
             .draw_line(center.0, center.1 + 3, center.0 - 3, center.1, color);
+        true
     }
 
     /// 타일 하나.
@@ -1159,6 +1175,14 @@ fn visible_in_screen_mode(back: &Back, options: &MapViewOptions, viewport: (u32,
         return true;
     }
     back.screen_mode == options.display_mode + 1
+}
+
+/// 생명체가 붙은 층(원본 `LoadLife`: `fh`가 있으면 그 발판의 층, 없으면 `None`=하늘).
+fn life_layer(life: &Life, life_layers: &BTreeMap<i32, u8>) -> Option<u8> {
+    if life.foothold == 0 {
+        return None;
+    }
+    life_layers.get(&life.foothold).copied()
 }
 
 /// 반응기를 그릴 층 — 원본 `LoadReactor`는 발판이 있는 첫 층에 넣는다(없으면 0층).
@@ -2322,6 +2346,87 @@ mod slice2_tests {
         map.life[0].hide = true;
         let (_, stats) = render_map(&map, &camera, &mut sprites, &MapViewOptions::default());
         assert_eq!(stats.mobs, 0);
+    }
+
+    #[test]
+    fn foothold_life_draws_inside_its_layer_after_tiles() {
+        // 원본 `LoadLife`는 `fh`가 있으면 그 발판 컨테이너(층 안 `Tile` 뒤)에 붙인다.
+        // 같은 층의 오브젝트·타일보다 나중에 그려지므로 생명체가 위에 온다.
+        let mut map = empty_map();
+        map.footholds.push(wcr_core::map::FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![wcr_core::map::Foothold {
+                id: 7,
+                x1: 0,
+                y1: 20,
+                x2: 40,
+                y2: 20,
+                prev: 0,
+                next: 0,
+                piece: 0,
+                layer: 0,
+                group: 0,
+            }],
+        });
+        map.layers[0].tile_set = Some("ts".to_owned());
+        map.layers[0].tiles.push(tile_at(8, 8));
+        map.layers[0].objects.push(Obj {
+            index: 0,
+            set: Some("s".to_owned()),
+            l0: Some("a".to_owned()),
+            l1: Some("b".to_owned()),
+            l2: Some("c".to_owned()),
+            x: 10,
+            y: 10,
+            z: 0,
+            flip: false,
+            hide: false,
+            light: false,
+            spine_ani: None,
+        });
+        map.life.push(Life {
+            index: 0,
+            kind: LifeKind::Mob,
+            id: 100_100,
+            x: 10,
+            y: 10,
+            foothold: 7,
+            ..Life::default()
+        });
+        // 발판 id가 맵에 없으면 하늘(`Fly.Sky`)로 본다.
+        map.life.push(Life {
+            index: 1,
+            kind: LifeKind::Npc,
+            id: 9_010_000,
+            x: 30,
+            y: 30,
+            foothold: 99,
+            ..Life::default()
+        });
+        let mut sprites = Scripted::default();
+        sprites.add("Map/Tile/ts.img/bsc/0", [0, 200, 0, 255], (6, 6));
+        sprites.add("Map/Obj/s.img/a/b/c", [250, 210, 40, 255], (4, 4));
+        sprites.add("Mob/0100100.img/stand/0", [220, 40, 40, 255], (4, 4));
+        sprites.add("Npc/9010000.img/stand/0", [40, 220, 80, 255], (4, 4));
+        let camera = MapCamera::new((20.0, 20.0), 1.0, 60, 60, MapRect::new(0, 0, 60, 60));
+        let (image, stats) = render_map(&map, &camera, &mut sprites, &MapViewOptions::default());
+        assert_eq!((stats.mobs, stats.npcs), (1, 1), "{stats:?}");
+        // 오브젝트·타일이 겹치는 자리에서도 발판에 붙은 몹이 마지막에 그려진다.
+        assert_eq!(image.pixel(20, 20), Some([220, 40, 40, 255]));
+        // 발판 id가 없는 NPC는 하늘로 가지만 여전히 그려진다.
+        assert_eq!(image.pixel(40, 40), Some([40, 220, 80, 255]));
+        // 생명체를 끄면 타일이 보인다.
+        let (image, _) = render_map(
+            &map,
+            &camera,
+            &mut sprites,
+            &MapViewOptions {
+                show_life: false,
+                ..MapViewOptions::default()
+            },
+        );
+        assert_eq!(image.pixel(20, 20), Some([0, 200, 0, 255]));
     }
 
     #[test]

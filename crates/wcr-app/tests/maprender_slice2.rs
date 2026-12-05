@@ -289,6 +289,42 @@ fn animation_frames_advance_with_alpha_and_additive_blend() {
         "둘째 프레임(가산)"
     );
 
+    // 이동 오브젝트(`moveType 3`, 원)는 시각에 따라 자리가 바뀐다(원본 `GetMovingObjPos`).
+    state.maprender.options.show_back = false;
+    state.maprender.options.show_tiles = false;
+    state.maprender.options.show_life = false;
+    state.maprender.options.show_reactors = false;
+    state.maprender.options.show_objects = true;
+    state.maprender.options.time_ms = 0;
+    state.maprender.mark_dirty();
+    state.refresh_maprender(&context, (160.0, 120.0));
+    let moved = state
+        .maprender
+        .preview
+        .as_ref()
+        .expect("미리보기")
+        .image
+        .clone();
+    // 월드 (20,10) + 원 반지름 6 → 화면 (76,50), 기준점 (2,4) → 왼쪽 74, 위 46.
+    assert!(
+        find_color(&moved, [250, 210, 40, 255]).is_some(),
+        "이동 오브젝트 첫 프레임"
+    );
+    state.maprender.options.time_ms = 500;
+    state.maprender.mark_dirty();
+    state.refresh_maprender(&context, (160.0, 120.0));
+    let turned = state
+        .maprender
+        .preview
+        .as_ref()
+        .expect("미리보기")
+        .image
+        .clone();
+    assert!(
+        find_color(&turned, [250, 120, 40, 255]).is_some(),
+        "둘째 프레임(이동 뒤)"
+    );
+
     // 재생 중일 때만 시각이 나아간다.
     state.maprender.options.time_ms = 0;
     state.maprender.playing = false;

@@ -1805,6 +1805,7 @@ fn build_map_slice2_image() -> Vec<u8> {
                         ("id", ImgValue::String("100100")),
                         ("x", ImgValue::Int(10)),
                         ("y", ImgValue::Int(20)),
+                        ("fh", ImgValue::Int(1)),
                     ]),
                 ),
                 (
