@@ -26,20 +26,25 @@
 //! * VR 사각형이 비어 있으면(0,0,0,0) 발판·사다리를 합쳐 지도 크기를 만든다
 //!   (원본 `CalcMapSize`: 위로 250, 아래로 200 여유).
 //!
-//! # 아직 없는 것(Slice 2+)
+//! # 아직 없는 것
 //!
-//! `reactor`·`skyWhale`·`illuminantCluster`·`ToolTip`·`particle`·`light`·`effect`(맵 이벤트),
-//! `back`/`obj`의 `quest`·`questex`·`event`·`tags` 조건부 표시(PatchVisibility), `seat`·`rectInfo`.
-//! `obj`의 이동(`moveType`/`moveNode`)과 `screenMode` 적응도 Slice 2다.
+//! `skyWhale`·`illuminantCluster`·`ToolTip`·`effect`(맵 이벤트), `back`/`obj`의
+//! `quest`·`questex`·`event`·`tags` 조건부 표시(PatchVisibility), `seat`·`rectInfo`. `particle`·`light`는
+//! **배치 정보만** 읽고(실제 시스템·빛 계산은 Slice 4), `reactor`는 첫 단계 그림만 그린다.
 
 pub mod field;
+pub mod graph;
 pub mod items;
 pub mod minimap;
 
 use wcr_wz::{WzImage, WzNode, WzValue};
 
-pub use field::{Foothold, FootholdGroup, LadderRope, Life, LifeKind, Portal, PortalKind};
-pub use items::{Back, Obj, Tile, TileMode};
+pub use field::{
+    Foothold, FootholdGroup, LadderRope, Life, LifeKind, Light2D, MapLight, Particle,
+    ParticlePlacement, Portal, PortalKind, Reactor,
+};
+pub use graph::{PortalGraph, area_code_of, area_codes, area_name, graph_portals};
+pub use items::{Back, Obj, ObjMotion, ObjMoveNode, Tile, TileMode};
 pub use minimap::{MiniMapInfo, SpriteRef};
 
 use crate::chara::value::{read_int, value_text};
@@ -154,7 +159,7 @@ impl Layer {
 }
 
 /// 맵 하나(원본 `MapData`의 기본 정보 + 씬 구성).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MapData {
     /// 맵 ID(이미지 이름 `123456789.img`에서 읽는다).
     pub id: Option<i32>,
@@ -198,8 +203,12 @@ pub struct MapData {
     pub portals: Vec<Portal>,
     /// 사다리·줄.
     pub ladder_ropes: Vec<LadderRope>,
-    /// 반응기 수(내용은 Slice 2 — 지금은 개수만 센다).
-    pub reactor_count: usize,
+    /// 반응기.
+    pub reactors: Vec<Reactor>,
+    /// 파티클 배치.
+    pub particles: Vec<Particle>,
+    /// 조명(없으면 `None`).
+    pub light: Option<MapLight>,
     /// 파싱 중 남긴 진단(정보 없음, 이상한 값).
     pub warnings: Vec<String>,
 }
@@ -329,7 +338,17 @@ impl MapData {
             }
         }
         if let Some(reactor) = node.find("reactor") {
-            self.reactor_count = reactor.children.len();
+            for (sequence, item) in reactor.children.iter().enumerate() {
+                self.reactors.push(Reactor::from_node(item, sequence));
+            }
+        }
+        if let Some(particle) = node.find("particle") {
+            for item in &particle.children {
+                self.particles.push(Particle::from_node(item));
+            }
+        }
+        if let Some(light) = node.find("light") {
+            self.light = Some(MapLight::from_node(light));
         }
         if let Some(portal) = node.find("portal") {
             for (sequence, item) in portal.children.iter().enumerate() {
@@ -439,13 +458,15 @@ impl MapData {
         let back_total = self.backs.len();
         let front_total = self.front_backs().count();
         lines.push(format!(
-            "back={back_total}(front={front_total}) portals={} life={} foothold_groups={} footholds={} ladder_ropes={} reactors={}",
+            "back={back_total}(front={front_total}) portals={} life={} foothold_groups={} footholds={} ladder_ropes={} reactors={} particles={} lights={}",
             self.portals.len(),
             self.life.len(),
             self.footholds.len(),
             self.footholds.iter().map(|g| g.footholds.len()).sum::<usize>(),
             self.ladder_ropes.len(),
-            self.reactor_count
+            self.reactors.len(),
+            self.particles.iter().map(|p| p.placements.len()).sum::<usize>(),
+            self.light.as_ref().map_or(0, |light| light.lights.len())
         ));
         for layer in &self.layers {
             if layer.tiles.is_empty() && layer.objects.is_empty() {
@@ -481,6 +502,54 @@ pub fn parse_map_id(name: &str) -> Option<i32> {
 pub(crate) fn int_of(node: Option<&WzNode>) -> Option<i32> {
     let node = node?;
     read_int(node).or_else(|| text_of(Some(node))?.trim().parse().ok())
+}
+
+/// 실수(실수 타입이거나 숫자 문자열 — 원본 `GetValueEx<float>`).
+///
+/// 문자열은 정수만이 아니라 `"0.75"` 같은 소수도 받는다(원본은 `float.Parse`를 쓴다).
+#[must_use]
+pub(crate) fn float_of(node: Option<&WzNode>) -> Option<f32> {
+    let node = node?;
+    match &node.value {
+        WzValue::Float(value) => Some(*value),
+        WzValue::Double(value) => Some(*value as f32),
+        _ => text_of(Some(node))
+            .and_then(|text| text.trim().parse::<f32>().ok())
+            .or_else(|| int_of(Some(node)).map(|value| value as f32)),
+    }
+}
+
+/// 부호 없는 32비트 정수 — ARGB 색처럼 알파가 `>= 0x80`인 값을 `i32`를 거치지 않고 읽는다.
+///
+/// `int_of`(`i32`)로 읽으면 `0x8000_0000..=0xFFFF_FFFF` 범위의 `UInt`/`Long`/10진 문자열이
+/// 변환 실패로 조용히 버려진다(원본 `GetValueEx<uint>`는 그대로 받는다).
+#[must_use]
+pub(crate) fn uint_of(node: Option<&WzNode>) -> Option<u32> {
+    let node = node?;
+    match &node.value {
+        WzValue::Int(value) => Some(*value as u32),
+        WzValue::Short(value) => Some(u32::from(*value as u16)),
+        WzValue::UInt(value) => Some(*value),
+        WzValue::Long(value) => u32::try_from(*value)
+            .ok()
+            .or_else(|| i32::try_from(*value).ok().map(|signed| signed as u32)),
+        WzValue::Bool(value) => Some(u32::from(*value)),
+        WzValue::String(text) => parse_uint_text(text),
+        _ => None,
+    }
+}
+
+/// 숫자 문자열을 `u32`로 읽는다(10진·`0x` 16진, 음수는 2의 보수로 본다).
+fn parse_uint_text(text: &str) -> Option<u32> {
+    let text = text.trim();
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        return u32::from_str_radix(hex, 16).ok();
+    }
+    text.parse::<u32>().ok().or_else(|| {
+        text.parse::<i64>()
+            .ok()
+            .and_then(|value| u32::try_from(value).ok())
+    })
 }
 
 /// 문자열(정수·실수도 원본 `GetValueEx<string>`처럼 문자열로 바꾼다).
@@ -792,6 +861,69 @@ mod tests {
         // 위로 250, 아래로 200 여유(원본 `CalcMapSize`).
         assert_eq!(bounds.top, 60 - 250);
         assert_eq!(bounds.bottom, 100 + 200);
+    }
+
+    #[test]
+    fn parses_reactors_particles_and_light() {
+        let mut node = WzNode::directory("100000001.img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::int("VRLeft", 0));
+        info.push(WzNode::int("VRTop", 0));
+        info.push(WzNode::int("VRRight", 100));
+        info.push(WzNode::int("VRBottom", 100));
+        node.push(info);
+        let mut reactor = WzNode::directory("reactor");
+        let mut first = WzNode::directory("0");
+        first.push(WzNode::int("id", 2_210_000));
+        first.push(WzNode::int("x", 10));
+        first.push(WzNode::int("y", 20));
+        first.push(WzNode::int("f", 1));
+        reactor.push(first);
+        node.push(reactor);
+        let mut particle = WzNode::directory("particle");
+        let mut snow = WzNode::directory("snow");
+        snow.push(WzNode::string("path", "Effect/particle.img/snow"));
+        snow.push(WzNode::int("x", 5));
+        snow.push(WzNode::int("y", 6));
+        particle.push(snow);
+        node.push(particle);
+        let mut light = WzNode::directory("light");
+        light.push(WzNode::int("mode", 2));
+        let mut one = WzNode::directory("0");
+        one.push(WzNode::int("x", 50));
+        one.push(WzNode::int("y", 60));
+        light.push(one);
+        node.push(light);
+
+        let map = MapData::from_node(&node);
+        assert_eq!(map.reactors.len(), 1);
+        assert_eq!(map.reactors[0].id, 2_210_000);
+        assert!(map.reactors[0].flip);
+        assert_eq!(
+            map.reactors[0].sprite_key().as_deref(),
+            Some("Reactor/2210000.img/0/0")
+        );
+        assert_eq!(map.particles.len(), 1);
+        assert_eq!(map.particles[0].name, "snow");
+        assert_eq!(map.particles[0].placements.len(), 1);
+        let light = map.light.as_ref().expect("조명");
+        assert_eq!(light.mode, 2);
+        assert_eq!(light.lights.len(), 1);
+        assert_eq!((light.lights[0].x, light.lights[0].y), (50, 60));
+        // 요약에 개수가 드러난다.
+        let summary = map.summary_lines().join("\n");
+        assert!(summary.contains("reactors=1"), "{summary}");
+        assert!(summary.contains("particles=1"), "{summary}");
+        assert!(summary.contains("lights=1"), "{summary}");
+        // 생명체 그림 키(몹/NPC)
+        let mut npc = WzNode::directory("1");
+        npc.push(WzNode::string("type", "n"));
+        npc.push(WzNode::int("id", 9_010_000));
+        let life = super::Life::from_node(&npc, 0);
+        assert_eq!(
+            life.sprite_key().as_deref(),
+            Some("Npc/9010000.img/stand/0")
+        );
     }
 
     #[test]

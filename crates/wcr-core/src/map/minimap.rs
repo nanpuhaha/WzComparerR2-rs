@@ -10,6 +10,7 @@
 use wcr_wz::WzNode;
 
 use super::{int_of, text_of};
+use crate::map::MapRect;
 
 /// 그림이 어디에 있는지 가리키는 참조.
 ///
@@ -53,6 +54,25 @@ pub struct MiniMapInfo {
 }
 
 impl MiniMapInfo {
+    /// 미니맵이 그리는 월드 영역(원본 `UIMiniMap`의 `fromRect`).
+    ///
+    /// `(-centerX, -centerY)`에서 `width × height`다. 둘 중 하나라도 0이면 `None`(원본은 이때
+    /// 카메라의 월드 사각형을 쓴다).
+    #[must_use]
+    pub fn map_region(&self) -> Option<MapRect> {
+        if self.width <= 0 || self.height <= 0 {
+            return None;
+        }
+        let left = self.center_x.saturating_neg();
+        let top = self.center_y.saturating_neg();
+        Some(MapRect::new(
+            left,
+            top,
+            left.saturating_add(self.width),
+            top.saturating_add(self.height),
+        ))
+    }
+
     /// `miniMap` 노드를 읽는다.
     #[must_use]
     pub fn from_node(node: &WzNode) -> Self {
@@ -90,6 +110,7 @@ mod tests {
     use wcr_wz::{WzNode, WzValue};
 
     use super::{MiniMapInfo, SpriteRef};
+    use crate::map::MapRect;
 
     fn canvas(name: &str, link: Option<&str>) -> WzNode {
         let mut node = WzNode::new(
@@ -142,5 +163,16 @@ mod tests {
             mini.extra_canvas[0],
             SpriteRef::Outlink("Map/Map/Map1/_Canvas/1.img/miniMap/canvas1".to_owned())
         );
+        assert_eq!(mini.map_region(), Some(MapRect::new(370, -506, 6_200, 664)));
+    }
+
+    #[test]
+    fn map_region_needs_size() {
+        let mini = MiniMapInfo {
+            center_x: 10,
+            center_y: -20,
+            ..MiniMapInfo::default()
+        };
+        assert_eq!(mini.map_region(), None);
     }
 }

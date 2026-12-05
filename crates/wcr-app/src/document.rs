@@ -259,6 +259,12 @@ impl Document {
         self.revision
     }
 
+    /// 테스트 전용: 내용 리비전을 올린다(무관한 이미지 펼침·LRU 축출과 같은 효과).
+    #[cfg(test)]
+    pub(crate) fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     /// 이미지 캐시 상한을 바꾼다(백그라운드 검색은 작게 잡는다).
     pub fn set_image_budget(&mut self, budget: ImageBudget) {
         self.image_budget = budget;

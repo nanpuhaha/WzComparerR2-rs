@@ -77,7 +77,7 @@ fn render_one(state: &mut AppState, image_path: &str, label: &str, out_dir: &Pat
     let layers_with_tiles = data.layers.iter().filter(|l| !l.tiles.is_empty()).count();
     let layers_with_objs = data.layers.iter().filter(|l| !l.objects.is_empty()).count();
     println!(
-        "{label}: id={:?} bounds={:?} back={} front={} layers(tile)={} layers(obj)={} tiles={} objs={} footholds={} portals={} life={} ladders={} → drawn backs={} fronts={} tiles={} objs={} culled={} missing={} life_skip={}",
+        "{label}: id={:?} bounds={:?} back={} front={} layers(tile)={} layers(obj)={} tiles={} objs={} footholds={} portals={} life={} ladders={} reactors={} particles={} lights={} → drawn backs={} fronts={} tiles={} objs={} mobs={} npcs={} reactors_drawn={} culled={} missing={}",
         data.id,
         data.bounds(),
         data.backs.len(),
@@ -90,13 +90,21 @@ fn render_one(state: &mut AppState, image_path: &str, label: &str, out_dir: &Pat
         data.portals.len(),
         data.life.len(),
         data.ladder_ropes.len(),
+        data.reactors.len(),
+        data.particles
+            .iter()
+            .map(|p| p.placements.len())
+            .sum::<usize>(),
+        data.light.as_ref().map_or(0, |light| light.lights.len()),
         stats.backs,
         stats.fronts,
         stats.tiles,
         stats.objects,
+        stats.mobs,
+        stats.npcs,
+        stats.reactors,
         stats.culled,
-        stats.missing,
-        stats.life
+        stats.missing
     );
     if let Some(note) = state.maprender.note.clone() {
         println!("  note: {note}");
@@ -206,4 +214,136 @@ fn real_map_folder_renders_across_ten_map_groups() {
     println!("헤네시스 재확인: {stats:?}");
     assert!(stats.tiles > 0, "타일이 하나도 그려지지 않았다: {stats:?}");
     assert!(state.maprender.preview.is_some());
+}
+
+/// MapRender Slice 2 실데이터 검증 — 생명체·리액터·파티클/조명·미니맵·`screenMode`·애니메이션.
+///
+/// 헤네시스(`100000000.img`)에서 Slice 2가 더한 값을 실제 `Map` 폴더로 확인한다. 로컬 자산에는
+/// `Mob`/`Npc`/`Reactor`/`Back/_Canvas` 세트가 없어 그림 자체는 `missing`으로 남을 수 있으므로,
+/// 여기서는 **파싱·미니맵·해상도 판정·시간 진행**을 증거로 남긴다(그림 골든은 합성 픽스처가 맡는다).
+#[test]
+#[ignore = "실제 게임 자산이 필요하다(WCR_REAL_WZ_DIR)"]
+fn real_map_slice2_life_reactor_minimap_and_screen_mode() {
+    let Some(root) = real_root() else {
+        println!("WCR_REAL_WZ_DIR 없음 — 건너뛴다");
+        return;
+    };
+    let map_dir = root.join("Map");
+    if !map_dir.is_dir() {
+        println!("{} 없음 — 건너뛴다", map_dir.display());
+        return;
+    }
+    let mut state = AppState::empty();
+    state.open_path(&map_dir).expect("Map 폴더 열기");
+    let Some(path) = path_for(&state, "Map/Map1/100000000.img") else {
+        println!("헤네시스를 찾지 못했다 — 건너뛴다");
+        return;
+    };
+    state.selected = Some(path);
+    let context = egui::Context::default();
+    state.maprender.options.show_particles = true;
+    state.maprender.options.show_lights = true;
+    state.maprender.options.show_portals = true;
+    state.maprender.mark_dirty();
+    state.refresh_maprender(&context, (960.0, 600.0));
+
+    let Some(data) = state.maprender.data.as_ref() else {
+        println!("헤네시스 데이터 없음 — 건너뛴다");
+        return;
+    };
+    let mobs = data
+        .life
+        .iter()
+        .filter(|life| life.kind == wcr_core::map::LifeKind::Mob)
+        .count();
+    let npcs = data.life.len() - mobs;
+    println!(
+        "Slice 2 실데이터: life={}(몹 {mobs}/NPC {npcs}) reactors={} particles={}(배치 {}) light={:?} portals={}",
+        data.life.len(),
+        data.reactors.len(),
+        data.particles.len(),
+        data.particles
+            .iter()
+            .map(|particle| particle.placements.len())
+            .sum::<usize>(),
+        data.light
+            .as_ref()
+            .map(|light| (light.mode, light.lights.len())),
+        data.portals.len()
+    );
+    println!("stats: {:?}", state.maprender.stats);
+    println!(
+        "portal hints: {:?}",
+        state
+            .maprender
+            .portal_hints
+            .iter()
+            .take(6)
+            .collect::<Vec<_>>()
+    );
+    let Some(minimap) = state.maprender.minimap.as_ref() else {
+        panic!("헤네시스 미니맵 오버레이가 없다");
+    };
+    println!(
+        "minimap overlay: {}×{} (캔버스 해석 {})",
+        minimap.width,
+        minimap.height,
+        state.maprender.minimap_canvas_loaded()
+    );
+    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.verify-evidence/map");
+    std::fs::create_dir_all(&out_dir).ok();
+    match wcr_core::encode_rgba8(minimap.width, minimap.height, minimap.image.pixels()) {
+        Ok(bytes) => {
+            let target = out_dir.join("henesys-minimap.png");
+            let _ = std::fs::write(&target, &bytes);
+            println!(
+                "  minimap png: {} ({}바이트)",
+                target.display(),
+                bytes.len()
+            );
+        }
+        Err(error) => println!("  minimap png 실패: {error}"),
+    }
+
+    // 해상도 프리셋(1024×768)에서 `screenMode` 비트 2 배경이 늘어나는지 본다.
+    let before = state.maprender.stats.backs;
+    state.maprender.options.screen = Some((1024, 768));
+    state.maprender.mark_dirty();
+    state.refresh_maprender(&context, (960.0, 600.0));
+    println!(
+        "screenMode 1024×768: backs {} → {}",
+        before, state.maprender.stats.backs
+    );
+
+    // 애니메이션 시각을 옮겨도 결과가 만들어지고 캐시가 자라는지(그림 세트가 없으면 같을 수 있다).
+    state.maprender.options.screen = None;
+    state.maprender.options.time_ms = 0;
+    state.maprender.mark_dirty();
+    state.refresh_maprender(&context, (960.0, 600.0));
+    let first = state
+        .maprender
+        .preview
+        .as_ref()
+        .map(|preview| preview.image.pixels().to_vec());
+    state.maprender.options.time_ms = 500;
+    state.maprender.mark_dirty();
+    state.refresh_maprender(&context, (960.0, 600.0));
+    let second = state
+        .maprender
+        .preview
+        .as_ref()
+        .map(|preview| preview.image.pixels().to_vec());
+    println!(
+        "animation t=0 vs t=500: {}",
+        if first == second {
+            "같다(로컬 자산에 애니메이션 배경 세트가 없다)"
+        } else {
+            "다르다(애니메이션 프레임이 진행됐다)"
+        }
+    );
+    assert!(state.maprender.stats.tiles > 0, "타일이 그려져야 한다");
+    assert!(
+        !state.maprender.portal_hints.is_empty(),
+        "포탈 안내가 있어야 한다"
+    );
 }

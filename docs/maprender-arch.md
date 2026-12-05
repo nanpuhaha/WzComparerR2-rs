@@ -85,7 +85,8 @@ pub struct MapData {
     pub layers: Vec<Layer>,            // 항상 8개
     pub footholds: Vec<FootholdGroup>, pub life: Vec<Life>,
     pub portals: Vec<Portal>, pub ladder_ropes: Vec<LadderRope>,
-    pub reactor_count: usize, pub warnings: Vec<String>,
+    pub reactors: Vec<Reactor>, pub particles: Vec<Particle>,
+    pub light: Option<MapLight>, pub warnings: Vec<String>,
 }
 impl MapData {
     pub fn from_node(node: &WzNode) -> Self;      // 실패해도 기본값 + 경고
@@ -116,10 +117,19 @@ impl MapCamera {
     pub fn world_to_screen(..); pub fn screen_to_world(..); pub fn visible_world() -> MapRect;
 }
 
-pub struct SpriteFrame { pub image: Arc<RasterImage>, pub origin: (i32,i32), pub z: i32 }
+pub struct SpriteFrame {
+    pub image: Arc<RasterImage>, pub origin: (i32,i32), pub z: i32,
+    pub alpha: u8, pub alpha_to: u8,       // 프레임 a0→a1
+    pub blend: bool,                        // 가산 혼합
+    pub motion: Option<Arc<ObjMotion>>,     // moveType 이동
+}
+pub struct SpriteSequence { frames: Vec<SpriteFrame>, ends: Vec<u32> }  // delay 누적 타임라인
+impl SpriteSequence { pub fn pick(&self, time_ms: u32) -> Option<SpriteFrame>; }
+
 pub trait SpriteSource { fn frame(&mut self, key: &str, time_ms: u32) -> Option<SpriteFrame>; }
 
 pub fn render_map(data, camera, sprites, options) -> (RasterImage, MapViewStats);
+pub fn render_minimap(mini, canvas, camera_rect, options) -> RasterImage;   // Slice 2
 ```
 
 `render_map`은 결정적(같은 입력 → 같은 픽셀)이라 골든 체크섬과 3 OS CI가 같은 결과를 낸다.
@@ -140,16 +150,18 @@ pub fn render_map(data, camera, sprites, options) -> (RasterImage, MapViewStats)
 
 | Slice | 범위 | 기능 ID | 완료 기준 |
 |---|---|---|---|
-| **1 (이번)** | 데이터 모델·파서, 배경/타일/오브젝트 합성, 카메라, 참조 키 해석(`_outlink`), 레이어·포탈·발판 토글, PNG, MapRender 탭 | MAP-01(부분), MAP-02(부분), MAP-03(부분), MAP-04(부분) | 합성 골든 + 실데이터 10개 그룹 타일 렌더 + `egui_kittest` 5건 |
-| 2 | 몹/NPC·리액터·파티클·조명(물/빛 셰이더 제외), 애니메이션 프레임(back `ani`, obj `z`/`moveType`), 가산 혼합, `screenMode` 적응, 미니맵 오버레이, 포탈 툴팁·Graph 경로 | MAP-02(나머지), MAP-06, MAP-09, MAP-12(부분) | 몹/리액터 그리기 골든, 미니맵 축척 테스트 |
+| **1 (완료)** | 데이터 모델·파서, 배경/타일/오브젝트 합성, 카메라, 참조 키 해석(`_outlink`), 레이어·포탈·발판 토글, PNG, MapRender 탭 | MAP-01(부분), MAP-02(부분), MAP-03(부분), MAP-04(부분) | 합성 골든 + 실데이터 10개 그룹 타일 렌더 + `egui_kittest` 5건 |
+| **2 (완료, 12-05)** | 몹/NPC·리액터·파티클·조명(물/빛 셰이더 제외), 애니메이션 프레임(back `ani`, obj `z`/`moveType`), 가산 혼합, `screenMode` 적응, 미니맵 오버레이, 포탈 툴팁·Graph 경로 | MAP-02(나머지), MAP-06, MAP-09, MAP-12(부분) | 몹/리액터·애니메이션 골든(`golden/map/slice2_report.txt`), 미니맵 축척 단위 테스트, `egui_kittest` 6건 |
 | 3 | 발판 충돌·이동(`FootholdManager`, seotbeo `BehaviorController` 몹 AI), 사다리·줄 이동, 스킬 프리뷰·드래그, 캡처 | MAP-07, MAP-13, MAP-14 | 발판 그래프 단위 테스트 + AI 상태 머신 골든 |
 | 4 | 물·빛 셰이더(DXBC 23종), 파티클 컴퓨트, 스파인 v2/v4, 인게임 UI(채팅/툴팁/댄마쿠), 월드맵 | MAP-05, MAP-08, MAP-10, MAP-12 | 셰이더 파라미터 표 + 스파인 타임라인 골든 |
 
 Slice 1에서 **의도적으로 미룬 것**과 그 이유:
 
-* **애니메이션**: `SpriteSource::frame(key, time_ms)`가 인터페이스에 이미 있어 Slice 2가 프레임을
-  고르기만 하면 된다. Slice 1 앱은 0프레임을 준다(타일·배경은 정지 그림이 대부분).
-* **몹/NPC**: `Life`는 파싱만 한다(원본은 `BehaviorController` 상태 머신과 함께 움직인다 — MAP-07).
+* **애니메이션**: Slice 1은 0프레임만 줬다. **Slice 2가 채웠다** — 앱 해석기가 키 하나를
+  `SpriteSequence`(프레임 목록 + `delay`)로 풀고 `frame(key, time_ms)`가 그 시각 프레임을 주며,
+  `a0`→`a1`을 프레임 진행도로 보간한다. 스파인(`ani == 2`)은 Slice 4다.
+* **몹/NPC**: Slice 1은 파싱만 했다. **Slice 2가 `stand/0`(없으면 `move`→`fly`) 그림을 그린다** —
+  움직임(`BehaviorController` 상태 머신, MAP-07/Slice 3)은 아직 없다.
 * **물·빛**: 원본 클라이언트 셰이더(DXBC 23종)를 WGSL로 다시 써야 하므로 MAP-05 한 슬라이스다.
 * **`zM` 정렬**: 원본 `TileItem`이 읽지 않으므로 충실도 기준으로도 쓰지 않는다(값만 보존).
 
@@ -166,6 +178,13 @@ Slice 1에서 **의도적으로 미룬 것**과 그 이유:
 | 실데이터 | `WCR_REAL_WZ_DIR=/workspace/wz-real cargo test -p wcr-app --test real_wz_map -- --ignored --nocapture` | 헤네시스 + Map0~Map9 각 1장, 증거 PNG `.verify-evidence/map/` |
 | 경계 | `cargo xtask verify-arch` | 새 의존성 없음 |
 
+Slice 2 검증(12-05): 합성 픽스처 `sample_maprender_slice2_bytes`(애니메이션 배경·이동 오브젝트·
+몹/NPC/리액터·파티클/조명·`screenMode`·미니맵·Graph/AreaCode/String)로 골든
+`golden/map/slice2_report.txt`와 `maprender_slice2.rs` 6건을 돌린다. 실데이터에서는 헤네시스의
+NPC 34·포탈 37·미니맵 364×73→320×64 합성·지역 이름 없는 포탈 안내(마을 귀환)를 확인했고, 로컬
+자산에 `Npc`/`Mob`/`Reactor`/`Back/_Canvas`/`Graph.img`/`String/Map.img` 세트가 없어 그림·맵 이름은
+합성 픽스처로만 증명한다.
+
 2026-12-04 실측(로컬 `wz-real/Map`, 27,480 이미지/56 파일):
 헤네시스 `100000000.img` 노드 14,811개, 타일 1,439장(1:1 화면 104장), 미니맵 `_outlink` 364×73 해석
 성공. 배경 12·오브젝트 164는 `Back/_Canvas`·`Obj` 세트가 로컬에 없어 `missing`으로 집계된다.
@@ -180,4 +199,8 @@ Slice 1에서 **의도적으로 미룬 것**과 그 이유:
    혼합된다). 우리는 월드 좌표 + 표시 단계 배율로 통일했다. 배율 1에서 원본과 같고, 배율이 다르면
    우리 쪽이 일관적이다(원본의 시차 식도 `center`가 스케일 좌표라 배율에 따라 흔들린다).
 3. **`zM`·`screenMode` 비트 2**: 원본도 미완성(TODO)이라 그대로 둔다.
-4. **미니맵 그리기**: 파싱·해석만 하고 화면 오버레이는 Slice 2(MAP-09)다.
+4. **미니맵 그리기**: Slice 2에서 오버레이까지 했다(본체 캔버스 + 카메라 사각형). `canvasN`
+   추가 그림과 포탈/NPC 아이콘은 남았다.
+5. **파티클·조명**: Slice 2는 배치 파싱과 위치 표식까지다. 실제 시스템·빛 계산(MAP-06/05)은 Slice 4.
+6. **애니메이션 배경의 타일 간격**: 원본은 애니메이션 전체 경계(`FrameAnimator.Data.GetBound`)를
+   쓰고 우리는 지금 프레임 크기를 쓴다. 프레임마다 크기가 다른 배경에서 타일 간격이 달라질 수 있다.
