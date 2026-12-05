@@ -144,7 +144,11 @@ fn synthetic_map_renders_back_tiles_and_object() {
     assert_eq!(stats.backs, 1, "{stats:?}");
     assert_eq!(stats.tiles, 2, "{stats:?}");
     assert_eq!(stats.objects, 1, "{stats:?}");
-    assert_eq!(stats.missing, 0, "{stats:?}");
+    // Slice 2부터 생명체도 그린다. 이 픽스처에는 NPC 그림(`Npc/9010000.img`)이 없어 하나가
+    // `missing`으로 남는다(합성 픽스처의 한계 — 실제 데이터는 NPC 세트가 있다).
+    assert_eq!(stats.missing, 1, "{stats:?}");
+    assert_eq!(stats.mobs, 0, "{stats:?}");
+    assert_eq!(stats.npcs, 0, "{stats:?}");
 
     // 배경은 `_outlink`(다른 이미지)에서 온 16×12 파랑, 타일은 초록 2종, 오브젝트는 노랑.
     let image = preview.image.clone();

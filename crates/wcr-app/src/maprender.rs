@@ -1,4 +1,4 @@
-//! MapRender 탭 상태 — 맵 데이터 파싱·스프라이트 해석·합성·내보내기 (MAP-01~04 Slice 1).
+//! MapRender 탭 상태 — 맵 데이터 파싱·스프라이트 해석·합성·내보내기 (MAP-01~04, MAP-09 Slice 2).
 //!
 //! 선택한 노드가 맵 이미지(`100000000.img`처럼 9자리)이거나 그 안이면 `wcr-core::map`으로
 //! [`MapData`]를 읽고, `wcr-render::map`으로 화면 크기만큼 RGBA8을 합성해 텍스처로 올린다.
@@ -6,8 +6,8 @@
 //! # 스프라이트 키 해석 (원본 `ResourceLoader` + `Wz_NodeExtension2.GetLinkedSourceNode`)
 //!
 //! 맵 데이터는 그림을 **키로만** 들고 있다(`Map/Back/grassySoil.img/back/3`,
-//! `Map/Tile/woodMarble.img/bsc/1`, `Map/Obj/acc1.img/...`). 이 키를 문서 트리에서 찾을 때는
-//! 문서를 어디서 열었는지에 따라 앞부분이 다르다:
+//! `Map/Tile/woodMarble.img/bsc/1`, `Map/Obj/acc1.img/...`, `Mob/0100100.img/stand/0`). 이 키를
+//! 문서 트리에서 찾을 때는 문서를 어디서 열었는지에 따라 앞부분이 다르다:
 //!
 //! ```text
 //! DATA/Map 폴더를 열면      루트=Map.wz → 키의 `Map/`을 떼고 찾는다
@@ -18,33 +18,59 @@
 //! 그래서 **앞 조각을 하나씩 떼어 보고**, 그래도 없으면 `Map/`을 붙여 본다. 실제 배포본의
 //! Back/Tile/Obj 캔버스는 1×1 자리표식 + `_outlink`(다른 `_Canvas` 패키지)이고, 미니맵 canvas도
 //! 같은 방식이다. `_outlink`는 루트 기준, `_inlink`는 지금 이미지 안 경로다(원본과 같다).
-//! `origin`/`z`는 **원래 노드**(자리표식)의 값을 쓴다 — 원본 `LoadFrame`이 그렇게 읽는다.
+//! `origin`/`z`/`delay`/`a0`/`a1`/`blend`는 **원래 노드**(자리표식·프레임 노드)의 값을 쓴다 —
+//! 원본 `LoadFrame`이 그렇게 읽는다.
+//!
+//! # Slice 2에서 더한 것
+//!
+//! * **애니메이션**: 키 하나를 [`SpriteSequence`](wcr_render::map::SpriteSequence)로 풀어 캐시하고,
+//!   `SpriteSource::frame(key, time_ms)`가 그 시각의 프레임(알파 보간 포함)을 준다. `ani`/`spine`
+//!   이외의 프레임 목록(`0`,`1`,…)과 프레임별 `delay`를 읽는다.
+//! * **생명체·반응기**: `Mob|Npc/<id>.img/stand/0`(없으면 `move` → `fly`), `Reactor/<id>.img/0/0`.
+//! * **미니맵**: `miniMap/canvas`(`_outlink` 포함)를 해석해 카메라 사각형과 함께 한 장으로 합성한다.
+//! * **포탈 안내**: `Graph.img`(건너가는 맵)와 `AreaCode.img`(지역 이름), 문서 안의
+//!   `String/Map.img`(맵 이름)로 목적지 안내 문구를 만든다.
 //!
 //! # 캐시
 //!
 //! 맵 한 장은 그림 수천 개를 쓴다. `Document`의 이미지 LRU(64개)를 돌려 쓰면 매 프레임 다시
-//! 풀게 되므로 여기서 따로 `키 → 디코드된 그림` 캐시를 들고, 상한을 넘으면 통째로 버린다.
+//! 풀게 되므로 여기서 따로 `키 → 프레임 묶음` 캐시를 들고, 상한을 넘으면 통째로 버린다.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::TextureHandle;
-use wcr_core::map::{MapData, SpriteRef};
+use wcr_core::map::{
+    MapData, ObjMotion, Portal, PortalGraph, SpriteRef, area_codes, area_name, graph_portals,
+};
 use wcr_render::map::{
-    MapCamera, MapViewOptions, MapViewStats, SpriteFrame, SpriteSource, render_map,
+    DEFAULT_FRAME_DELAY, MapCamera, MapViewOptions, MapViewStats, MinimapOptions, SpriteFrame,
+    SpriteSequence, SpriteSource, render_map, render_minimap,
 };
 use wcr_render::painter::RasterImage;
-use wcr_wz::{WzNode, WzValue};
+use wcr_wz::{WzImage, WzNode, WzValue};
 
 use crate::document::Document;
 
 /// 텍스처 이름 접두(진단용).
 const TEXTURE_PREFIX: &str = "wcr-map:";
-/// 스프라이트 캐시 상한(그림 수). 넘으면 통째로 버린다.
+/// 미니맵 텍스처 이름 접두.
+const MINIMAP_TEXTURE_PREFIX: &str = "wcr-minimap:";
+/// 스프라이트 캐시 상한(키 수). 넘으면 통째로 버린다.
 const MAX_SPRITES: usize = 4096;
 /// `_outlink`/`_inlink`/`0` 하위를 따라가는 최대 횟수(순환·깊이 방어).
 const MAX_LINK_HOPS: usize = 6;
+/// 애니메이션 시각이 넘어가면 0으로 돌아가는 길이(1시간).
+const ANIMATION_WRAP_MS: u32 = 3_600_000;
+/// 미니맵 오버레이의 최대 크기(px). 원본 캔버스가 이보다 크면 줄여 그린다.
+const MINIMAP_MAX_WIDTH: u32 = 320;
+/// 미니맵 오버레이의 최대 높이(px).
+const MINIMAP_MAX_HEIGHT: u32 = 200;
+/// 포탈에 커서가 닿았다고 보는 거리(월드 px). 배율과 무관하게 같은 지점을 겨냥한다.
+pub const PORTAL_HOVER_RADIUS: f32 = 24.0;
+/// 마을 귀환을 뜻하는 포탈 목적지(원본 `999999999`).
+const RETURN_TO_TOWN: i32 = 999_999_999;
 
 /// 합성 결과 미리보기(화면 텍스처 + PNG용 원본 픽셀).
 pub struct MapPreview {
@@ -71,12 +97,32 @@ impl std::fmt::Debug for MapPreview {
     }
 }
 
-/// 디코드된 스프라이트(캐시 항목).
+/// 미니맵 오버레이(화면 텍스처 + PNG용 원본 픽셀).
+pub struct MapMinimap {
+    /// 화면에 그릴 텍스처.
+    pub handle: TextureHandle,
+    /// 폭.
+    pub width: u32,
+    /// 높이.
+    pub height: u32,
+    /// 합성 결과(카메라 사각형 포함).
+    pub image: Arc<RasterImage>,
+}
+
+impl std::fmt::Debug for MapMinimap {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MapMinimap")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 디코드된 스프라이트(캐시 항목) — 프레임 묶음.
 #[derive(Debug, Clone)]
 pub(crate) struct CachedSprite {
-    image: Arc<RasterImage>,
-    origin: (i32, i32),
-    z: i32,
+    sequence: Arc<SpriteSequence>,
 }
 
 /// 키 → 그림 캐시.
@@ -137,6 +183,20 @@ pub struct MapRenderState {
     pub stats: MapViewStats,
     /// 마지막 PNG 저장 경로.
     pub last_png: Option<PathBuf>,
+    /// 애니메이션 재생 중인가.
+    pub playing: bool,
+    /// 미니맵 오버레이(해석·합성된 것).
+    pub minimap: Option<MapMinimap>,
+    /// 포탈 안내 문구(포탈 순서, 빈 문자열은 안내 없음).
+    pub portal_hints: Vec<String>,
+    /// 커서가 가리키는 포탈 index.
+    pub hovered_portal: Option<usize>,
+    /// 미니맵 캔버스(해석 캐시, 없으면 배경만).
+    minimap_canvas: Option<Arc<RasterImage>>,
+    /// 지역 이름(`AreaCode.img`, 툴팁 보조).
+    areas: Vec<(i32, String)>,
+    /// 목적지 맵 이름(`String/Map.img`, 문서 안에 있을 때만).
+    map_names: HashMap<i32, String>,
     /// 스프라이트 캐시.
     cache: SpriteCache,
     /// 같은 맵을 다시 읽지 않도록 하는 키(문서 revision + 노드 경로 + 맵 ID).
@@ -158,6 +218,13 @@ impl Default for MapRenderState {
             preview: None,
             stats: MapViewStats::default(),
             last_png: None,
+            playing: false,
+            minimap: None,
+            portal_hints: Vec::new(),
+            hovered_portal: None,
+            minimap_canvas: None,
+            areas: Vec::new(),
+            map_names: HashMap::new(),
             cache: SpriteCache::default(),
             loaded_key: None,
             dirty: true,
@@ -187,8 +254,73 @@ impl MapRenderState {
         self.error = None;
         self.note = None;
         self.loaded_key = None;
+        self.playing = false;
+        self.minimap = None;
+        self.minimap_canvas = None;
+        self.portal_hints.clear();
+        self.hovered_portal = None;
+        self.areas.clear();
+        self.map_names.clear();
         self.cache.clear();
         self.dirty = true;
+    }
+
+    /// 애니메이션 시각을 진행한다(재생 중일 때만).
+    ///
+    /// `delta_ms`는 화면 프레임 간격(ms)이다. 너무 큰 값(창을 다시 활성화한 경우 등)은 한 번에
+    /// 100ms까지만 반영해 애니메이션이 건너뛰지 않게 한다.
+    pub fn advance_animation(&mut self, delta_ms: f32) {
+        if !self.playing {
+            return;
+        }
+        if !(delta_ms.is_finite() && delta_ms > 0.0) {
+            return;
+        }
+        let delta = (delta_ms.min(100.0)).round() as u32;
+        if delta == 0 {
+            return;
+        }
+        self.options.time_ms = (self.options.time_ms.saturating_add(delta)) % ANIMATION_WRAP_MS;
+        self.dirty = true;
+    }
+
+    /// 애니메이션 시각을 0으로 되돌린다.
+    pub fn reset_animation(&mut self) {
+        self.options.time_ms = 0;
+        self.dirty = true;
+    }
+
+    /// 월드 좌표 근처의 포탈과 안내 문구(가장 가까운 하나).
+    #[must_use]
+    pub fn portal_tooltip_at(&self, world_x: f32, world_y: f32) -> Option<(usize, String)> {
+        let data = self.data.as_ref()?;
+        let mut best: Option<(f32, usize)> = None;
+        for (position, portal) in data.portals.iter().enumerate() {
+            let dx = portal.x as f32 - world_x;
+            let dy = portal.y as f32 - world_y;
+            let distance = (dx * dx + dy * dy).sqrt();
+            if distance > PORTAL_HOVER_RADIUS {
+                continue;
+            }
+            if best.is_none_or(|(nearest, _)| distance < nearest) {
+                best = Some((distance, position));
+            }
+        }
+        let (_, index) = best?;
+        let hint = self.portal_hints.get(index).cloned().unwrap_or_default();
+        Some((index, hint))
+    }
+
+    /// 미니맵 캔버스를 해석했는가(진단).
+    #[must_use]
+    pub fn minimap_canvas_loaded(&self) -> bool {
+        self.minimap_canvas.is_some()
+    }
+
+    /// 포탈 하나의 안내 문구(테스트·진단).
+    #[must_use]
+    pub fn portal_hint(&self, index: usize) -> Option<&str> {
+        self.portal_hints.get(index).map(String::as_str)
     }
 }
 
@@ -210,47 +342,126 @@ impl Resolver<'_> {
         resolved
     }
 
+    /// 키를 프레임 묶음으로 푼다. 생명체는 `stand`가 없으면 `move` → `fly`로 물러난다.
     fn decode_key(&self, key: &str) -> Option<CachedSprite> {
-        let document = self.document?;
-        let (mut image_path, mut inner) = self.find_image_and_inner(document, key)?;
-        let mut origin: Option<(i32, i32)> = None;
-        let mut z: Option<i32> = None;
-        for _ in 0..MAX_LINK_HOPS {
-            let image = document.open_image_by_path(&image_path).ok()?;
-            let node = image.root.find_path(&inner)?;
-            if origin.is_none() {
-                origin = vector_of(node.find("origin"));
+        for candidate in key_candidates(key) {
+            if let Some(sprite) = self.decode_once(&candidate) {
+                return Some(sprite);
             }
-            if z.is_none() {
-                z = int_of(node.find("z"));
-            }
-            // 자리표식(1×1)은 `_outlink`/`_inlink`로 진짜 그림을 가리킨다. 원본
-            // `LoadFrame`도 링크를 먼저 따라가고 `origin`은 원래 노드에서 읽는다.
-            if let Some(outlink) = text_of(node.find("_outlink")) {
-                (image_path, inner) = self.find_image_and_inner(document, &outlink)?;
-                continue;
-            }
-            if let Some(inlink) = text_of(node.find("_inlink")) {
-                inner = inlink;
-                continue;
-            }
-            if let WzValue::Canvas(canvas) = &node.value {
-                return decode(&image, canvas, origin.unwrap_or((0, 0)), z.unwrap_or(0));
-            }
-            // 원본 `InnerLoadAnimationData`: `0` 하위가 프레임 목록이다.
-            let child = node.find("0")?;
-            if !matches!(child.value, WzValue::None | WzValue::Canvas(_)) {
-                return None;
-            }
-            inner = format!("{inner}/0");
         }
         None
     }
 
-    /// 키 하나를 해석한다(진단·미리보기용 — 캐시를 거치지 않는다).
-    fn peek(&mut self, key: &str) -> Option<(u32, u32)> {
-        let sprite = self.resolve(key)?;
-        Some((sprite.image.width(), sprite.image.height()))
+    fn decode_once(&self, key: &str) -> Option<CachedSprite> {
+        let document = self.document?;
+        let (image_path, inner) = self.find_image_and_inner(document, key)?;
+        let (mut frames, delays, motion) = self.collect(document, &image_path, &inner, 0)?;
+        if frames.is_empty() {
+            return None;
+        }
+        if let Some(motion) = motion {
+            for frame in &mut frames {
+                frame.motion = Some(motion.clone());
+            }
+        }
+        Some(CachedSprite {
+            sequence: Arc::new(SpriteSequence::new(frames, &delays)),
+        })
+    }
+
+    /// 노드 하나를 프레임 목록으로 편다(원본 `InnerLoadAnimationData`).
+    ///
+    /// * 캔버스 하나면 한 장짜리.
+    /// * `0` 하위가 디렉터리면 그 안이 프레임 목록이다(한 단계 더 들어간다).
+    /// * `0`,`1`,… 자식이 캔버스면 그것들이 프레임이다(프레임별 `delay`·`a0`/`a1`·`blend`).
+    #[allow(clippy::type_complexity)]
+    fn collect(
+        &self,
+        document: &Document,
+        image_path: &str,
+        inner: &str,
+        depth: usize,
+    ) -> Option<(Vec<SpriteFrame>, Vec<u32>, Option<Arc<ObjMotion>>)> {
+        if depth > MAX_LINK_HOPS * 2 {
+            return None;
+        }
+        let image = document.open_image_by_path(image_path).ok()?;
+        let node = image.root.find_path(inner)?;
+        // 자리표식(`_outlink`/`_inlink`)이거나 캔버스 하나면 한 장짜리다 — `origin`·`delay`는
+        // **원래 노드**에서, 그림만 링크를 따라간 곳에서 읽는다(원본 `LoadFrame`).
+        let linked = node.find("_outlink").is_some() || node.find("_inlink").is_some();
+        if linked || matches!(node.value, WzValue::Canvas(_)) {
+            let (texture_image, canvas_inner) =
+                self.texture_node(document, image_path, inner, 0)?;
+            let canvas_node = texture_image.root.find_path(&canvas_inner)?;
+            let WzValue::Canvas(canvas) = &canvas_node.value else {
+                return None;
+            };
+            let sprite = frame_sprite(&texture_image, canvas, node)?;
+            return Some((vec![sprite], vec![frame_delay(node)], None));
+        }
+        let first = node.find("0")?;
+        if matches!(
+            first.value,
+            WzValue::None | WzValue::Image(_) | WzValue::MsImage(_)
+        ) {
+            return self.collect(document, image_path, &format!("{inner}/0"), depth + 1);
+        }
+        let mut frames = Vec::new();
+        let mut delays = Vec::new();
+        let mut motion = None;
+        let mut index = 0_usize;
+        while let Some(frame_node) = node.find(&index.to_string()) {
+            let frame_inner = format!("{inner}/{index}");
+            let (frame_image, canvas_inner) =
+                self.texture_node(document, image_path, &frame_inner, 0)?;
+            let canvas_node = frame_image.root.find_path(&canvas_inner)?;
+            let WzValue::Canvas(canvas) = &canvas_node.value else {
+                break;
+            };
+            let sprite = frame_sprite(&frame_image, canvas, frame_node)?;
+            if index == 0 {
+                motion = ObjMotion::from_node(frame_node).map(Arc::new);
+            }
+            frames.push(sprite);
+            delays.push(frame_delay(frame_node));
+            index = index.saturating_add(1);
+        }
+        if frames.is_empty() {
+            return None;
+        }
+        Some((frames, delays, motion))
+    }
+
+    /// 프레임 노드의 **그림**을 찾는다(`_outlink`/`_inlink`를 따라간 끝의 캔버스).
+    ///
+    /// `delay`·`origin`은 원래 프레임 노드에서 읽으므로(원본 `LoadFrame`) 여기서는 그림이 있는
+    /// (이미지, 안쪽 경로)만 돌려준다.
+    fn texture_node(
+        &self,
+        document: &Document,
+        image_path: &str,
+        inner: &str,
+        depth: usize,
+    ) -> Option<(WzImage, String)> {
+        if depth > MAX_LINK_HOPS {
+            return None;
+        }
+        let image = document.open_image_by_path(image_path).ok()?;
+        let node = image.root.find_path(inner)?;
+        if let Some(outlink) = text_of(node.find("_outlink")) {
+            let (path, inner) = self.find_image_and_inner(document, &outlink)?;
+            return self.texture_node(document, &path, &inner, depth + 1);
+        }
+        if let Some(inlink) = text_of(node.find("_inlink")) {
+            return self.texture_node(document, image_path, &inlink, depth + 1);
+        }
+        matches!(node.value, WzValue::Canvas(_)).then(|| (image, inner.to_owned()))
+    }
+
+    /// 해석한 그림 한 장(미니맵 canvas 등 0프레임만 필요할 때).
+    fn image_for(&mut self, key: &str) -> Option<Arc<RasterImage>> {
+        self.resolve(key)?.sequence.pick(0).map(|frame| frame.image)
     }
 
     /// 키를 (이미지 경로, 이미지 안 경로)로 바꾼다. 문서 배치에 따라 앞 조각을 떼어 본다.
@@ -285,30 +496,50 @@ impl Resolver<'_> {
     }
 }
 
-/// 캔버스 하나를 RGBA8로 디코드한다.
-fn decode(
-    image: &wcr_wz::WzImage,
-    canvas: &wcr_wz::WzCanvas,
-    origin: (i32, i32),
-    z: i32,
-) -> Option<CachedSprite> {
+/// 생명체 그림 키의 후보(원본 상태 머신의 기본 상태 순서).
+///
+/// `Mob|Npc/<id>.img/stand/0`이 없으면 `move/0`, `fly/0`을 차례로 본다. 다른 키는 그대로다.
+fn key_candidates(key: &str) -> Vec<String> {
+    let mut candidates = vec![key.to_owned()];
+    if let Some(base) = key.strip_suffix("/stand/0") {
+        candidates.push(format!("{base}/move/0"));
+        candidates.push(format!("{base}/fly/0"));
+    }
+    candidates
+}
+
+/// 프레임 노드 하나를 스프라이트로 만든다(그림 + `origin`·`z`·`a0`/`a1`·`blend`).
+fn frame_sprite(image: &WzImage, canvas: &wcr_wz::WzCanvas, node: &WzNode) -> Option<SpriteFrame> {
     let decoded = image.decode_canvas(canvas).ok()?;
     let raster = RasterImage::from_rgba8(decoded.width, decoded.height, decoded.rgba8)?;
-    Some(CachedSprite {
-        image: Arc::new(raster),
-        origin,
-        z,
-    })
+    let alpha = int_of(node.find("a0"))
+        .map(|value| value.clamp(0, 255) as u8)
+        .unwrap_or(255);
+    let alpha_to = int_of(node.find("a1"))
+        .map(|value| value.clamp(0, 255) as u8)
+        .unwrap_or(alpha);
+    Some(
+        SpriteFrame::new(
+            Arc::new(raster),
+            vector_of(node.find("origin")).unwrap_or((0, 0)),
+        )
+        .with_z(int_of(node.find("z")).unwrap_or(0))
+        .with_alpha(alpha, alpha_to)
+        .with_blend(flag_of(node.find("blend"))),
+    )
+}
+
+/// 프레임 `delay`(ms). 원본은 절댓값을 쓰고, 0이면 120이다.
+fn frame_delay(node: &WzNode) -> u32 {
+    int_of(node.find("delay"))
+        .map(|value| value.unsigned_abs())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_FRAME_DELAY)
 }
 
 impl SpriteSource for Resolver<'_> {
-    fn frame(&mut self, key: &str, _time_ms: u32) -> Option<SpriteFrame> {
-        let resolved = self.resolve(key)?;
-        Some(SpriteFrame {
-            image: resolved.image,
-            origin: resolved.origin,
-            z: resolved.z,
-        })
+    fn frame(&mut self, key: &str, time_ms: u32) -> Option<SpriteFrame> {
+        self.resolve(key)?.sequence.pick(time_ms)
     }
 }
 
@@ -339,11 +570,115 @@ fn int_of(node: Option<&WzNode>) -> Option<i32> {
     }
 }
 
+fn flag_of(node: Option<&WzNode>) -> bool {
+    int_of(node).is_some_and(|value| value != 0)
+}
+
 fn vector_of(node: Option<&WzNode>) -> Option<(i32, i32)> {
     match node.map(|node| &node.value) {
         Some(WzValue::Vector { x, y }) => Some((*x, *y)),
         _ => None,
     }
+}
+
+/// 이미지 경로 후보(문서 배치에 따라 앞 조각을 떼어 본다).
+fn image_path_candidates(path: &str) -> Vec<String> {
+    let normalized = path.trim_matches('/').replace('\\', "/");
+    let mut candidates = vec![normalized.clone()];
+    let mut rest = normalized.clone();
+    while let Some(position) = rest.find('/') {
+        rest = rest[position + 1..].to_owned();
+        if !rest.is_empty() {
+            candidates.push(rest.clone());
+        }
+    }
+    candidates.push(format!("Map/{normalized}"));
+    candidates
+}
+
+/// 후보 중 실제로 열리는 첫 이미지.
+fn open_first_image(document: &Document, path: &str) -> Option<WzImage> {
+    for candidate in image_path_candidates(path) {
+        let is_image = matches!(
+            document.node_by_path(&candidate).map(|node| &node.value),
+            Some(WzValue::Image(_) | WzValue::MsImage(_))
+        );
+        if is_image && let Ok(image) = document.open_image_by_path(&candidate) {
+            return Some(image);
+        }
+    }
+    None
+}
+
+/// 문서 안의 `String/Map.img`에서 목적지 맵 이름을 찾는다(DATA 루트를 열었을 때만 있다).
+fn load_map_names(document: &Document, ids: &[i32]) -> HashMap<i32, String> {
+    let mut names = HashMap::new();
+    let Some(image) = open_first_image(document, "String/Map.img") else {
+        return names;
+    };
+    for id in ids {
+        let node = image
+            .root
+            .find_path(&format!("{id:09}/mapName"))
+            .or_else(|| image.root.find_path(&format!("{id}/mapName")));
+        if let Some(text) = text_of(node) {
+            names.insert(*id, text);
+        }
+    }
+    names
+}
+
+/// 목적지 맵을 사람이 읽는 꼬리표로(`이름` 또는 `지역`).
+fn describe_map(id: i32, names: &HashMap<i32, String>, areas: &[(i32, String)]) -> String {
+    if let Some(name) = names.get(&id) {
+        return format!(" ({name})");
+    }
+    match area_name(areas, id) {
+        Some(area) => format!(" ({area})"),
+        None => String::new(),
+    }
+}
+
+/// 포탈 하나의 안내 문구(원본 `PortalItem.Tooltip` + `GraphTargetMap`).
+fn hint_for(
+    portal: &Portal,
+    graph: &[PortalGraph],
+    names: &HashMap<i32, String>,
+    areas: &[(i32, String)],
+) -> String {
+    let mut parts = vec![
+        format!(
+            "#{} {}",
+            portal.index,
+            portal.name.as_deref().unwrap_or("?")
+        ),
+        portal.kind.label(),
+    ];
+    match portal.to_map {
+        Some(RETURN_TO_TOWN) => parts.push("→ 마을 귀환".to_owned()),
+        Some(id) => parts.push(format!("→ {id:09}{}", describe_map(id, names, areas))),
+        None => {}
+    }
+    if let Some(script) = portal.script.as_deref().filter(|script| !script.is_empty()) {
+        parts.push(format!("script:{script}"));
+    }
+    let mut targets: Vec<i32> = graph
+        .iter()
+        .filter(|entry| entry.portal_num == portal.index as i32)
+        .map(|entry| entry.target_map)
+        .filter(|target| Some(*target) != portal.to_map)
+        .collect();
+    targets.sort_unstable();
+    targets.dedup();
+    if !targets.is_empty() {
+        let text = targets
+            .iter()
+            .map(|target| format!("{target:09}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        parts.push(format!("Graph: {text}"));
+    }
+    parts.join(" · ")
 }
 
 impl crate::state::AppState {
@@ -458,9 +793,10 @@ impl crate::state::AppState {
             }
         }
 
-        // 미니맵 canvas가 다른 패키지의 `_Canvas`에 있는지 한 번 확인한다(Slice 2에서 그린다).
-        if let Some(canvas_ref) = data.mini_map.as_ref().and_then(|mini| mini.canvas.clone()) {
-            let sprite = match &canvas_ref {
+        // 미니맵 canvas(`_outlink` 포함)를 해석한다.
+        let mini_reference = data.mini_map.as_ref().and_then(|mini| mini.canvas.clone());
+        self.maprender.minimap_canvas = mini_reference.and_then(|reference| {
+            let sprite = match &reference {
                 SpriteRef::Outlink(path) => path.clone(),
                 SpriteRef::Inlink(inner) => format!("{path_text}/{inner}"),
             };
@@ -470,10 +806,27 @@ impl crate::state::AppState {
                 cache: &mut cache,
                 base_image: path_text.clone(),
             };
-            match resolver.peek(&sprite) {
-                Some((width, height)) => note.push_str(&format!(" · 미니맵 {width}×{height}")),
-                None => note.push_str(" · 미니맵 canvas 해석 실패"),
-            }
+            resolver.image_for(&sprite)
+        });
+        match (&data.mini_map, &self.maprender.minimap_canvas) {
+            (Some(mini), Some(canvas)) => note.push_str(&format!(
+                " · 미니맵 {}×{} ({}×{} 해석)",
+                mini.width,
+                mini.height,
+                canvas.width(),
+                canvas.height()
+            )),
+            (Some(_), None) => note.push_str(" · 미니맵 canvas 해석 실패"),
+            (None, _) => {}
+        }
+
+        // 포탈 안내(Graph.img · AreaCode.img · 문서 안 String/Map.img).
+        let (hints, areas, names) = self.collect_portal_hints(document, &data);
+        self.maprender.areas = areas;
+        self.maprender.map_names = names;
+        self.maprender.portal_hints = hints;
+        if !self.maprender.portal_hints.is_empty() {
+            note.push_str(&format!(" · 포탈 {}개", self.maprender.portal_hints.len()));
         }
 
         self.maprender.cache.clear();
@@ -482,6 +835,42 @@ impl crate::state::AppState {
         self.maprender.data = Some(data);
         self.maprender.camera = None;
         self.maprender.dirty = true;
+    }
+
+    /// 포탈 안내 문구와 보조 표(지역 이름·맵 이름)를 만든다.
+    #[allow(clippy::type_complexity)]
+    fn collect_portal_hints(
+        &self,
+        document: &Document,
+        data: &MapData,
+    ) -> (Vec<String>, Vec<(i32, String)>, HashMap<i32, String>) {
+        let map_id = data.id.unwrap_or(0);
+        let mut graph = Vec::new();
+        if let Some(image) = open_first_image(document, "Map/Map/Graph.img") {
+            graph = graph_portals(&image.root, map_id);
+        }
+        let areas = open_first_image(document, "Map/Map/AreaCode.img")
+            .map(|image| area_codes(&image.root))
+            .unwrap_or_default();
+        let mut ids: Vec<i32> = data
+            .portals
+            .iter()
+            .filter_map(|portal| portal.to_map)
+            .collect();
+        ids.extend(graph.iter().map(|entry| entry.target_map));
+        ids.sort_unstable();
+        ids.dedup();
+        let names = if ids.is_empty() {
+            HashMap::new()
+        } else {
+            load_map_names(document, &ids)
+        };
+        let hints = data
+            .portals
+            .iter()
+            .map(|portal| hint_for(portal, &graph, &names, &areas))
+            .collect();
+        (hints, areas, names)
     }
 
     /// 지금 카메라·옵션으로 합성해 텍스처를 만든다.
@@ -524,6 +913,63 @@ impl crate::state::AppState {
             image,
         });
         self.maprender.dirty = false;
+        self.compose_minimap(ctx);
+    }
+
+    /// 미니맵 오버레이를 지금 카메라 사각형으로 다시 합성한다.
+    fn compose_minimap(&mut self, ctx: &egui::Context) {
+        let Some(data) = self.maprender.data.as_ref() else {
+            self.maprender.minimap = None;
+            return;
+        };
+        let Some(mini) = data.mini_map.as_ref() else {
+            self.maprender.minimap = None;
+            return;
+        };
+        let camera_rect = self
+            .maprender
+            .camera
+            .as_ref()
+            .map(MapCamera::visible_world)
+            .unwrap_or_else(|| data.bounds());
+        let canvas = self.maprender.minimap_canvas.clone();
+        let native = canvas
+            .as_ref()
+            .map(|canvas| (canvas.width().max(1), canvas.height().max(1)))
+            .or_else(|| {
+                mini.map_region().map(|region| {
+                    (
+                        u32::try_from(region.width()).unwrap_or(1).max(1),
+                        u32::try_from(region.height()).unwrap_or(1).max(1),
+                    )
+                })
+            })
+            .unwrap_or((MINIMAP_MAX_WIDTH, MINIMAP_MAX_HEIGHT));
+        let scale = (MINIMAP_MAX_WIDTH as f32 / native.0 as f32)
+            .min(MINIMAP_MAX_HEIGHT as f32 / native.1 as f32)
+            .min(1.0);
+        let width = (native.0 as f32 * scale).round().max(1.0) as u32;
+        let height = (native.1 as f32 * scale).round().max(1.0) as u32;
+        let image = Arc::new(render_minimap(
+            mini,
+            canvas.as_deref(),
+            camera_rect,
+            &MinimapOptions::new(width, height),
+        ));
+        let texture = ctx.load_texture(
+            format!("{MINIMAP_TEXTURE_PREFIX}{width}x{height}"),
+            egui::ColorImage::from_rgba_unmultiplied(
+                [width as usize, height as usize],
+                image.pixels(),
+            ),
+            egui::TextureOptions::NEAREST,
+        );
+        self.maprender.minimap = Some(MapMinimap {
+            handle: texture,
+            width,
+            height,
+            image,
+        });
     }
 
     /// 합성 결과를 `export_dir/<맵이름>.png`로 저장한다(EXP-02 인코더).
@@ -588,5 +1034,86 @@ impl crate::state::AppState {
             camera.zoom_at(center, factor);
             self.maprender.dirty = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{describe_map, hint_for, key_candidates};
+    use std::collections::HashMap;
+    use wcr_core::map::{Portal, PortalKind};
+
+    #[test]
+    fn life_keys_fall_back_to_move_and_fly() {
+        assert_eq!(
+            key_candidates("Mob/0100100.img/stand/0"),
+            vec![
+                "Mob/0100100.img/stand/0".to_owned(),
+                "Mob/0100100.img/move/0".to_owned(),
+                "Mob/0100100.img/fly/0".to_owned(),
+            ]
+        );
+        // 다른 키는 그대로 하나만 본다.
+        assert_eq!(
+            key_candidates("Map/Tile/ts.img/bsc/0"),
+            vec!["Map/Tile/ts.img/bsc/0".to_owned()]
+        );
+    }
+
+    #[test]
+    fn portal_hint_lists_destination_and_graph_targets() {
+        let portal = Portal {
+            index: 3,
+            name: Some("pt3".to_owned()),
+            kind: PortalKind::Visible,
+            x: 10,
+            y: 20,
+            horizontal_impact: 0,
+            vertical_impact: 0,
+            h_range: 0,
+            v_range: 0,
+            to_map: Some(100_000_001),
+            to_name: None,
+            script: None,
+            image: 0,
+            enchant_portal: false,
+            shown_at_minimap: false,
+        };
+        let mut names = HashMap::new();
+        names.insert(100_000_001, "헤네시스".to_owned());
+        let graph = vec![
+            wcr_core::map::PortalGraph {
+                portal_num: 3,
+                target_map: 100_000_001,
+            },
+            wcr_core::map::PortalGraph {
+                portal_num: 3,
+                target_map: 100_000_002,
+            },
+            wcr_core::map::PortalGraph {
+                portal_num: 4,
+                target_map: 100_000_003,
+            },
+        ];
+        let hint = hint_for(&portal, &graph, &names, &[]);
+        assert!(hint.contains("#3 pt3"), "{hint}");
+        assert!(hint.contains("→ 100000001 (헤네시스)"), "{hint}");
+        // 이미 목적지인 맵은 Graph 목록에서 빼고, 다른 포탈의 연결은 넣지 않는다.
+        assert!(hint.contains("Graph: 100000002"), "{hint}");
+        assert!(!hint.contains("100000003"), "{hint}");
+
+        // 마을 귀환은 이름 대신 문구로 알린다.
+        let mut return_portal = portal.clone();
+        return_portal.to_map = Some(999_999_999);
+        let hint = hint_for(&return_portal, &[], &names, &[]);
+        assert!(hint.contains("마을 귀환"), "{hint}");
+    }
+
+    #[test]
+    fn area_name_is_the_fallback_for_unknown_maps() {
+        let names = HashMap::new();
+        let areas = vec![(100, "헤네시스".to_owned())];
+        assert_eq!(describe_map(100_000_005, &names, &areas), " (헤네시스)");
+        assert_eq!(describe_map(200_000_000, &names, &areas), "");
     }
 }

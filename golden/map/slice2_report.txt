@@ -1,0 +1,10 @@
+name=100000001.img id=Some(100000001) link=None
+vrect=MapRect { left: 0, top: 0, right: 60, bottom: 40 } bounds=MapRect { left: 0, top: 0, right: 60, bottom: 40 } town=true fly=false swim=false bgm=None mark=None
+minimap=60x40 center=(0,0) mag=1 canvas=Some(Outlink("Map/Map1/_Canvas/100000001.img/miniMap/canvas"))
+back=2(front=0) portals=2 life=2 foothold_groups=1 footholds=1 ladder_ropes=0 reactors=1 particles=2 lights=1
+layer0: tS=Some("tsA") tiles=1 objs=1
+render=160x120 backs=1 objects=1 tiles=1 mobs=1 npcs=1 reactors=1 particles=1 lights=1 culled=1 missing=0
+portal0=#0 sp · sp · → 100000000 (헤네시스)
+portal1=#1 pt0 · pv · → 100000001 (헤네시스) · Graph: 100000002, 100000003
+minimap=24x12 fnv1a64=97982de5e04bcc0d
+frame_fnv1a64=e0f4076091bef6ea
