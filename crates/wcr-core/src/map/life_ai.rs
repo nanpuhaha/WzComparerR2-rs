@@ -438,6 +438,16 @@ impl LifeController {
         }
         let elapsed = dt_ms.min(MAX_FRAME_MS) / 1000.0;
         self.advance(elapsed);
+        // 어떤 데이터에서도 좌표가 NaN/무한이 되면 시작 위치로 돌린다(그림이 사라지지 않게).
+        if !self.pos.0.is_finite() || !self.pos.1.is_finite() {
+            self.rel = (0.0, 0.0);
+            self.refresh_pos();
+            self.h_speed = 0.0;
+            self.v_speed = 0.0;
+            self.set_cur_foothold(self.base_foothold);
+            self.horizontal = Horizontal::Stop;
+            self.set_vertical(Vertical::Stop);
+        }
         // 원본은 이동 뒤에 남은 시간을 깎고, 떠 있으면 상태를 바꾸지 않는다.
         self.rest -= elapsed;
         if self.rest <= 0.0 && self.vertical == Vertical::Stop {
