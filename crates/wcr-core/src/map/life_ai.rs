@@ -20,6 +20,7 @@
 //!   못하고 `Fixed`가 되는데, 실제 배포본은 항상 `cy`를 채우므로 이 폴백은 없던 데이터용이다.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::foothold::{FootholdGraph, blocking_contact};
 use super::{Foothold, Life, LifeKind, MapData, MapRect};
@@ -270,8 +271,8 @@ pub struct LifeController {
     available: MapRect,
     /// 사이클 방지용 방문 표시(탐색마다 비운다).
     visited: Vec<usize>,
-    /// 그래프.
-    graph: FootholdGraph,
+    /// 그래프 — 맵 하나를 모든 컨트롤러가 **공유**한다(개체마다 복제하지 않는다).
+    graph: Arc<FootholdGraph>,
     /// 현재 위치.
     pos: (f32, f32),
     /// 아래 점프가 가능한가(원본 `DownJumpEnabled` 기본 거짓).
@@ -280,8 +281,11 @@ pub struct LifeController {
 
 impl LifeController {
     /// 생명체 하나로 컨트롤러를 만든다(원본 생성자 + `InitCurFoothold` + `InitMoveXLimit`).
+    ///
+    /// `graph`는 [`Arc`]로 받는다 — 맵의 발판 그래프는 몹·NPC 수만큼 복제할 이유가 없다
+    /// ([`LifeSimulation::from_map`]).
     #[must_use]
-    pub fn new(life: &Life, graph: FootholdGraph) -> Self {
+    pub fn new(life: &Life, graph: Arc<FootholdGraph>) -> Self {
         let base = (
             life.x as f32,
             if life.cy != 0 { life.cy } else { life.y } as f32,
@@ -447,6 +451,7 @@ impl LifeController {
             self.set_cur_foothold(self.base_foothold);
             self.horizontal = Horizontal::Stop;
             self.set_vertical(Vertical::Stop);
+            self.reset_auxiliary_state();
         }
         // 원본은 이동 뒤에 남은 시간을 깎고, 떠 있으면 상태를 바꾸지 않는다.
         self.rest -= elapsed;
@@ -596,11 +601,11 @@ impl LifeController {
         self.max_x = rx1
             .map_or(area.right as f32, |value| value as f32)
             .min(area.right as f32);
-        if self.base.0 < self.min_x {
-            self.min_x = self.base.0;
-        } else if self.base.0 > self.max_x {
-            self.max_x = self.base.0;
-        }
+        // `rx0 > rx1`이거나 `rx1 < available.left`인 발판에서는 두 한계가 뒤집혀
+        // `min_x > max_x`가 될 수 있다. 그대로 두면 궤적 판정의 `clamp(min_x, max_x)`가
+        // `min <= max` 단언에 걸려 패닉하므로 **둘 다** 기준 위치를 포함하게 넓힌다.
+        self.min_x = self.min_x.min(self.base.0);
+        self.max_x = self.max_x.max(self.base.0);
         // 평평한 발판 묶음의 끝에서 ±20px까지 넓힌다(원본 주석의 실데이터 근거).
         if let Some(foothold) = self.current_foothold()
             && foothold.is_flat()
@@ -1450,6 +1455,14 @@ impl LifeController {
         let excluded = ignored.or(self.fall_start_foothold);
         let h_speed = horizontal_speed;
         let mut v_speed = start_v_speed;
+        // 여기서 쓰는 `clamp`는 `min <= max`를 요구한다(위반하면 패닉). 위 호출부들이
+        // `min_x <= max_x`를 지키지만, 라이브러리가 어떤 데이터에서도 패닉하지 않도록
+        // 넘친 경우에는 순서를 바로잡아 한 점으로 좁힌다.
+        let (clamp_min, clamp_max) = if self.min_x <= self.max_x {
+            (self.min_x, self.max_x)
+        } else {
+            (self.max_x, self.min_x)
+        };
         let dt = 1.0 / 30.0;
         let steps = (((limit_x / (h_speed.abs().max(1.0) * dt)).ceil())
             .max(((max_limit_y - min_limit_y) / (MAX_FALL_SPEED * dt)).ceil())
@@ -1472,7 +1485,7 @@ impl LifeController {
         let mut next = pos;
         for _ in 0..steps {
             previous = next;
-            let h = (next.0 + h_speed * dt).clamp(self.min_x, self.max_x);
+            let h = (next.0 + h_speed * dt).clamp(clamp_min, clamp_max);
             v_speed = (v_speed + GRAVITY * dt).min(MAX_FALL_SPEED);
             let v = next.1 + v_speed * dt;
             next = (h, v);
@@ -1565,7 +1578,21 @@ impl LifeController {
             self.flip = self.base_flip;
             self.horizontal = Horizontal::Stop;
             self.set_vertical(Vertical::Stop);
+            self.reset_auxiliary_state();
         }
+    }
+
+    /// 위치를 시작 지점으로 되돌릴 때 함께 버려야 하는 **점프·낙하 보조 상태**.
+    ///
+    /// 이것들이 남으면 복구 뒤에도 예전 발판·높이를 기준으로 판단한다. 특히
+    /// `down_jump_start_y`가 `Some`인 채 남으면 `move_on_ground`가 매 프레임 조기 반환해
+    /// 영원히 서 있게 된다.
+    fn reset_auxiliary_state(&mut self) {
+        self.down_jump_start_y = None;
+        self.down_jump_foothold = None;
+        self.fall_start_foothold = None;
+        self.last_vertical_wall = None;
+        self.jump_start_index = 0;
     }
 }
 
@@ -1583,13 +1610,16 @@ pub struct LifeSimulation {
 
 impl LifeSimulation {
     /// 맵의 몹·NPC로 만든다.
+    ///
+    /// 발판 그래프는 맵마다 하나만 만들고 [`Arc`]로 모든 컨트롤러가 함께 쓴다(예전에는 이동하지
+    /// 않는 NPC까지 컨트롤러마다 그래프를 통째로 복제했다).
     #[must_use]
     pub fn from_map(data: &MapData) -> Self {
-        let graph = FootholdGraph::build(&data.footholds);
+        let graph = Arc::new(FootholdGraph::build(&data.footholds));
         let controllers = data
             .life
             .iter()
-            .map(|life| LifeController::new(life, graph.clone()))
+            .map(|life| LifeController::new(life, Arc::clone(&graph)))
             .collect();
         Self { controllers }
     }
@@ -1631,6 +1661,11 @@ impl LifeSimulation {
 mod tests {
     use super::{AiRandom, Horizontal, LifeAnimation, LifeController, LifeMotion, LifeSimulation};
     use crate::map::{Foothold, FootholdGroup, Life, LifeKind, MapData};
+
+    /// 테스트용 공유 그래프(`LifeController::new`는 `Arc<FootholdGraph>`를 받는다).
+    fn test_graph(data: &MapData) -> std::sync::Arc<super::FootholdGraph> {
+        std::sync::Arc::new(super::FootholdGraph::build(&data.footholds))
+    }
 
     fn foothold(id: i32, x1: i32, y1: i32, x2: i32, y2: i32, prev: i32, next: i32) -> Foothold {
         Foothold {
@@ -1700,8 +1735,7 @@ mod tests {
     fn mob_stands_on_its_foothold_and_steps_within_bounds() {
         let data = flat_map();
         let life = mob(&data, 0);
-        let mut controller =
-            LifeController::new(&life, super::FootholdGraph::build(&data.footholds));
+        let mut controller = LifeController::new(&life, test_graph(&data));
         assert_eq!(controller.foothold(), 1);
         assert!((controller.position().1 - 100.0).abs() < 0.001);
         let start = controller.position().0;
@@ -1726,8 +1760,7 @@ mod tests {
             cy: 100,
             ..Life::default()
         };
-        let mut controller =
-            LifeController::new(&life, super::FootholdGraph::build(&data.footholds));
+        let mut controller = LifeController::new(&life, test_graph(&data));
         let before = controller.position();
         for _ in 0..100 {
             controller.step(33.0);
@@ -1752,8 +1785,8 @@ mod tests {
     fn deterministic_trace_covers_stand_move_and_stays_on_foothold() {
         let data = flat_map();
         let life = mob(&data, 0);
-        let graph = super::FootholdGraph::build(&data.footholds);
-        let mut first = LifeController::new(&life, graph.clone());
+        let graph = test_graph(&data);
+        let mut first = LifeController::new(&life, std::sync::Arc::clone(&graph));
         let mut second = LifeController::new(&life, graph);
         let mut states = Vec::new();
         let mut mirror = Vec::new();
@@ -1792,8 +1825,7 @@ mod tests {
     fn walks_across_linked_footholds() {
         let data = flat_map();
         let life = mob(&data, 0);
-        let mut controller =
-            LifeController::new(&life, super::FootholdGraph::build(&data.footholds));
+        let mut controller = LifeController::new(&life, test_graph(&data));
         controller.set_horizontal(Horizontal::Right);
         controller.rest = 100.0;
         for _ in 0..240 {
@@ -1833,8 +1865,7 @@ mod tests {
             rx1: 200,
             ..Life::default()
         };
-        let mut controller =
-            LifeController::new(&life, super::FootholdGraph::build(&data.footholds));
+        let mut controller = LifeController::new(&life, test_graph(&data));
         controller.set_horizontal(Horizontal::Right);
         controller.rest = 100.0;
         controller.motion = LifeMotion {
@@ -1862,8 +1893,7 @@ mod tests {
     fn motion_without_move_keeps_standing() {
         let data = flat_map();
         let life = mob(&data, 0);
-        let mut controller =
-            LifeController::new(&life, super::FootholdGraph::build(&data.footholds));
+        let mut controller = LifeController::new(&life, test_graph(&data));
         controller.motion = LifeMotion {
             can_move: false,
             can_jump: false,
@@ -1873,5 +1903,187 @@ mod tests {
             controller.step(33.0);
         }
         assert_eq!(controller.animation(), LifeAnimation::Stand);
+    }
+
+    // -----------------------------------------------------------------------
+    // 교차 리뷰 회귀(2026-12-05): 이동 범위 뒤집힘·복구 보조 상태·그래프 공유
+    // -----------------------------------------------------------------------
+
+    /// 경사 발판 + `rx0 > rx1` — `min_x > max_x`로 남으면 궤적 판정의 `clamp`가 패닉한다.
+    #[test]
+    fn sloped_foothold_with_inverted_rx_keeps_move_limits_ordered() {
+        let mut data = flat_map();
+        // x=0,y=100 → x=100,y=60 인 경사 발판 하나.
+        data.footholds = vec![FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![foothold(1, 0, 100, 100, 60, 0, 0)],
+        }];
+        let life = Life {
+            index: 0,
+            kind: LifeKind::Mob,
+            id: 100_100,
+            x: 60,
+            y: 80,
+            foothold: 1,
+            cy: 80,
+            rx0: 150,
+            rx1: 50,
+            ..Life::default()
+        };
+        let mut controller = LifeController::new(&life, test_graph(&data));
+        assert!(
+            controller.min_x <= controller.max_x,
+            "이동 범위가 뒤집혔다: {:?}..{:?}",
+            controller.min_x,
+            controller.max_x
+        );
+        assert!(
+            controller.min_x <= controller.base.0 && controller.base.0 <= controller.max_x,
+            "기준 위치가 범위 밖이다: {:?}",
+            controller.base
+        );
+        controller.motion = LifeMotion {
+            can_move: true,
+            can_jump: true,
+            can_fly: false,
+        };
+        for _ in 0..600 {
+            controller.step(33.0);
+            let pos = controller.position();
+            assert!(pos.0.is_finite() && pos.1.is_finite(), "{pos:?}");
+        }
+    }
+
+    /// `rx1 < available.left` — `rx1`을 지도 경계로 자르면 `max_x < base.0`이 된다.
+    #[test]
+    fn rx_below_map_bounds_keeps_move_limits_ordered() {
+        let mut data = flat_map();
+        // 지도 경계(=발판 영역)가 20부터 시작하는 경사 발판 — 평지 넓힘(±20px)이 적용되지 않는다.
+        data.footholds = vec![FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![foothold(1, 20, 100, 100, 60, 0, 0)],
+        }];
+        let life = Life {
+            index: 0,
+            kind: LifeKind::Mob,
+            id: 100_100,
+            x: 0,
+            y: 80,
+            foothold: 1,
+            cy: 80,
+            rx0: -100,
+            rx1: -50,
+            ..Life::default()
+        };
+        let mut controller = LifeController::new(&life, test_graph(&data));
+        assert!(
+            controller.min_x <= controller.max_x,
+            "이동 범위가 뒤집혔다: {:?}..{:?}",
+            controller.min_x,
+            controller.max_x
+        );
+        assert!(controller.min_x <= controller.base.0);
+        assert!(controller.max_x >= controller.base.0);
+        controller.motion = LifeMotion {
+            can_move: true,
+            can_jump: true,
+            can_fly: false,
+        };
+        for _ in 0..600 {
+            controller.step(33.0);
+            let pos = controller.position();
+            assert!(pos.0.is_finite() && pos.1.is_finite(), "{pos:?}");
+        }
+    }
+
+    /// 뒤집힌 범위가 남아 있어도 궤적 판정(`clamp(min_x, max_x)`)이 패닉하지 않는다.
+    #[test]
+    fn jump_trajectory_with_inverted_limits_does_not_panic() {
+        let data = flat_map();
+        let life = mob(&data, 0);
+        let mut controller = LifeController::new(&life, test_graph(&data));
+        // 어떤 데이터에서도 라이브러리 패닉은 없다 — 범위를 직접 뒤집어 확인한다.
+        controller.min_x = 150.0;
+        controller.max_x = 50.0;
+        controller.h_speed = 100.0;
+        controller.set_horizontal(Horizontal::Right);
+        let reached = controller.has_possible_foothold(
+            controller.position(),
+            1,
+            40.0,
+            -80.0,
+            0.0,
+            100.0,
+            -300.0,
+            false,
+            None,
+        );
+        // 값은 데이터에 달라지지만, 패닉 없이 끝나고 범위도 그대로 유지된다.
+        let _ = reached;
+        assert_eq!(controller.min_x, 150.0);
+        assert_eq!(controller.max_x, 50.0);
+    }
+
+    /// `pos_guard`가 시작 위치로 되돌릴 때 점프·낙하 보조 상태도 비운다.
+    #[test]
+    fn pos_guard_clears_jump_and_fall_auxiliary_state() {
+        let data = flat_map();
+        let life = mob(&data, 0);
+        let mut controller = LifeController::new(&life, test_graph(&data));
+        controller.down_jump_start_y = Some(10.0);
+        controller.down_jump_foothold = Some(0);
+        controller.fall_start_foothold = Some(0);
+        controller.last_vertical_wall = Some(0);
+        controller.jump_start_index = 1;
+        // 지도 밖(POS_GUARD_MARGIN 500px 초과)으로 밀어 복구를 일으킨다.
+        controller.rel = (9000.0, 0.0);
+        controller.refresh_pos();
+        controller.step(33.0);
+        assert_eq!(controller.position(), controller.base);
+        assert_eq!(controller.down_jump_start_y, None);
+        assert_eq!(controller.down_jump_foothold, None);
+        assert_eq!(controller.fall_start_foothold, None);
+        assert_eq!(controller.last_vertical_wall, None);
+        assert_eq!(controller.jump_start_index, 0);
+    }
+
+    /// NaN 복구에서도 같은 보조 상태를 비운다(남으면 `move_on_ground`가 영원히 멈춘다).
+    #[test]
+    fn nan_recovery_clears_jump_and_fall_auxiliary_state() {
+        let data = flat_map();
+        let life = mob(&data, 0);
+        let mut controller = LifeController::new(&life, test_graph(&data));
+        controller.down_jump_start_y = Some(10.0);
+        controller.down_jump_foothold = Some(0);
+        controller.fall_start_foothold = Some(0);
+        controller.last_vertical_wall = Some(0);
+        controller.jump_start_index = 1;
+        controller.rel = (f32::NAN, 0.0);
+        controller.refresh_pos();
+        assert!(!controller.position().0.is_finite());
+        controller.step(33.0);
+        assert!(controller.position().0.is_finite());
+        assert_eq!(controller.position(), controller.base);
+        assert_eq!(controller.down_jump_start_y, None);
+        assert_eq!(controller.down_jump_foothold, None);
+        assert_eq!(controller.fall_start_foothold, None);
+        assert_eq!(controller.last_vertical_wall, None);
+        assert_eq!(controller.jump_start_index, 0);
+    }
+
+    /// 시뮬레이션의 모든 컨트롤러가 발판 그래프 하나를 공유한다(개체별 복제 없음).
+    #[test]
+    fn simulation_shares_one_foothold_graph() {
+        let mut data = flat_map();
+        data.life = vec![mob(&data, 0), mob(&data, 1), mob(&data, 2)];
+        let simulation = LifeSimulation::from_map(&data);
+        let controllers = simulation.controllers();
+        assert_eq!(controllers.len(), 3);
+        let first = std::sync::Arc::as_ptr(&controllers[0].graph);
+        for controller in &controllers[1..] {
+            assert_eq!(std::sync::Arc::as_ptr(&controller.graph), first);
+        }
     }
 }
