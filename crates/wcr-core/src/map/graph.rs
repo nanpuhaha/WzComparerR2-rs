@@ -96,7 +96,8 @@ mod tests {
 
     fn graph_root() -> WzNode {
         let mut root = WzNode::directory("Graph.img");
-        let mut group = WzNode::directory("01");
+        // 100000000의 자리는 `100000000 / 10_000_000 = "10"`이다 — 올바른 자리에 둔다.
+        let mut group = WzNode::directory("10");
         let mut map = WzNode::directory("100000000");
         let mut portal = WzNode::directory("portal");
         let mut first = WzNode::directory("0");
@@ -111,9 +112,9 @@ mod tests {
         portal.push(second);
         portal.push(broken);
         map.push(portal);
-        // 자리(`<id/10000000>`)가 틀린 맵을 이웃 자리에 둔다 — 원본의 폴백 경로를 본다.
         group.push(map);
         root.push(group);
+        // 자리(`<id/10000000>`)가 틀린 맵을 이웃 자리에 둔다 — 원본의 폴백 경로를 본다.
         let mut wrong = WzNode::directory("02");
         let mut wrong_map = WzNode::directory("200000000");
         let mut wrong_portal = WzNode::directory("portal");
@@ -123,6 +124,16 @@ mod tests {
         wrong_portal.push(entry);
         wrong_map.push(wrong_portal);
         wrong.push(wrong_map);
+        // 올바른 자리에 있는 같은 ID의 가짜 엔트리 — 기본(`/ 10_000_000`) 경로가 이기기 위해
+        // 전부 선형 폴백으로 찾지 않는지 보는 대조군이다.
+        let mut decoy_map = WzNode::directory("100000000");
+        let mut decoy_portal = WzNode::directory("portal");
+        let mut decoy_entry = WzNode::directory("0");
+        decoy_entry.push(WzNode::int("portalNum", 0));
+        decoy_entry.push(WzNode::int("targetMap", 100_000_099));
+        decoy_portal.push(decoy_entry);
+        decoy_map.push(decoy_portal);
+        wrong.push(decoy_map);
         root.push(wrong);
         root
     }
@@ -130,6 +141,8 @@ mod tests {
     #[test]
     fn reads_portal_graph_entries() {
         let root = graph_root();
+        // 자리에 맞게 둔 맵은 `map_id / 10_000_000` 기본 경로로 찾는다(다른 자리의 가짜
+        // 엔트리를 집지 않는다).
         let entries = graph_portals(&root, 100_000_000);
         assert_eq!(entries.len(), 2);
         assert_eq!(
@@ -140,6 +153,7 @@ mod tests {
             }
         );
         assert_eq!(entries[1].portal_num, 3);
+        assert!(!entries.iter().any(|entry| entry.target_map == 100_000_099));
         // 자리와 무관하게 다른 그룹의 맵도 찾는다(원본의 폴백).
         let fallback = graph_portals(&root, 200_000_000);
         assert_eq!(fallback.len(), 1);

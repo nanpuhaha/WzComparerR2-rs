@@ -353,9 +353,20 @@ impl ObjMotion {
         let mut nodes = Vec::new();
         match node.find("moveNode") {
             Some(move_node) => {
+                // `moveNode` 자식 이름은 숫자다. 파일 순서를 그대로 누적하면 `"10"`이 `"2"` 앞에
+                // 올 수 있어 `StartPos`/`StartTime`이 뒤바뀐다. 숫자 순서로 정렬한 뒤 누적한다.
+                let mut children: Vec<(i64, &WzNode)> = move_node
+                    .children
+                    .iter()
+                    .enumerate()
+                    .map(|(position, child)| {
+                        (child.name.parse::<i64>().unwrap_or(position as i64), child)
+                    })
+                    .collect();
+                children.sort_by_key(|(index, _)| *index);
                 let mut start_pos = (0_i32, 0_i32);
                 let mut start_time = 0_i32;
-                for child in &move_node.children {
+                for (_, child) in children {
                     let node = ObjMoveNode {
                         move_w: int_of(child.find("moveW")).unwrap_or(0),
                         move_h: int_of(child.find("moveH")).unwrap_or(0),
@@ -451,6 +462,15 @@ impl ObjMotion {
             }
             7 | 8 => {
                 let half = (f64::from(node.move_delay) + period) * 2.0;
+                // `moveDelay`가 `-moveP`면 `half == 0`이다 — `rem_euclid(0.0)`은 `NaN`을 만들고,
+                // 그 값이 그대로 좌표가 되면 그림이 사라진다(`flip`의 같은 가드).
+                if half.is_nan() || half <= 0.0 {
+                    return (node.start_pos.0 as f32, node.start_pos.1 as f32);
+                }
+                // 이 구간의 시작 시각·시작 위치를 존중한다. 전체 시각을 구간 길이 하나로 나누면
+                // (예전 동작) 둘째 구간의 위상이 어긋나고 `StartTime`이 무시된다. 대신 구간 시작
+                // 시각만큼 빼고 진동 주기(`half`)의 나머지를 쓴다 — 한 구간짜리 데이터는 종전과 같다.
+                time -= f64::from(node.start_time);
                 time = time.rem_euclid(half);
                 let back = time >= half / 2.0;
                 if back {
@@ -460,7 +480,10 @@ impl ObjMotion {
                 if back {
                     progress = 1.0 - progress;
                 }
-                (w * progress, h * progress)
+                (
+                    w * progress + f64::from(node.start_pos.0),
+                    h * progress + f64::from(node.start_pos.1),
+                )
             }
             _ => (0.0, 0.0),
         };
@@ -718,6 +741,73 @@ mod tests {
         let mut still = WzNode::directory("0");
         still.push(WzNode::int("moveType", 0));
         assert!(ObjMotion::from_node(&still).is_none());
+    }
+
+    #[test]
+    fn obj_motion_guards_zero_half_and_uses_each_move_node() {
+        // `moveDelay`가 `-moveP`면 half == 0 — 예전에는 `rem_euclid(0.0)`으로 NaN이 나왔다.
+        let mut frame = WzNode::directory("0");
+        frame.push(WzNode::int("moveType", 7));
+        let mut move_node = WzNode::directory("moveNode");
+        let mut leg = WzNode::directory("0");
+        leg.push(WzNode::int("moveW", 10));
+        leg.push(WzNode::int("moveP", 1_000));
+        leg.push(WzNode::int("moveDelay", -1_000));
+        move_node.push(leg);
+        frame.push(move_node);
+        let motion = ObjMotion::from_node(&frame).expect("이동 정보");
+        let (x, y) = motion.offset(500);
+        assert!(x.is_finite() && y.is_finite(), "{x},{y}");
+        assert!((x - 0.0).abs() < 1e-3, "{x}");
+        assert!(!motion.flip(500, false));
+
+        // 다중 moveNode: 둘째 구간은 첫 구간의 `StartTime`·`StartPos`를 이어받는다.
+        let mut frame = WzNode::directory("0");
+        frame.push(WzNode::int("moveType", 7));
+        let mut move_node = WzNode::directory("moveNode");
+        let mut first = WzNode::directory("0");
+        first.push(WzNode::int("moveW", 10));
+        first.push(WzNode::int("moveP", 1_000));
+        let mut second = WzNode::directory("1");
+        second.push(WzNode::int("moveW", 6));
+        second.push(WzNode::int("moveP", 500));
+        move_node.push(first);
+        move_node.push(second);
+        frame.push(move_node);
+        let motion = ObjMotion::from_node(&frame).expect("이동 정보");
+        assert_eq!(motion.total_period(), 1_500);
+        assert_eq!(motion.nodes[1].start_time, 1_000);
+        assert_eq!(motion.nodes[1].start_pos, (10, 0));
+        // 둘째 구간 중간(1250ms): 시작 위치 10 + 6×0.5 = 13.
+        assert!(
+            (motion.offset(1_250).0 - 13.0).abs() < 1e-3,
+            "{:?}",
+            motion.offset(1_250)
+        );
+    }
+
+    #[test]
+    fn move_nodes_sort_numerically_not_by_file_order() {
+        // 파일 순서가 `"10"` → `"2"`여도 숫자 순서로 누적해야 `StartPos`가 맞는다.
+        let mut frame = WzNode::directory("0");
+        frame.push(WzNode::int("moveType", 6));
+        let mut move_node = WzNode::directory("moveNode");
+        let mut tenth = WzNode::directory("10");
+        tenth.push(WzNode::int("moveW", 100));
+        tenth.push(WzNode::int("moveP", 1_000));
+        let mut second = WzNode::directory("2");
+        second.push(WzNode::int("moveW", 20));
+        second.push(WzNode::int("moveP", 1_000));
+        move_node.push(tenth);
+        move_node.push(second);
+        frame.push(move_node);
+        let motion = ObjMotion::from_node(&frame).expect("이동 정보");
+        assert_eq!(motion.nodes.len(), 2);
+        assert_eq!(motion.nodes[0].move_w, 20);
+        assert_eq!(motion.nodes[1].move_w, 100);
+        assert_eq!(motion.nodes[1].start_pos, (20, 0));
+        assert_eq!(motion.nodes[1].start_time, 1_000);
+        assert!(motion.nodes.last().is_some_and(|node| node.is_last));
     }
 
     #[test]

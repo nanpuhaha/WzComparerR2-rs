@@ -505,14 +505,51 @@ pub(crate) fn int_of(node: Option<&WzNode>) -> Option<i32> {
 }
 
 /// 실수(실수 타입이거나 숫자 문자열 — 원본 `GetValueEx<float>`).
+///
+/// 문자열은 정수만이 아니라 `"0.75"` 같은 소수도 받는다(원본은 `float.Parse`를 쓴다).
 #[must_use]
 pub(crate) fn float_of(node: Option<&WzNode>) -> Option<f32> {
     let node = node?;
     match &node.value {
         WzValue::Float(value) => Some(*value),
         WzValue::Double(value) => Some(*value as f32),
-        _ => int_of(Some(node)).map(|value| value as f32),
+        _ => text_of(Some(node))
+            .and_then(|text| text.trim().parse::<f32>().ok())
+            .or_else(|| int_of(Some(node)).map(|value| value as f32)),
     }
+}
+
+/// 부호 없는 32비트 정수 — ARGB 색처럼 알파가 `>= 0x80`인 값을 `i32`를 거치지 않고 읽는다.
+///
+/// `int_of`(`i32`)로 읽으면 `0x8000_0000..=0xFFFF_FFFF` 범위의 `UInt`/`Long`/10진 문자열이
+/// 변환 실패로 조용히 버려진다(원본 `GetValueEx<uint>`는 그대로 받는다).
+#[must_use]
+pub(crate) fn uint_of(node: Option<&WzNode>) -> Option<u32> {
+    let node = node?;
+    match &node.value {
+        WzValue::Int(value) => Some(*value as u32),
+        WzValue::Short(value) => Some(u32::from(*value as u16)),
+        WzValue::UInt(value) => Some(*value),
+        WzValue::Long(value) => u32::try_from(*value)
+            .ok()
+            .or_else(|| i32::try_from(*value).ok().map(|signed| signed as u32)),
+        WzValue::Bool(value) => Some(u32::from(*value)),
+        WzValue::String(text) => parse_uint_text(text),
+        _ => None,
+    }
+}
+
+/// 숫자 문자열을 `u32`로 읽는다(10진·`0x` 16진, 음수는 2의 보수로 본다).
+fn parse_uint_text(text: &str) -> Option<u32> {
+    let text = text.trim();
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        return u32::from_str_radix(hex, 16).ok();
+    }
+    text.parse::<u32>().ok().or_else(|| {
+        text.parse::<i64>()
+            .ok()
+            .and_then(|value| u32::try_from(value).ok())
+    })
 }
 
 /// 문자열(정수·실수도 원본 `GetValueEx<string>`처럼 문자열로 바꾼다).

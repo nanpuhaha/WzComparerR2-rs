@@ -6,7 +6,7 @@
 use wcr_wz::WzNode;
 
 use super::MapRect;
-use super::{flag_of, float_of, int_of, text_of};
+use super::{flag_of, float_of, int_of, text_of, uint_of};
 
 /// 발판 하나(원본 `FootholdItem`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -442,7 +442,7 @@ impl Life {
             LifeKind::Npc => "Npc",
             LifeKind::Unknown => return None,
         };
-        if self.id == 0 {
+        if self.id <= 0 {
             return None;
         }
         Some(format!("{directory}/{:07}.img/stand/0", self.id))
@@ -491,7 +491,7 @@ impl Reactor {
     /// 원본은 상태 머신으로 단계를 고르지만, 정지 화면의 기본 상태는 `0`이다.
     #[must_use]
     pub fn sprite_key(&self) -> Option<String> {
-        if self.id == 0 {
+        if self.id <= 0 {
             return None;
         }
         Some(format!("Reactor/{:07}.img/0/0", self.id))
@@ -540,17 +540,17 @@ pub struct Particle {
 impl Particle {
     /// 노드 하나를 읽는다(원본 `ParticleItem.LoadFromNode`).
     ///
-    /// `0`,`1`,… 자식이 배치이고, 없으면 노드 자체가 한 배치다.
+    /// 숫자 이름(`0`,`1`,…) 자식이 배치이고, 없으면 노드 자체가 한 배치다. 이름이 `0,1,2…`로
+    /// 연달아 있지 않아도(중간이 비었거나 `1`부터 시작해도) 숫자 순서로 끝까지 읽는다.
     #[must_use]
     pub fn from_node(node: &WzNode) -> Self {
         let path = text_of(node.find("path"));
         let rx = int_of(node.find("rx")).unwrap_or(-100);
         let ry = int_of(node.find("ry")).unwrap_or(-100);
         let z = int_of(node.find("z")).unwrap_or(0);
-        let mut placements = Vec::new();
-        let mut index = 0_usize;
-        while let Some(child) = node.find(&index.to_string()) {
-            placements.push(ParticlePlacement {
+        let mut placements: Vec<ParticlePlacement> = numeric_children(node)
+            .into_iter()
+            .map(|child| ParticlePlacement {
                 x: int_of(child.find("x")).unwrap_or(0),
                 y: int_of(child.find("y")).unwrap_or(0),
                 rx: int_of(child.find("rx")).unwrap_or(rx),
@@ -558,9 +558,8 @@ impl Particle {
                 z: int_of(child.find("z")).unwrap_or(z),
                 path: text_of(child.find("path")),
                 start_hidden: flag_of(child.find("startHidden")),
-            });
-            index = index.saturating_add(1);
-        }
+            })
+            .collect();
         if placements.is_empty() {
             placements.push(ParticlePlacement {
                 x: int_of(node.find("x")).unwrap_or(0),
@@ -627,12 +626,14 @@ pub struct MapLight {
 
 impl MapLight {
     /// `light` 노드를 읽는다(원본 `MapData.LoadLight`).
+    ///
+    /// 숫자 이름(`0`,`1`,…) 자식이 조명이다. 이름이 연달아 있지 않아도(중간이 비었거나 `1`부터
+    /// 시작해도) 숫자 순서로 끝까지 읽는다.
     #[must_use]
     pub fn from_node(node: &WzNode) -> Self {
-        let mut lights = Vec::new();
-        let mut index = 0_usize;
-        while let Some(child) = node.find(&index.to_string()) {
-            lights.push(Light2D {
+        let lights = numeric_children(node)
+            .into_iter()
+            .map(|child| Light2D {
                 kind: int_of(child.find("type")).unwrap_or(0),
                 x: int_of(child.find("x")).unwrap_or(0),
                 y: int_of(child.find("y")).unwrap_or(0),
@@ -642,9 +643,8 @@ impl MapLight {
                 inner_angle: float_of(child.find("inner_angle")).unwrap_or(0.0),
                 outer_angle: float_of(child.find("outer_angle")).unwrap_or(0.0),
                 direction_angle: float_of(child.find("direction_angle")).unwrap_or(0.0),
-            });
-            index = index.saturating_add(1);
-        }
+            })
+            .collect();
         Self {
             mode: int_of(node.find("mode")).unwrap_or(0),
             ambient_color: argb_color(node.find("ambient_color")),
@@ -657,15 +657,30 @@ impl MapLight {
 }
 
 /// ARGB 정수 하나를 색으로 읽는다(원본 `GetXnaColor`).
+///
+/// 알파가 `>= 0x80`이면 상위 비트가 서므로 `i32`를 거치지 않고 `u32`로 직접 읽는다(원본
+/// `GetValueEx<uint>`).
 fn argb_color(node: Option<&WzNode>) -> Option<crate::Color> {
-    let value = int_of(node)?;
-    let packed = value as u32;
+    let packed = uint_of(node)?;
     Some(crate::Color {
         r: ((packed >> 16) & 0xff) as u8,
         g: ((packed >> 8) & 0xff) as u8,
         b: (packed & 0xff) as u8,
         a: ((packed >> 24) & 0xff) as u8,
     })
+}
+
+/// 숫자 이름을 가진 자식들을 이름의 수치 순서로 돌려준다(`"10"`이 `"2"` 뒤에).
+///
+/// 이름이 숫자가 아닌 자식(`info` 같은 설정 노드)은 건너뛴다.
+fn numeric_children(node: &WzNode) -> Vec<&WzNode> {
+    let mut children: Vec<(i64, &WzNode)> = node
+        .children
+        .iter()
+        .filter_map(|child| child.name.parse::<i64>().ok().map(|index| (index, child)))
+        .collect();
+    children.sort_by_key(|(index, _)| *index);
+    children.into_iter().map(|(_, child)| child).collect()
 }
 
 #[cfg(test)]
@@ -774,6 +789,12 @@ mod tests {
             Some("Reactor/2210000.img/0/0")
         );
         assert_eq!(Reactor::default().sprite_key(), None);
+        // 음수 ID도 거른다(`id == 0`만 보면 `Reactor/-0000123.img/...` 같은 키가 생긴다).
+        let negative = Reactor {
+            id: -5,
+            ..Reactor::default()
+        };
+        assert_eq!(negative.sprite_key(), None);
     }
 
     #[test]
@@ -814,6 +835,100 @@ mod tests {
         assert_eq!(particle.placements.len(), 1);
         assert_eq!(particle.placements[0].x, 7);
         assert_eq!(particle.placements[0].rx, -100);
+    }
+
+    #[test]
+    fn argb_color_reads_full_u32_range() {
+        // 알파가 `>= 0x80`이면 `i32` 변환에서 실패해 조용히 드러냈다 — `u32`로 직접 읽는다.
+        // 0xFFFF_FF00 = 알파 255, 빨강 255, 초록 255, 파랑 0.
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::new(
+            "ambient_color",
+            wcr_wz::WzValue::UInt(0xFFFF_FF00),
+        ));
+        let light = MapLight::from_node(&node);
+        let ambient = light.ambient_color.expect("환경광(UInt)");
+        assert_eq!(
+            (ambient.r, ambient.g, ambient.b, ambient.a),
+            (255, 255, 0, 255)
+        );
+
+        // Long은 `u32` 범위까지, 그 밖은 `i32`의 2의 보수로 받는다.
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::new(
+            "back_color",
+            wcr_wz::WzValue::Long(0x80FF_0000),
+        ));
+        let back = MapLight::from_node(&node).back_color.expect("배경색(Long)");
+        assert_eq!((back.r, back.g, back.b, back.a), (255, 0, 0, 128));
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::new(
+            "back_color",
+            wcr_wz::WzValue::Long(i64::from(-256_i32)),
+        ));
+        let back = MapLight::from_node(&node).back_color.expect("배경색(음수)");
+        assert_eq!((back.r, back.g, back.b, back.a), (255, 255, 0, 255));
+
+        // 10진·16진 문자열.
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::string("ambient_color", "4294901760"));
+        assert_eq!(
+            MapLight::from_node(&node)
+                .ambient_color
+                .expect("10진 문자열")
+                .a,
+            255
+        );
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::string("ambient_color", "0x80FFFFFF"));
+        let ambient = MapLight::from_node(&node)
+            .ambient_color
+            .expect("16진 문자열");
+        assert_eq!(ambient.a, 0x80);
+        assert_eq!((ambient.r, ambient.g, ambient.b), (255, 255, 255));
+    }
+
+    #[test]
+    fn float_of_parses_decimal_strings() {
+        // 원본은 `float.Parse`라 `"0.75"`도 받는다(예전에는 `int_of`만 타 `None`이었다).
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::string("luminance_limit", "0.75"));
+        let light = MapLight::from_node(&node);
+        assert!((light.luminance_limit - 0.75).abs() < 1e-6);
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::string("luminance_limit", " 2 "));
+        assert!((MapLight::from_node(&node).luminance_limit - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn numeric_children_skip_gaps_and_sort() {
+        // `Particle`: 중간 번호가 비고 `1`부터 시작해도 끝까지 읽는다.
+        let mut node = WzNode::directory("snow");
+        let mut second = WzNode::directory("2");
+        second.push(WzNode::int("x", 20));
+        let mut first = WzNode::directory("1");
+        first.push(WzNode::int("x", 10));
+        node.push(second);
+        node.push(first);
+        let particle = Particle::from_node(&node);
+        assert_eq!(particle.placements.len(), 2);
+        assert_eq!(particle.placements[0].x, 10);
+        assert_eq!(particle.placements[1].x, 20);
+
+        // `MapLight`: `"10"`이 `"2"` 뒤에 오고, 숫자가 아닌 자식(`mode`)은 조명이 아니다.
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::int("mode", 1));
+        let mut tenth = WzNode::directory("10");
+        tenth.push(WzNode::int("x", 100));
+        let mut second = WzNode::directory("2");
+        second.push(WzNode::int("x", 20));
+        node.push(tenth);
+        node.push(second);
+        let light = MapLight::from_node(&node);
+        assert_eq!(light.mode, 1);
+        assert_eq!(light.lights.len(), 2);
+        assert_eq!(light.lights[0].x, 20);
+        assert_eq!(light.lights[1].x, 100);
     }
 
     #[test]
