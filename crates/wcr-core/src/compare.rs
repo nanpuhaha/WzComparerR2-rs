@@ -8,6 +8,15 @@
 //!
 //! * 다중 이름(같은 이름 자식이 2개 이상) 처리, 스킵 노드(`SelectedNodes`), PNG 픽셀 비교는 CMP-01/CMP-02.
 //! * 지금은 이름 기준 매칭 + 값 비교만 한다(가장 흔한 경우를 정확히).
+//!
+//! 트리 비교(CMP-01)와 별개로, CharaSim 모델끼리의 차이(EasyComparer)는 [`chara`]에 있다.
+
+pub mod chara;
+
+pub use chara::{
+    ChangeKind, CharaDiff, CharaKind, DiffCounts, Field, FieldChange, diff_fields, diff_gear,
+    diff_item, diff_mob, diff_npc, diff_skill,
+};
 
 use wcr_wz::{WzNode, WzValue};
 

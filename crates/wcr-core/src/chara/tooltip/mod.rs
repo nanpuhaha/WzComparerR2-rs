@@ -37,7 +37,7 @@ use crate::tooltip::Color;
 
 pub mod others;
 
-pub use others::{mob_card, npc_card, setitem_card, skill_card};
+pub use others::{mob_card, npc_card, setitem_card, skill_card, skill_card_with_cross};
 
 /// 카드 폭(원본 `new Bitmap(261, …)`).
 pub const CARD_WIDTH: u32 = 261;

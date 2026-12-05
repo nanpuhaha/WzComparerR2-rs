@@ -1,0 +1,5 @@
+[아이템] 2000000 빨간 포션
+증가 1 · 감소 0 · 추가 1 · 삭제 1 · 변경 0
+~ price: 100 → 120 (+20)
+- tradeBlock: 1
++ 샘플 경로: Effect/BasicEff.img/levelup
