@@ -92,7 +92,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let width = width as f32;
     let height = height as f32;
     let max_width = (ui.available_width() - 12.0).max(64.0);
-    let zoom = (max_width / width).max(0.5);
+    // 좁으면 축소(0.5배까지)하되 **넓다고 확대하지는 않는다**(1.0 상한) — 넓은 패널에서 카드가
+    // 픽셀을 뚜렷하게 보이도록 부풀어 보이면 실제 크기를 오해한다.
+    let zoom = (max_width / width).clamp(0.5, 1.0);
     // 긴 카드도 종횡비를 유지한 채 스크롤한다(예전에는 높이만 잘라 비율이 깨졌다).
     egui::ScrollArea::vertical()
         .id_salt("wcr-charsim-preview")

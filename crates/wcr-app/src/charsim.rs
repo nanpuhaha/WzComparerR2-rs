@@ -37,7 +37,9 @@ mod area;
 mod build;
 mod resources;
 
-pub use area::{classify, classify_in_area, detect_area, find_model_root, model_name};
+pub use area::{
+    classify, classify_in_area, detect_area, find_model_root, model_name, resolve_model_root,
+};
 pub(crate) use build::build_card;
 use resources::{
     LinkedCanvasCache, LocationTables, OptionImages, canvas_in, decode_canvas_icon, link_value,
@@ -517,6 +519,19 @@ impl CharaSimState {
             options.frame = FrameStyle::for_grade(grade);
         }
         let image = paint_card(&card, self.glyph(), &options);
+        // `egui::ColorImage::from_rgba_premultiplied`는 길이가 `width*height*4`가 아니면
+        // 내부 `assert_eq!`로 **패닉**한다. 페인터가 폭·높이를 맞춘 이미지만 내지만, 여기서도
+        // 확인해 두어 미리보기 쪽이 그 약속을 믿고 넘어가지 않게 한다.
+        let expected = image.width as usize * image.height as usize * 4;
+        if image.width == 0 || image.height == 0 || image.pixels.len() != expected {
+            return Err(format!(
+                "툴팁 이미지를 만들지 못했다: {}×{} (필요 {}바이트, 실제 {}바이트)",
+                image.width,
+                image.height,
+                expected,
+                image.pixels.len()
+            ));
+        }
         // `blend`는 **프리멀티플라이드** 알파로 쌓는다(`src*a + dst*(1-a)`).
         // `from_rgba_unmultiplied`로 올리면 알파가 두 번 적용되어 배경이 탁해진다.
         let color = egui::ColorImage::from_rgba_premultiplied(
@@ -682,10 +697,10 @@ mod tests {
     use wcr_wz::WzNode;
 
     use super::area::matches_node;
-    use super::resources::canvas_package_candidates;
+    use super::resources::{canvas_package_candidates, outlink_is_unsafe};
     use super::{
         CharaSimKind, classify, classify_in_area, detect_area, find_data_root, find_model_root,
-        find_string_wz, model_name, string_candidates,
+        find_string_wz, model_name, resolve_model_root, string_candidates,
     };
 
     #[test]
@@ -836,6 +851,81 @@ mod tests {
             ),
             Some(("-1".to_owned(), -1))
         );
+    }
+
+    /// `SetItemInfo.img/1000/Effect/2` 같은 숫자 하위 노드는 세트 루트가 아니다(교차 리뷰 재현).
+    #[test]
+    fn set_item_numeric_descendants_are_not_set_roots() {
+        let mut image = WzNode::directory("SetItemInfo.img");
+        let mut set = WzNode::directory("1000");
+        let mut effect = WzNode::directory("Effect");
+        let mut second = WzNode::directory("2");
+        second.push(WzNode::int("incSTR", 5));
+        effect.push(second);
+        set.push(effect);
+        image.push(set);
+
+        assert!(matches_node(CharaSimKind::SetItem, &image.children[0]));
+        assert!(
+            !matches_node(
+                CharaSimKind::SetItem,
+                image.find_path("1000/Effect/2").expect("효과 노드")
+            ),
+            "효과 노드를 세트로 받았다"
+        );
+        assert_eq!(
+            find_model_root(
+                CharaSimKind::SetItem,
+                &image,
+                "SetItemInfo.img",
+                "1000/Effect/2"
+            ),
+            Some(("1000".to_owned(), 1_000))
+        );
+    }
+
+    /// `Item.wz`의 장비 픽스처는 선택이 `info/option/0`처럼 깊어도 장비로 확정된다.
+    #[test]
+    fn deep_selection_inside_a_gear_fixture_classifies_as_gear() {
+        let mut image = WzNode::directory("01002000.img");
+        let mut info = WzNode::directory("info");
+        let mut option = WzNode::directory("option");
+        option.push(WzNode::int("0", 40_300_000));
+        info.push(option);
+        image.push(info);
+        // 예전 분류는 `model_name`의 `"0"`에 걸려 실패하고 `info`만 보고 아이템 루트를 골랐다.
+        assert_eq!(model_name("01002000.img", "info/option/0"), "0");
+        assert_eq!(
+            resolve_model_root(CharaSimKind::Item, &image, "01002000.img", "info/option/0"),
+            Some((CharaSimKind::Gear, String::new(), 1_002_000))
+        );
+        // 이미지 루트를 골라도, 한 단계 안쪽(`info`)을 골라도 장비다.
+        for inner in ["", "info"] {
+            assert_eq!(
+                resolve_model_root(CharaSimKind::Item, &image, "01002000.img", inner),
+                Some((CharaSimKind::Gear, String::new(), 1_002_000)),
+                "안쪽 '{inner}'"
+            );
+        }
+    }
+
+    /// Windows 구분자가 섞인 `_outlink`도 DATA 루트 밖을 가리키지 않는다(교차 리뷰 재현).
+    #[test]
+    fn outlink_rejects_backslash_parent_traversal() {
+        assert!(outlink_is_unsafe(
+            "Character/../Secret/_Canvas/x.img/info/icon"
+        ));
+        assert!(
+            outlink_is_unsafe("Character/..\\..\\outside/_Canvas/x.img/info/icon"),
+            "역슬래시 `..`가 통과했다"
+        );
+        assert!(outlink_is_unsafe(
+            "C:\\NEXON\\Character/_Canvas/x.img/info/icon"
+        ));
+        assert!(outlink_is_unsafe("Character/./Cap/_Canvas/x.img/info/icon"));
+        assert!(!outlink_is_unsafe(
+            "Character/Cap/_Canvas/01002002.img/info/iconRaw"
+        ));
     }
 
     #[test]

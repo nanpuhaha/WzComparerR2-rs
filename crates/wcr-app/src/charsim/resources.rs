@@ -33,11 +33,8 @@ impl LinkedCanvasCache {
     pub(super) fn icon(&mut self, document_path: &Path, outlink: &str) -> Option<IconImage> {
         const MARKER: &str = "/_Canvas/";
         // `..`가 섞인 경로는 DATA 루트 밖을 가리킬 수 있다 — 열지 않는다.
-        if outlink
-            .split('/')
-            .any(|segment| segment == ".." || segment == ".")
-        {
-            self.last_error = Some(format!("_outlink 경로에 `..`가 있다: {outlink}"));
+        if outlink_is_unsafe(outlink) {
+            self.last_error = Some(format!("_outlink 경로에 `..`·드라이브가 있다: {outlink}"));
             return None;
         }
         let Some(position) = outlink.find(MARKER) else {
@@ -98,6 +95,17 @@ impl LinkedCanvasCache {
         ));
         None
     }
+}
+
+/// `_outlink` 경로가 DATA 루트 밖을 가리킬 수 있는가.
+///
+/// Windows에서는 `\`도 경로 구분자다. `/`만 나눠 `..`를 찾으면 `..\\..\\outside`가 검사를
+/// 통과해 `folder.join(part)`가 DATA 루트 밖 `_Canvas.wz`를 열 수 있다(교차 리뷰 지적).
+/// 드라이브(`C:`)·UNC 성분도 같은 이유로 막는다.
+pub(super) fn outlink_is_unsafe(outlink: &str) -> bool {
+    outlink
+        .split(['/', '\\'])
+        .any(|segment| matches!(segment, ".." | ".") || segment.contains(':'))
 }
 
 /// outlink의 `Set/분류` 접두로 `_Canvas.wz` 후보를 만든다.

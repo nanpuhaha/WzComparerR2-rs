@@ -161,6 +161,37 @@ pub fn find_model_root(
     None
 }
 
+/// 선택 노드의 (카드 종류, 모델 루트 경로, ID)를 확정한다.
+///
+/// 1) 가장 깊은 숫자 이름으로 종류를 먼저 보고, 2) 그 종류로 모델 루트를 찾은 뒤,
+/// 3) 고른 루트의 **실제 이름**으로 한 번 더 분류한다. 실패한 1)의 종류를 그대로 쓰면
+/// `Item.wz`의 장비 픽스처가 선택이 `info/option/0`처럼 깊을 때 아이템 카드로 간다
+/// (교차 리뷰 재현 — `model_name`이 `"0"`을 돌려준다).
+#[must_use]
+pub fn resolve_model_root(
+    area: CharaSimKind,
+    image_root: &WzNode,
+    image_name: &str,
+    inner_path: &str,
+) -> Option<(CharaSimKind, String, i32)> {
+    let model = model_name(image_name, inner_path);
+    let kind = classify_in_area(area, &model).map_or(area, |(kind, _)| kind);
+    let (model_path, id) = find_model_root(kind, image_root, image_name, inner_path)?;
+    let resolved = if model_path.is_empty() {
+        image_name
+    } else {
+        model_path.rsplit('/').next().unwrap_or(model_path.as_str())
+    };
+    if let Some((resolved_kind, _)) = classify_in_area(area, resolved)
+        && resolved_kind != kind
+        && let Some((path, model_id)) =
+            find_model_root(resolved_kind, image_root, image_name, inner_path)
+    {
+        return Some((resolved_kind, path, model_id));
+    }
+    Some((kind, model_path, id))
+}
+
 fn node_id(kind: CharaSimKind, name: &str) -> Option<i32> {
     let stem = name.strip_suffix(".img").unwrap_or(name);
     let digits = stem.strip_prefix('-').unwrap_or(stem);
@@ -198,9 +229,25 @@ pub(super) fn matches_node(kind: CharaSimKind, node: &WzNode) -> bool {
                 || node.find("icon").is_some()
         }
         // `setItemName`이 없는 세트도 있다(`SetItem::from_node`는 이름을 선택으로 본다).
-        CharaSimKind::SetItem => true,
+        // 다만 **세트 항목의 필드**를 하나라도 가져야 한다. `SetItemInfo.img/1000/Effect/2`처럼
+        // 숫자 이름인 하위 노드를 세트 루트로 받으면 세트 ID 2로 엉뚱한 카드를 만든다
+        // (교차 리뷰 재현 — 실제 세트는 `1000`이다).
+        CharaSimKind::SetItem => SET_FIELDS.iter().any(|field| node.find(field).is_some()),
     }
 }
+
+/// 세트 항목(`SetItemInfo.img/<id>`)이 가진 필드 이름들 — `SetItem::from_node`가 읽는 것.
+///
+/// `Effect/2`(효과 한 단계)·`Effect/0/Option/0`(잠재 참조)은 이 필드를 하나도 갖지 않는다.
+const SET_FIELDS: &[&str] = &[
+    "setItemName",
+    "completeCount",
+    "parts",
+    "expandToolTip",
+    "ItemID",
+    "Effect",
+    "Desc",
+];
 
 /// 선택한 노드에서 모델 이름을 찾는다 — 가장 깊은 숫자 이름(없으면 이미지 이름).
 ///

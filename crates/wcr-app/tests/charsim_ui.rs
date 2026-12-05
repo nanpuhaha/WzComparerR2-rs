@@ -140,15 +140,21 @@ fn skill_tab_shows_the_level_spin_button_with_its_role() {
 #[test]
 fn choosing_level_zero_is_kept_and_shows_the_next_level_card() {
     let (mut harness, _fixture) = skill_harness();
-    harness.state_mut().charsim.skill_level = 0;
-    harness.state_mut().charsim.skill_level_chosen = true;
-    harness.state_mut().charsim.invalidate();
+    // 상태를 직접 바꾸지 않고 **위젯으로** 0을 넣는다(입력→상태 경로까지 덮는다 — 교차 리뷰 지적).
+    assert_eq!(harness.state().charsim.skill_level, 1, "기본은 1레벨");
+    harness
+        .get_by_label("스킬 레벨 입력")
+        .set_value_accesskit(0.0);
     harness.run();
 
     assert_eq!(
         harness.state().charsim.skill_level,
         0,
         "레벨 0이 1로 되돌아갔다"
+    );
+    assert!(
+        harness.state().charsim.skill_level_chosen,
+        "사용자가 고른 레벨로 기록되지 않았다"
     );
     let preview = harness.state().charsim.preview.as_ref().expect("미리보기");
     assert!(

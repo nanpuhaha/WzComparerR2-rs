@@ -8,7 +8,7 @@ use std::path::Path;
 use wcr_core::chara::potential::OptionRef;
 use wcr_core::chara::tooltip::{GearCardSources, TooltipCard};
 
-use super::{CharaSimKind, CharaSimState, classify_in_area, find_model_root, model_name};
+use super::{CharaSimKind, CharaSimState, resolve_model_root};
 use crate::Document;
 use crate::path::NodePath;
 
@@ -62,15 +62,14 @@ fn build(
 
     // 선택이 `info/price`처럼 깊어도 모델 이름(`01002000.img`)으로 종류를 확정한다.
     // 이렇게 해야 `Item.wz` 안의 장비 픽스처가 빈 아이템 카드로 가지 않는다.
-    let model = model_name(&image_name, &inner_path);
-    let kind = classify_in_area(area, &model).map_or(area, |(kind, _)| kind);
-
-    let Some((model_path, id)) = find_model_root(kind, &image.root, &image_name, &inner_path)
+    // (분류→모델 루트→재분류 순서는 [`resolve_model_root`]가 맡는다.)
+    let Some((kind, model_path, id)) =
+        resolve_model_root(area, &image.root, &image_name, &inner_path)
     else {
         return Err(format!(
             "{}에서 {} 모델을 찾지 못했다 (선택: {}, 이미지 루트 '{}({}자식)', 안쪽 '{}')",
             image_path.key(),
-            kind.label(),
+            area.label(),
             path.display(),
             image.root.name,
             image.root.children.len(),

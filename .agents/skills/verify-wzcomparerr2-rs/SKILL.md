@@ -112,8 +112,9 @@ cargo test -p wcr-app --test charsim_ui -- --nocapture
 # CharaSim 사용자 경로(장비·아이템·몹·NPC·세트·`_inlink` 아이콘)
 cargo test -p wcr-app --test charsim_slice2 -- --nocapture
 
-# 실제 CharaSim 세트(저장소 밖, 있을 때만 — 캐릭터·아이템 카드 전수)
-WCR_REAL_WZ_DIR=/workspace/wz-real cargo test -p wcr-app --test real_wz_charsim -- --nocapture
+# 실제 CharaSim 세트(저장소 밖, 있을 때만 — 캐릭터·아이템 카드 **샘플**: `WCR_REAL_WZ_IMAGE_LIMIT`
+# 기본값 3으로 세트당 이미지 수를 줄인다. `#[ignore]`가 붙은 테스트라 `--ignored` 없이는 실행되지 않는다.)
+WCR_REAL_WZ_DIR=/workspace/wz-real cargo test -p wcr-app --test real_wz_charsim -- --ignored --nocapture
 
 # 실제 WZ 세트(저장소 밖, 있을 때만)
 WCR_REAL_WZ_DIR=/workspace/wz-real cargo test -p wcr-app --test real_wz_ui -- --nocapture

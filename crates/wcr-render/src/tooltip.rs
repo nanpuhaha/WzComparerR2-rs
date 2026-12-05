@@ -45,12 +45,16 @@ impl Rgba8Image {
     /// 이미지 한 장의 픽셀 수 상한(약 64 MiB).
     ///
     /// `enlarge_nearest(u32::MAX)` 같은 입력이 **할당 오버플로**로 패닉하지 않도록 막는다.
-    const MAX_PIXELS: usize = 16 * 1024 * 1024;
+    pub const MAX_PIXELS: usize = 16 * 1024 * 1024;
 
     /// 투명 이미지.
     ///
-    /// 크기가 넘치거나 상한을 넘으면 픽셀 버퍼를 비워 둔다(`pixel()`은 `None`, 그리기는 범위
-    /// 검사로 조용히 건너뛴다).
+    /// 크기가 넘치거나 상한을 넘으면 **폭·높이를 0으로 맞추고** 버퍼를 비운다. 폭·높이만 남기고
+    /// 버퍼를 비우면 `width * height * 4`와 `pixels.len()`이 어긋나, `egui`의
+    /// `ColorImage::from_rgba_premultiplied`가 내부 `assert_eq!`로 패닉한다(교차 리뷰 재현).
+    ///
+    /// 그리기는 범위 검사를 하므로 0×0 이미지에 그려도 조용히 건너뛴다(`to_png()`는 실패를
+    /// 돌려준다).
     #[must_use]
     pub fn new(width: u32, height: u32) -> Self {
         let length = (width as usize)
@@ -58,6 +62,13 @@ impl Rgba8Image {
             .and_then(|pixels| pixels.checked_mul(4))
             .filter(|length| *length <= Self::MAX_PIXELS * 4)
             .unwrap_or(0);
+        if length == 0 {
+            return Self {
+                width: 0,
+                height: 0,
+                pixels: Vec::new(),
+            };
+        }
         Self {
             width,
             height,
@@ -313,6 +324,9 @@ pub fn paint_card(
     }
     height = height.saturating_add(9); // 아래 여백
     height = height.clamp(20, 200_000);
+    // 폭×높이가 픽셀 상한을 넘으면 이미지가 0×0이 되어 버린다(그리기·PNG 저장 모두 불가).
+    // 높이를 상한 안으로 줄여 **유효한 이미지**를 낸다(`MAX_PIXELS / width`는 1 이상).
+    height = height.min((Rgba8Image::MAX_PIXELS / width as usize).max(1) as u32);
 
     let mut image = Rgba8Image::new(width, height);
     image.fill_rect_over(0, 0, width, height, options.frame.background);
@@ -679,16 +693,19 @@ fn compact_spans(
     max_width: f32,
 ) -> Vec<(String, Color)> {
     const ELLIPSIS: &str = "..";
-    // 넣을 자리가 없으면 아무것도 그리지 않는다 — `..`만 그리면 오른쪽 칸과 겹쳤다.
-    if max_width <= 0.0 || max_width < glyphs.measure(ELLIPSIS, size) {
-        return Vec::new();
-    }
     let total: f32 = spans
         .iter()
         .map(|(text, _)| glyphs.measure(text, size))
         .sum();
+    // 1) 폭 안에 들어가면 그대로 그린다. `..`보다 좁은 칸이라도 **들어가는 글자는 지우지 않는다**
+    //    (예전에는 이 검사를 먼저 해 `..`보다 좁은 정상 텍스트까지 비웠다 — 교차 리뷰 재현).
     if total <= max_width {
         return spans.to_vec();
+    }
+    // 2) 잘라야 하는데 `..`조차 안 들어가면 아무것도 그리지 않는다 — `..`만 그리면 오른쪽 칸과
+    //    겹쳤다.
+    if max_width <= 0.0 || max_width < glyphs.measure(ELLIPSIS, size) {
+        return Vec::new();
     }
     let budget = (max_width - glyphs.measure(ELLIPSIS, size)).max(0.0);
     let mut out: Vec<(String, Color)> = Vec::new();
@@ -1161,7 +1178,9 @@ mod tests {
                 width: 250,
                 height: 250,
                 scale: 1,
-                rgba: [255, 0, 0, 255].repeat(3),
+                // 선언한 크기만큼 **전부** 채운다. 픽셀 3개만 넣으면 폭 클램프를 지워도
+                // 테스트가 통과한다(교차 리뷰 지적).
+                rgba: [255, 0, 0, 255].repeat(250 * 250),
                 alt: "넓은 초상".to_owned(),
             }),
             max_width: 250,
@@ -1182,6 +1201,31 @@ mod tests {
             }
         }
         assert_eq!(red_on_border, 0, "초상이 오른쪽 테두리를 덮었다");
+    }
+
+    /// 픽셀 상한을 넘는 카드도 폭·높이와 버퍼가 맞는 유효한 이미지여야 한다.
+    ///
+    /// 예전에는 폭·높이만 남기고 버퍼를 비워 `egui::ColorImage::from_rgba_premultiplied`가
+    /// 길이 `assert_eq!`로 패닉할 수 있었다(높이 상한 200,000 × 폭 261 = 52.2M > 16M).
+    #[test]
+    fn oversized_card_is_clamped_to_a_consistent_image() {
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::Spacer { height: u32::MAX });
+        let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        assert!(image.width >= 1 && image.height >= 1);
+        assert_eq!(
+            image.pixels.len(),
+            image.width as usize * image.height as usize * 4,
+            "폭·높이와 픽셀 길이가 다르다"
+        );
+        assert!(
+            image.width as usize * image.height as usize <= Rgba8Image::MAX_PIXELS,
+            "픽셀 상한을 넘었다"
+        );
+        // 상한을 넘기는 크기 요청은 **버퍼를 비운 채로** 폭·높이를 내지 않는다.
+        let empty = Rgba8Image::new(1_000_000, 1_000_000);
+        assert_eq!((empty.width, empty.height), (0, 0));
+        assert!(empty.pixels.is_empty());
     }
 
     /// `CartBlock::Stars`의 총 별 수가 `u32::MAX`여도 넘치지 않는다.
