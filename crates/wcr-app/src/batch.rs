@@ -307,6 +307,11 @@ fn run_worker(
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
+            if cards >= request.max_items {
+                // 상한에 닿았고 **더 만들 후보가 있다** — 잘림으로 알린다.
+                truncated = true;
+                break;
+            }
             let path = if inner.is_empty() {
                 image_path.clone()
             } else {
@@ -354,10 +359,6 @@ fn run_worker(
                 }
             }
             progress.written.store(written, Ordering::Relaxed);
-            if cards >= request.max_items {
-                truncated = true;
-                break;
-            }
         }
         if produced == 0 && !truncated && !cancel.load(Ordering::Relaxed) {
             // 모델 후보가 하나도 없던 이미지(`ItemOption.img` …)는 건너뛴 것으로 센다.
