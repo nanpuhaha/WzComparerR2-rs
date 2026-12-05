@@ -130,9 +130,11 @@ pub fn substitute(
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::new();
     let mut index = 0_usize;
-    // 색이 열려 있는가(`#c`·`#$g`·`#$x`·`#fc…`를 지나왔는가). 열려 있으면 닫는 `#` 뒤에 영문이
-    // 와도 `#`을 지켜야 한다(`#c10%#HP 회복`). 예전에는 `#HP`를 통째로 지워 `#c10% 회복`이 됐다.
-    let mut color_open = false;
+    // 열려 있는 색의 수(`#c`·`#$g`·`#$x`·`#fc…`를 지나온 횟수에서 닫는 `#`을 뺀 값). 0이면 색이
+    // 닫혀 있다. 열려 있으면 닫는 `#` 뒤에 영문이 와도 `#`을 지켜야 한다(`#c10%#HP 회복`).
+    // 예전에는 `bool` 하나라 중첩 색(`#cA#cB#C#D`)에서 첫 `#` 뒤 상태가 닫혀 `D`가 사라졌다.
+    // 폰트 태그(`#$^b`·`#$$`)는 색을 건드리지 않는다.
+    let mut color_depth = 0_usize;
     while index < chars.len() {
         let ch = chars[index];
         if ch != '#' {
@@ -153,12 +155,17 @@ pub fn substitute(
             continue;
         }
         // 3. 색·폰트 태그(`#c`·`#k`·`#$…`·`#fc…#`)는 마크업 파서 몫 — 원문 유지.
-        if let Some((end, opens)) = markup_tag_end(&chars, index) {
+        if let Some((end, change)) = markup_tag_end(&chars, index) {
             // 형식이 깨진 `#fc`(닫는 `#`이 없다)이면 `end == index + 1`이라 `#`만 지운다(원본과 같다).
             if end > index + 1 {
                 out.extend(chars[index..end].iter());
             }
-            color_open = opens;
+            match change {
+                TagColor::Open => color_depth += 1,
+                TagColor::Close => color_depth = color_depth.saturating_sub(1),
+                // 폰트 태그·형식이 깨진 태그는 색 상태를 그대로 둔다.
+                TagColor::Keep => {}
+            }
             index = end;
             continue;
         }
@@ -167,7 +174,11 @@ pub fn substitute(
         if token_end == token_start {
             // 맨 `#`은 스택이 비어 있으면 `#c`처럼 열고, 열려 있으면 닫는다(원본 `Text.Parser`).
             out.push('#');
-            color_open = !color_open;
+            if color_depth == 0 {
+                color_depth = 1;
+            } else {
+                color_depth -= 1;
+            }
             index += 1;
             continue;
         }
@@ -199,10 +210,10 @@ pub fn substitute(
                 |value| format_value(value, "aranComboCon", options),
             );
             let _ = write!(out, "#c{value}#");
-        } else if color_open {
+        } else if color_depth > 0 {
             // 닫는 `#`이 먼저다 — 토큰은 다음 반복에서 글자로 나간다(원본 `beginC` 분기).
             out.push('#');
-            color_open = false;
+            color_depth -= 1;
             index += 1;
             continue;
         } else if token.chars().all(|ch| ch.is_ascii_digit()) {
@@ -295,24 +306,60 @@ fn continues_identifier(chars: &[char], index: usize) -> bool {
     matches!(chars.get(index), Some(ch) if ch.is_ascii_lowercase() || *ch == '_')
 }
 
-/// `#`(start)부터 시작하는 **마크업 태그**의 (끝 위치, 색을 여는가).
+/// `#`(start) 뒤의 소문자 구간이 **닫는 `#`으로 끝나는 색 구간**인가(`#cfoo#bar`).
+///
+/// 마크업 파서는 `#c`를 무조건 색 열기로 보므로 `#cfoo#`는 글자 `foo`를 주황으로 칠하는
+/// 정상 태그다. 여기서 속성 토큰으로 오인해 지우면 `foo`와 구간이 통째로 사라진다.
+/// 닫는 `#`이 없는 `#cooltime초`·`#cr%`는 속성 이름으로 남긴다.
+fn lowercase_color_span(chars: &[char], index: usize) -> bool {
+    let mut cursor = index;
+    while matches!(chars.get(cursor), Some(ch) if ch.is_ascii_lowercase() || *ch == '_') {
+        cursor += 1;
+    }
+    cursor > index && chars.get(cursor) == Some(&'#')
+}
+
+/// 마크업 태그가 색 스택에 하는 일.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagColor {
+    /// 색을 연다(`#c`·`#$g`·`#fc…#`).
+    Open,
+    /// 색을 닫는다(`#k`).
+    Close,
+    /// 색과 무관하다(`#$^b`·`#$$` 폰트 태그, 형식이 깨진 태그).
+    Keep,
+}
+
+/// `#`(start)부터 시작하는 **마크업 태그**의 (끝 위치, 색 스택에 하는 일).
 ///
 /// 원본 `SummaryParser.GetSkillSummary`가 값 해석에 실패한 뒤 처리하는 분기와 같다.
 /// `#c`/`#k`/`#$x`·`#$^b`는 두세 글자, `#fc(0x)AARRGGBB#`는 닫는 `#`까지다. 형식이 깨진 `#fc`는
 /// 태그가 아니라 **글자**로 남긴다(9글자를 지우지 않는다).
-fn markup_tag_end(chars: &[char], start: usize) -> Option<(usize, bool)> {
+fn markup_tag_end(chars: &[char], start: usize) -> Option<(usize, TagColor)> {
     if chars.get(start) != Some(&'#') {
         return None;
     }
     match chars.get(start + 1)? {
-        'c' if !continues_identifier(chars, start + 2) => Some((start + 2, true)),
-        'k' if !continues_identifier(chars, start + 2) => Some((start + 2, false)),
+        'c' if !continues_identifier(chars, start + 2)
+            || lowercase_color_span(chars, start + 2) =>
+        {
+            Some((start + 2, TagColor::Open))
+        }
+        'k' if !continues_identifier(chars, start + 2)
+            || lowercase_color_span(chars, start + 2) =>
+        {
+            Some((start + 2, TagColor::Close))
+        }
         '$' if start + 2 < chars.len() => {
-            // `#$^<폰트>`는 네 글자, 그 밖(`#$g`·`#$x`·`#$$`)은 세 글자다.
-            if chars[start + 2] == '^' && start + 3 < chars.len() {
-                Some((start + 4, false))
+            // `#$^<폰트>`는 네 글자(폰트 — 색 상태 유지), 그 밖(`#$g`·`#$x`·`#$$`)은 세 글자다.
+            // `#$$`는 폰트 태그고, `#$g`/`#$x`/`#$y`/`#$e`/`#$S`는 색을 연다(`markup.rs`와 같다).
+            let key = chars[start + 2];
+            if key == '^' && start + 3 < chars.len() {
+                Some((start + 4, TagColor::Keep))
+            } else if key == '$' {
+                Some((start + 3, TagColor::Keep))
             } else {
-                Some((start + 3, false))
+                Some((start + 3, TagColor::Open))
             }
         }
         'f' if chars.get(start + 2) == Some(&'c') => {
@@ -328,7 +375,7 @@ fn markup_tag_end(chars: &[char], start: usize) -> Option<(usize, bool)> {
                 cursor += 1;
             }
             if cursor - hex_start == 8 && chars.get(cursor) == Some(&'#') {
-                Some((cursor + 1, true))
+                Some((cursor + 1, TagColor::Open))
             } else {
                 // 형식이 아니다 — 태그로 보지 않고 원문을 지킨다.
                 let limit = (start + 16).min(chars.len());
@@ -336,7 +383,7 @@ fn markup_tag_end(chars: &[char], start: usize) -> Option<(usize, bool)> {
                     .iter()
                     .position(|ch| *ch == '#')
                     .map_or(start + 1, |offset| start + 1 + offset + 1);
-                Some((end, false))
+                Some((end, TagColor::Keep))
             }
         }
         _ => None,
@@ -636,11 +683,20 @@ impl ExprParser<'_> {
                         let args = self.arguments()?;
                         match args.as_slice() {
                             // `Math.Floor(Math.Log(1000, 10))`은 부동소수 오차로 2.9999999999999996이
-                            // 되어 2가 된다(교차 리뷰 재현). 정수에 아주 가까운 값을 정수로 올린다.
+                            // 되어 2가 된다(교차 리뷰 재현). 정확한 거듭제곱일 때만 반올림값을 쓰고,
+                            // 아니면 내림한다 — 상향 epsilon은 `log2(2^40 - 1)`처럼 정수 바로 아래 값을
+                            // 다음 정수로 올려 버린다(교차 리뷰 재현).
                             [value] if *value > 0.0 => {
                                 let result = value.log(base);
-                                let epsilon = result.abs().max(1.0) * 1e-12;
-                                Some((result + epsilon).floor())
+                                let rounded = result.round();
+                                // `powf`의 오차를 고려한 상대 허용치(≈ ulp 4개)다.
+                                // `2^40 - 1`과 `2^40`의 차이(1/1.1e12)는 이 허용치보다 크다.
+                                let tolerance = value.abs() * f64::EPSILON * 4.0;
+                                if (base.powf(rounded) - value).abs() <= tolerance {
+                                    Some(rounded)
+                                } else {
+                                    Some(result.floor())
+                                }
                             }
                             [_] => Some(0.0),
                             _ => None,
@@ -924,6 +980,10 @@ mod tests {
         assert_eq!(evaluate("log10(100)", 0), Some(2.0));
         assert_eq!(evaluate("log2(1024)", 0), Some(10.0));
         assert_eq!(evaluate("log2(1000)", 0), Some(9.0));
+        // 정수 바로 아래 값은 반올림하지 않는다(예전 `(result + epsilon).floor()`는 40으로 올렸다).
+        assert_eq!(evaluate("log2(1099511627775)", 0), Some(39.0));
+        assert_eq!(evaluate("log2(1099511627776)", 1), Some(40.0));
+        assert_eq!(evaluate("log10(999999999999)", 0), Some(11.0));
     }
 
     /// `%`는 나머지다(예전에는 무시해 `10 % -3`이 `10 - 3` = 7이 됐다).
@@ -953,6 +1013,42 @@ mod tests {
             substitute("#cHello#World", 1, None, options),
             "#cHello#World"
         );
+    }
+
+    /// 색을 여는 태그(`#$g`)와 폰트 태그(`#$^b`·`#$$`)를 구분한다.
+    #[test]
+    fn dollar_color_tags_open_and_font_tags_keep_the_state() {
+        let options = SummaryOptions::default();
+        // `#$g`는 색을 연다 — 뒤의 닫는 `#`과 `HP`가 남는다.
+        assert_eq!(substitute("#$g10%#HP", 1, None, options), "#$g10%#HP");
+        // `#$^b`는 폰트 태그다 — 열려 있던 색을 초기화하지 않는다.
+        assert_eq!(substitute("#c10%#$^b#HP", 1, None, options), "#c10%#$^b#HP");
+        assert_eq!(substitute("#c10%#$$H#P", 1, None, options), "#c10%#$$H#P");
+    }
+
+    /// 중첩 색에서 첫 닫는 `#` 뒤에도 색 상태가 남아 뒤 텍스트가 사라지지 않는다.
+    #[test]
+    fn nested_colors_keep_the_outer_state() {
+        let text = substitute(
+            "#c외부#fcFFFF0000#내부#바깥#HP",
+            1,
+            None,
+            SummaryOptions::default(),
+        );
+        assert_eq!(text, "#c외부#fcFFFF0000#내부#바깥#HP");
+        let rich = parse_markup_with(&text, Color::WHITE, &NoNames);
+        assert_eq!(rich.plain_text(), "외부내부바깥HP");
+    }
+
+    /// 닫는 `#`이 있는 소문자 색 구간(`#cfoo#bar`)은 속성 토큰이 아니라 태그다.
+    #[test]
+    fn lowercase_color_span_is_not_a_property_token() {
+        let text = substitute("#cfoo#bar", 1, None, SummaryOptions::default());
+        assert_eq!(text, "#cfoo#bar");
+        let rich = parse_markup_with(&text, Color::WHITE, &NoNames);
+        assert_eq!(rich.plain_text(), "foobar");
+        assert_eq!(rich.lines[0][0].color, SKILL_ORANGE);
+        assert_eq!(rich.lines[0][1].color, Color::WHITE);
     }
 
     /// 아이템 이름 태그(`#t<id>#`)는 마크업 파서가 푼다 — 값 치환이 지우지 않는다.

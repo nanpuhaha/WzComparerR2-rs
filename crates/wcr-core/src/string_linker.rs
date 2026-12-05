@@ -127,19 +127,21 @@ impl SkillText {
         if !other.name.is_empty() {
             self.name = other.name;
         }
-        if other.desc.is_some() {
+        // `Some("")`도 "값이 있다"로 보면 기존 문구를 지운다. `String.wz`에 `desc = ""`가 있으면
+        // 화면에서 설명이 사라졌다(교차 리뷰 재현) — 비어 있지 않은 값만 덮어쓴다.
+        if other.desc.as_ref().is_some_and(|text| !text.is_empty()) {
             self.desc = other.desc;
         }
-        if other.pdesc.is_some() {
+        if other.pdesc.as_ref().is_some_and(|text| !text.is_empty()) {
             self.pdesc = other.pdesc;
         }
-        if !other.h.is_empty() {
+        if !other.h.is_empty() && other.h.iter().any(|line| !line.is_empty()) {
             self.h = other.h;
         }
-        if other.ph.is_some() {
+        if other.ph.as_ref().is_some_and(|text| !text.is_empty()) {
             self.ph = other.ph;
         }
-        if other.hch.is_some() {
+        if other.hch.as_ref().is_some_and(|text| !text.is_empty()) {
             self.hch = other.hch;
         }
         for (level, text) in other.extra_h {

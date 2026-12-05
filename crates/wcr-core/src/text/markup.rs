@@ -178,7 +178,16 @@ pub fn parse_with(input: &str, default_color: Color, names: &dyn NameResolver) -
                             colors.push(color);
                             index += offset + 9;
                         }
-                        // 형식이 아니면 `#`만 소비한다(원본 `break`).
+                        // 형식이 아니면 글자로 남긴다. 닫는 `#`까지 **같이** 글로 써야 그 `#`이
+                        // 다음 반복에서 색을 열지 않는다(`#fcZZZZZZZZ#hi`의 `hi`가 물들었다).
+                        _ if closed => {
+                            // `#` + `fc`(+`0x`) + 8자 + 닫는 `#` — 닫는 `#`까지 글자로 남긴다.
+                            let literal: String =
+                                chars[index - 1..index + offset + 9].iter().collect();
+                            buffer.push_str(&literal);
+                            index += offset + 9;
+                        }
+                        // 닫는 `#`이 없으면 `#`만 소비한다(원본 `break`).
                         _ => {}
                     }
                 } else if rest.starts_with('k') {
@@ -386,6 +395,12 @@ mod tests {
         assert_eq!(
             rich.lines[0].first().map(|span| span.color),
             Some(Color::WHITE)
+        );
+        // 잘못된 태그의 닫는 `#`이 색을 열면 `hi`가 주황이 된다.
+        assert!(
+            rich.lines[0].iter().all(|span| span.color == Color::WHITE),
+            "뒤 글자가 물들었다: {:?}",
+            rich.lines[0]
         );
     }
 

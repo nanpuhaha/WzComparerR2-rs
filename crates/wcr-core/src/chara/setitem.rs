@@ -324,8 +324,17 @@ fn combine_part(parts: &mut Vec<SetItemPart>, matches: GearMatcher) -> Option<i3
             .retain(|item_id| !matches(GearType::from_code(*item_id)));
     }
     parts.retain(|part| !part.item_ids.is_empty());
-    // 부위 번호 `i32::MAX`에서 `+ 1`이 넘쳐 패닉하던 것을 피한다(교차 리뷰 재현).
-    let part = max_index.unwrap_or(0).saturating_add(1);
+    // 부위 번호 `i32::MAX`에서 `+ 1`이 넘쳐 패닉하던 것을 피하고(교차 리뷰 재현),
+    // 남은 부위가 이미 쓰는 번호를 다시 쓰지 않는다. `i32::MAX` 부위가 살아남으면 더 올릴 수
+    // 없으므로 부위가 쓰지 않는 가장 작은 번호를 고른다(예전에는 같은 번호를 받아
+    // `SetItem::from_node`가 먼저 찾은 부위에 무기 설명을 붙였다).
+    let mut part = max_index.unwrap_or(0).saturating_add(1);
+    if parts.iter().any(|existing| existing.part == part) {
+        part = 0;
+        while parts.iter().any(|existing| existing.part == part) {
+            part += 1;
+        }
+    }
     parts.push(SetItemPart {
         part,
         item_ids: collected,
@@ -440,5 +449,65 @@ mod tests {
                 .iter()
                 .any(|part| part.part == 2 && part.item_ids == vec![1_300_000])
         );
+    }
+
+    /// `i32::MAX` 부위가 살아남아도 새 부위는 **쓰이지 않은** 번호를 받는다(교차 리뷰 재현).
+    #[test]
+    fn combine_part_avoids_a_max_index_that_survives() {
+        let mut parts = vec![SetItemPart {
+            part: i32::MAX,
+            item_ids: vec![1_300_000, 1_002_000],
+            ..SetItemPart::default()
+        }];
+        let combined = super::combine_part(&mut parts, |gear_type| gear_type.is_weapon());
+        let combined = combined.expect("합친 부위");
+        assert_ne!(combined, i32::MAX, "부위 번호가 겹쳤다: {parts:?}");
+        let mut numbers: Vec<i32> = parts.iter().map(|part| part.part).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        assert_eq!(
+            numbers.len(),
+            parts.len(),
+            "부위 번호가 중복됐다: {parts:?}"
+        );
+        assert!(
+            parts
+                .iter()
+                .any(|part| part.part == i32::MAX && part.item_ids == vec![1_002_000]),
+            "모자가 자기 부위에 남지 않았다: {parts:?}"
+        );
+    }
+
+    /// 위 경우를 `from_node`로 끝까지 돌려 모자가 자기 설명을, 무기가 새 부위를 갖는다.
+    #[test]
+    fn max_index_part_keeps_its_description() {
+        let mut node = setitem_node();
+        let mut item_ids = WzNode::directory("ItemID");
+        let mut mixed = WzNode::directory(&i32::MAX.to_string());
+        mixed.push(WzNode::string("representName", "빨간 모자"));
+        mixed.push(WzNode::string("typeName", "모자"));
+        mixed.push(WzNode::int("0", 1_002_000));
+        mixed.push(WzNode::int("1", 1_300_000));
+        item_ids.push(mixed);
+        *node.find_mut("ItemID").expect("ItemID") = item_ids;
+        let mut desc = WzNode::directory("Desc");
+        desc.push(WzNode::string("weapon", "무기"));
+        node.push(desc);
+
+        let set = SetItem::from_node(1_000, &node);
+        let cap = set
+            .item_parts
+            .iter()
+            .find(|part| part.item_ids == vec![1_002_000])
+            .expect("모자 부위");
+        assert_eq!(cap.represent_name.as_deref(), Some("빨간 모자"));
+        assert_eq!(cap.type_name.as_deref(), Some("모자"));
+        let weapon = set
+            .item_parts
+            .iter()
+            .find(|part| part.represent_name.as_deref() == Some("무기"))
+            .expect("합쳐진 무기 부위");
+        assert_eq!(weapon.item_ids, vec![1_300_000]);
+        assert_ne!(weapon.part, cap.part, "부위 번호가 겹쳤다");
     }
 }

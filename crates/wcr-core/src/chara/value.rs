@@ -79,7 +79,9 @@ pub fn format_float(value: f64) -> String {
     if value.is_finite()
         && (value - value.round()).abs() < f64::EPSILON
         && value >= i64::MIN as f64
-        && value <= i64::MAX as f64
+        // `i64::MAX as f64`는 `2^63`으로 **반올림**된다. `<=`로 두면 `2.0_f64.powi(63)`이
+        // 범위 안으로 들어와 `as i64` 포화(9223372036854775807)로 1이 틀린다(교차 리뷰 재현).
+        && value < i64::MAX as f64
     {
         return format!("{}", value.round() as i64);
     }
@@ -158,5 +160,11 @@ mod tests {
         assert_eq!(format_float(1e18), "1000000000000000000");
         assert_eq!(format_float(-1e20), "-100000000000000000000");
         assert_eq!(format_float(f64::INFINITY), "inf");
+        // `i64::MAX as f64`는 `2^63`이다 — 그 값 자체가 정수 경로로 들어가면 1이 틀린다.
+        let boundary = format_float(2.0_f64.powi(63));
+        assert_ne!(boundary, "9223372036854775807", "포화했다: {boundary}");
+        assert!(boundary.starts_with("922337203685477"), "{boundary}");
+        // 아래쪽 경계(`i64::MIN`)는 정확히 표현되므로 정수로 찍는다.
+        assert_eq!(format_float(-(2.0_f64.powi(63))), "-9223372036854775808");
     }
 }
