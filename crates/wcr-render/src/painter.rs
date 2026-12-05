@@ -135,6 +135,35 @@ impl RasterImage {
         }
         Some((y as usize * self.width as usize + x as usize) * 4)
     }
+
+    /// 다른 그림을 `(left, top)`에 그대로 복사한다(알파 합성 없음 — 캡처 블록 이어 붙이기).
+    ///
+    /// 대상 밖으로 나가는 부분은 잘라낸다. 복사한 픽셀 수를 돌려준다.
+    pub fn copy_from(&mut self, source: &Self, left: i32, top: i32) -> usize {
+        let mut copied = 0;
+        for y in 0..source.height {
+            let target_y = top.saturating_add(y as i32);
+            if target_y < 0 || target_y as u32 >= self.height {
+                continue;
+            }
+            for x in 0..source.width {
+                let target_x = left.saturating_add(x as i32);
+                if target_x < 0 || target_x as u32 >= self.width {
+                    continue;
+                }
+                let Some(source_index) = source.index(x as i32, y as i32) else {
+                    continue;
+                };
+                let Some(target_index) = self.index(target_x, target_y) else {
+                    continue;
+                };
+                self.pixels[target_index..target_index + 4]
+                    .copy_from_slice(&source.pixels[source_index..source_index + 4]);
+                copied += 1;
+            }
+        }
+        copied
+    }
 }
 
 /// 그리기 인터페이스.

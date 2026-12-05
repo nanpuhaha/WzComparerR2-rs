@@ -42,11 +42,12 @@ use std::sync::Arc;
 
 use egui::TextureHandle;
 use wcr_core::map::{
-    MapData, ObjMotion, Portal, PortalGraph, SpriteRef, area_codes, area_name, graph_portals,
+    LifeSimulation, MapData, ObjMotion, Portal, PortalGraph, SpriteRef, area_codes, area_name,
+    graph_portals,
 };
 use wcr_render::map::{
-    DEFAULT_FRAME_DELAY, MapCamera, MapViewOptions, MapViewStats, MinimapOptions, SpriteFrame,
-    SpriteSequence, SpriteSource, render_map, render_minimap,
+    DEFAULT_FRAME_DELAY, MapCamera, MapViewOptions, MapViewStats, MinimapOptions, PreviewPlacement,
+    SpriteFrame, SpriteSequence, SpriteSource, render_map, render_minimap,
 };
 use wcr_render::painter::RasterImage;
 use wcr_wz::{WzImage, WzNode, WzValue};
@@ -67,6 +68,12 @@ const ANIMATION_WRAP_MS: u32 = 3_600_000;
 const MINIMAP_MAX_WIDTH: u32 = 320;
 /// 미니맵 오버레이의 최대 높이(px).
 const MINIMAP_MAX_HEIGHT: u32 = 200;
+/// 전체 맵 캡처의 픽셀 상한(원본 `maxTextureWidth/Height` 4096씩 나누어 붙이는 것과 같은 목적).
+const CAPTURE_MAX_PIXELS: u64 = 16 * 1024 * 1024;
+/// 전체 맵 캡처 블록 한 변(원본은 4096 텍스처를 나눠 담는다 — CPU에서는 2048이 빠르다).
+const CAPTURE_BLOCK: u32 = 2048;
+/// 시뮬레이션 한 스텝(ms, 원본 `MaxFrameRate` 33ms).
+const SIM_STEP_MS: f32 = 33.0;
 /// 포탈 핀에 커서가 닿았다고 보는 거리(**화면 px**).
 ///
 /// 포탈 핀은 화면 좌표에 반지름 4로 그려지므로 히트 반경도 화면 픽셀이어야 한다. 월드 단위로
@@ -209,6 +216,19 @@ impl SpriteCache {
     }
 }
 
+/// 맵 위에 놓은 미리보기(스킬 이펙트·아바타 등, MAP-13).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedPreview {
+    /// 스프라이트 키(`Skill/...`, `Mob/...`).
+    pub key: String,
+    /// 월드 x.
+    pub x: i32,
+    /// 월드 y.
+    pub y: i32,
+    /// 좌우 뒤집기.
+    pub flip: bool,
+}
+
 /// MapRender 탭 상태.
 #[derive(Debug)]
 pub struct MapRenderState {
@@ -254,6 +274,26 @@ pub struct MapRenderState {
     dirty: bool,
     /// 지금 미리보기의 화면 크기.
     viewport: (u32, u32),
+    /// 몹·NPC AI 시뮬레이션(맵을 읽을 때 만든다).
+    pub simulation: Option<LifeSimulation>,
+    /// 시뮬레이션 재생 중인가.
+    pub sim_playing: bool,
+    /// 몹 AI를 그릴지(끄면 맵 데이터 위치의 `stand` 그림).
+    pub sim_enabled: bool,
+    /// 진행한 스텝 수(진단·골든).
+    pub sim_steps: u32,
+    /// 고정 스텝 사이에 남은 시간(ms).
+    pub sim_accumulator_ms: f32,
+    /// 미리보기로 놓을 스프라이트 키(사용자가 입력).
+    pub preview_key: String,
+    /// 놓은 미리보기.
+    pub placed_previews: Vec<PlacedPreview>,
+    /// 끌고 있는 미리보기 인덱스.
+    pub preview_drag: Option<usize>,
+    /// 클릭으로 미리보기를 놓는 모드인가.
+    pub preview_armed: bool,
+    /// 마지막 전체 맵 캡처 경로.
+    pub last_full_png: Option<PathBuf>,
 }
 
 impl Default for MapRenderState {
@@ -280,6 +320,16 @@ impl Default for MapRenderState {
             base_image: String::new(),
             dirty: true,
             viewport: (0, 0),
+            simulation: None,
+            sim_playing: false,
+            sim_enabled: true,
+            sim_steps: 0,
+            sim_accumulator_ms: 0.0,
+            preview_key: String::new(),
+            placed_previews: Vec::new(),
+            preview_drag: None,
+            preview_armed: false,
+            last_full_png: None,
         }
     }
 }
@@ -315,6 +365,14 @@ impl MapRenderState {
         self.areas.clear();
         self.map_names.clear();
         self.cache.clear();
+        self.simulation = None;
+        self.sim_playing = false;
+        self.sim_steps = 0;
+        self.sim_accumulator_ms = 0.0;
+        self.placed_previews.clear();
+        self.preview_drag = None;
+        self.preview_armed = false;
+        self.last_full_png = None;
         self.dirty = true;
     }
 
@@ -393,6 +451,151 @@ impl MapRenderState {
     #[must_use]
     pub fn portal_hint(&self, index: usize) -> Option<&str> {
         self.portal_hints.get(index).map(String::as_str)
+    }
+
+    /// 맵 데이터로 시뮬레이션을 (다시) 만든다. 스텝 수는 0으로 돌아간다.
+    pub fn rebuild_simulation(&mut self) {
+        self.simulation = self.data.as_ref().map(LifeSimulation::from_map);
+        self.sim_steps = 0;
+        self.dirty = true;
+    }
+
+    /// 시뮬레이션을 한 스텝 진행한다. 시뮬레이션이 없으면 만든다.
+    pub fn step_simulation(&mut self, dt_ms: f32) {
+        if self.simulation.is_none() {
+            self.rebuild_simulation();
+        }
+        if let Some(simulation) = self.simulation.as_mut() {
+            simulation.step(dt_ms);
+            self.sim_steps = self.sim_steps.saturating_add(1);
+            self.dirty = true;
+        }
+    }
+
+    /// 지금 몹·NPC 자세(렌더 입력). AI를 끄면 빈 표다.
+    #[must_use]
+    pub fn life_poses(&self) -> std::collections::BTreeMap<u32, wcr_core::map::LifePose> {
+        if !self.sim_enabled {
+            return std::collections::BTreeMap::new();
+        }
+        self.simulation
+            .as_ref()
+            .map(LifeSimulation::poses)
+            .unwrap_or_default()
+    }
+
+    /// 시뮬레이션 컨트롤러 수와 지금 걷는 수.
+    #[must_use]
+    pub fn simulation_summary(&self) -> (usize, usize) {
+        match self.simulation.as_ref() {
+            Some(simulation) => (simulation.controllers().len(), simulation.moving_count()),
+            None => (0, 0),
+        }
+    }
+
+    /// 미리보기 그림들을 렌더 입력으로 바꾼다.
+    #[must_use]
+    pub fn preview_placements(&self) -> Vec<PreviewPlacement> {
+        self.placed_previews
+            .iter()
+            .map(|preview| PreviewPlacement {
+                x: preview.x,
+                y: preview.y,
+                key: preview.key.clone(),
+                flip: preview.flip,
+                alpha: 255,
+            })
+            .collect()
+    }
+
+    /// 미리보기 하나를 놓는다(빈 키는 무시).
+    pub fn place_preview(&mut self, key: &str, x: i32, y: i32) -> bool {
+        let key = key.trim();
+        if key.is_empty() {
+            return false;
+        }
+        self.placed_previews.push(PlacedPreview {
+            key: key.to_owned(),
+            x,
+            y,
+            flip: false,
+        });
+        self.dirty = true;
+        true
+    }
+
+    /// 미리보기 하나를 옮긴다.
+    pub fn move_preview(&mut self, index: usize, x: i32, y: i32) {
+        if let Some(preview) = self.placed_previews.get_mut(index)
+            && (preview.x != x || preview.y != y)
+        {
+            preview.x = x;
+            preview.y = y;
+            self.dirty = true;
+        }
+    }
+
+    /// 마지막 미리보기를 지운다.
+    pub fn remove_last_preview(&mut self) -> bool {
+        let removed = self.placed_previews.pop().is_some();
+        if removed {
+            self.preview_drag = None;
+            self.dirty = true;
+        }
+        removed
+    }
+
+    /// 미리보기를 모두 지운다(끌고 있던 인덱스와 지난 합성의 화면 사각형까지 함께 비운다).
+    ///
+    /// 배치 모드(`preview_armed`)는 그대로 둔다 — 그림을 지우는 것과 다음 그림을 놓을
+    /// 준비를 하는 것은 다른 일이다.
+    pub fn clear_previews(&mut self) {
+        self.placed_previews.clear();
+        self.preview_drag = None;
+        self.stats.preview_rects.clear();
+        self.dirty = true;
+    }
+
+    /// 화면 좌표에서 미리보기를 집는다(맨 위/가까운 것).
+    ///
+    /// 마지막 합성에서 **실제로 그려진 화면 사각형**(`MapViewStats::preview_rects`)을 먼저 본다.
+    /// 그림 기준점(`x`,`y`)은 스프라이트 origin에 따라 보이는 부분의 아래·가운데 어디든 될 수
+    /// 있으므로, 기준점 주변 `radius`(화면 px)만 보면 큰 그림을 집을 수 없다.
+    #[must_use]
+    pub fn preview_at_screen(&self, screen: (f32, f32), radius: f32) -> Option<usize> {
+        // 그려진 사각형(겹치면 나중에 그린 것이 위). 합성 뒤에 미리보기를 지웠을 수 있으므로
+        // `index`가 지금 목록 범위 안인지 먼저 확인한다(지난 합성의 인덱스가 남아 있다).
+        if let Some(index) = self
+            .stats
+            .preview_rects
+            .iter()
+            .rev()
+            .filter(|(index, ..)| *index < self.placed_previews.len())
+            .find(|(_, x, y, width, height)| {
+                let (left, top) = (*x as f32, *y as f32);
+                screen.0 >= left
+                    && screen.0 <= left + *width as f32
+                    && screen.1 >= top
+                    && screen.1 <= top + *height as f32
+            })
+            .map(|(index, ..)| *index)
+        {
+            return Some(index);
+        }
+        // 화면 밖으로 나갔거나 아직 그리기 전이면 기준점 주변으로 물러난다.
+        let camera = self.camera.as_ref()?;
+        self.placed_previews
+            .iter()
+            .enumerate()
+            .filter_map(|(index, preview)| {
+                let (x, y) = camera.world_to_screen(preview.x as f32, preview.y as f32);
+                let distance = ((x - screen.0).powi(2) + (y - screen.1).powi(2)).sqrt();
+                (distance <= radius).then_some((distance, index))
+            })
+            .min_by(|(left, _), (right, _)| {
+                left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(_, index)| index)
     }
 }
 
@@ -939,6 +1142,9 @@ impl crate::state::AppState {
 
     /// 맵 이미지 하나를 읽는다(정보가 없으면 오류 문구만 남긴다).
     fn load_map(&mut self, image_path: &crate::path::NodePath, image_name: &str, key: &LoadedKey) {
+        // 같은 문서 안에서 다른 맵을 고를 때도 여기를 지난다 — [`MapRenderState::clear`]가
+        // 시뮬레이션·미리보기(놓은 그림·끌기·배치)·통계를 함께 비우므로, 이전 맵의 미리보기가
+        // 새 맵에 남지 않는다.
         self.maprender.clear();
         self.maprender.loaded_key = Some(key.clone());
         let Some(document) = self.document.as_ref() else {
@@ -1032,6 +1238,7 @@ impl crate::state::AppState {
         self.maprender.note = Some(note);
         self.maprender.data = Some(data);
         self.maprender.camera = None;
+        self.maprender.rebuild_simulation();
         self.maprender.dirty = true;
     }
 
@@ -1080,7 +1287,9 @@ impl crate::state::AppState {
             self.maprender.data = Some(data);
             return;
         };
-        let options = self.maprender.options.clone();
+        let mut options = self.maprender.options.clone();
+        options.life_poses = self.maprender.life_poses();
+        options.previews = self.maprender.preview_placements();
 
         let mut resolver = Resolver {
             document: self.document.as_ref(),
@@ -1255,6 +1464,213 @@ impl crate::state::AppState {
             camera.zoom_at(center, factor);
             self.maprender.dirty = true;
         }
+    }
+
+    /// 시뮬레이션을 실제 시간만큼 진행한다(고정 33ms 스텝, 한 번에 100ms까지).
+    pub fn advance_map_simulation(&mut self, dt_ms: f32) {
+        if !self.maprender.sim_playing || !(dt_ms.is_finite() && dt_ms > 0.0) {
+            return;
+        }
+        self.maprender.sim_accumulator_ms += dt_ms.min(100.0);
+        while self.maprender.sim_accumulator_ms >= SIM_STEP_MS {
+            self.maprender.sim_accumulator_ms -= SIM_STEP_MS;
+            self.maprender.step_simulation(SIM_STEP_MS);
+        }
+    }
+
+    /// 시뮬레이션 한 스텝(버튼).
+    pub fn map_sim_step(&mut self) {
+        self.maprender.step_simulation(SIM_STEP_MS);
+    }
+
+    /// 시뮬레이션을 처음 상태로 되돌린다.
+    pub fn map_sim_reset(&mut self) {
+        self.maprender.rebuild_simulation();
+        self.maprender.sim_accumulator_ms = 0.0;
+    }
+
+    /// 재생/일시정지를 바꿑다(처음 누르면 시뮬레이션을 만든다).
+    pub fn map_sim_toggle(&mut self) {
+        if self.maprender.simulation.is_none() {
+            self.maprender.rebuild_simulation();
+        }
+        self.maprender.sim_playing = !self.maprender.sim_playing;
+        self.maprender.sim_accumulator_ms = 0.0;
+    }
+
+    /// 화면 좌표에 미리보기를 놓는다(배치 모드). 월드 좌표로 바꿔 저장한다.
+    pub fn map_place_preview_at_screen(&mut self, screen: (f32, f32)) -> bool {
+        let Some(camera) = self.maprender.camera.as_ref() else {
+            return false;
+        };
+        let (x, y) = camera.screen_to_world(screen.0, screen.1);
+        let key = self.maprender.preview_key.clone();
+        let placed = self
+            .maprender
+            .place_preview(&key, x.round() as i32, y.round() as i32);
+        if placed {
+            self.maprender.preview_armed = false;
+        }
+        placed
+    }
+
+    /// 미리보기 끌기를 시작한다(없으면 `false`).
+    pub fn map_begin_preview_drag(&mut self, screen: (f32, f32)) -> bool {
+        let hit = self.maprender.preview_at_screen(screen, 14.0);
+        self.maprender.preview_drag = hit;
+        hit.is_some()
+    }
+
+    /// 끌고 있는 미리보기를 화면 좌표로 옮긴다.
+    pub fn map_drag_preview_to(&mut self, screen: (f32, f32)) {
+        let Some(index) = self.maprender.preview_drag else {
+            return;
+        };
+        let Some(camera) = self.maprender.camera.as_ref() else {
+            return;
+        };
+        let (x, y) = camera.screen_to_world(screen.0, screen.1);
+        self.maprender
+            .move_preview(index, x.round() as i32, y.round() as i32);
+    }
+
+    /// 미리보기 끌기를 끝낸다(놓는다).
+    pub fn map_end_preview_drag(&mut self) {
+        self.maprender.preview_drag = None;
+    }
+
+    /// 지도 전체를 PNG로 저장한다(MAP-14).
+    ///
+    /// 원본 `FrmMapRender2.Capture`는 화면 크기(4096) 블록으로 나누어 1:1로 그린 뒤 이어 붙인다.
+    /// 여기도 같은 방식이고, 픽셀 수가 [`CAPTURE_MAX_PIXELS`]를 넘으면 전체를 같은 비율로 줄여
+    /// 한 장으로 그린다(메모리 보호). 배경은 원본 기본값과 같이 불투명 검정이다.
+    ///
+    /// # Errors
+    ///
+    /// 맵이 없거나, 경계가 비었거나, PNG 인코드·저장이 실패하면 메시지.
+    pub fn export_map_full_png(&mut self) -> Result<PathBuf, String> {
+        let (pixels, width, height) = self.render_map_full()?;
+        let bytes = wcr_core::encode_rgba8(width, height, &pixels)
+            .map_err(|error| format!("PNG를 만들지 못했다: {error}"))?;
+        let name = self.map_full_png_name();
+        std::fs::create_dir_all(&self.export_dir)
+            .map_err(|error| format!("저장 폴더를 만들지 못했다: {error}"))?;
+        let target = crate::state::unique_export_path(&self.export_dir, &name);
+        std::fs::write(&target, &bytes)
+            .map_err(|error| format!("PNG를 저장하지 못했다: {error}"))?;
+        self.maprender.last_full_png = Some(target.clone());
+        self.last_export = Some(target.clone());
+        self.status = format!(
+            "맵 전체를 저장했다: {} ({}×{}, {}바이트)",
+            target.display(),
+            width,
+            height,
+            bytes.len()
+        );
+        Ok(target)
+    }
+
+    /// 전체 맵을 그려 RGBA8을 돌려준다(MAP-14).
+    ///
+    /// 블록 카메라를 쓰므로 **시차 배경 기준점**(`parallax_center`)을 맵 전체의 중심으로 한 번만
+    /// 정한다 — 원본 `FrmMapRender2.Capture`가 `Camera.Center`를 고정한 체 `WorldRect`만
+    /// 옮기는 것과 같다. 이렇게 해야 블록마다 배경이 다시 놓이지 않는다.
+    ///
+    /// # Errors
+    ///
+    /// 맵이 없거나 경계가 비었으면 메시지.
+    pub fn render_map_full(&mut self) -> Result<(Vec<u8>, u32, u32), String> {
+        let Some(data) = self.maprender.data.take() else {
+            return Err("맵 데이터가 없다".to_owned());
+        };
+        let result = self.render_full_map(&data);
+        self.maprender.data = Some(data);
+        result
+    }
+
+    /// 전체 맵을 그려 RGBA8을 돌려준다(블록 이어 붙이기 포함).
+    fn render_full_map(&mut self, data: &MapData) -> Result<(Vec<u8>, u32, u32), String> {
+        let world = data.bounds();
+        if world.is_empty() {
+            return Err("맵 경계가 비어 있다".to_owned());
+        }
+        let world_w = world.width().max(1) as u64;
+        let world_h = world.height().max(1) as u64;
+        let (out_w, out_h, zoom) = if world_w.saturating_mul(world_h) > CAPTURE_MAX_PIXELS {
+            let scale = (CAPTURE_MAX_PIXELS as f64 / (world_w * world_h) as f64).sqrt();
+            (
+                ((world_w as f64 * scale).floor() as u64).max(1) as u32,
+                ((world_h as f64 * scale).floor() as u64).max(1) as u32,
+                scale as f32,
+            )
+        } else {
+            (world_w as u32, world_h as u32, 1.0)
+        };
+        let mut options = self.maprender.options.clone();
+        options.life_poses = self.maprender.life_poses();
+        options.previews = self.maprender.preview_placements();
+        // 캡처 전체를 한 화면처럼 본다 — 시차 배경 기준점을 맵 중심 하나로 고정한다.
+        options.parallax_center = Some((
+            world.left as f32 + world.width() as f32 / 2.0,
+            world.top as f32 + world.height() as f32 / 2.0,
+        ));
+        options.background = wcr_core::Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let mut image = RasterImage::new(out_w, out_h);
+        // 축소 캡처는 한 번에 그린다(블록 카메라의 월드 범위가 겹치면 안 된다).
+        let (blocks_x, blocks_y) = if zoom < 1.0 {
+            (1, 1)
+        } else {
+            (out_w.div_ceil(CAPTURE_BLOCK), out_h.div_ceil(CAPTURE_BLOCK))
+        };
+        for by in 0..blocks_y {
+            for bx in 0..blocks_x {
+                let left = bx * CAPTURE_BLOCK;
+                let top = by * CAPTURE_BLOCK;
+                let width = if blocks_x == 1 {
+                    out_w
+                } else {
+                    (out_w - left).min(CAPTURE_BLOCK)
+                };
+                let height = if blocks_y == 1 {
+                    out_h
+                } else {
+                    (out_h - top).min(CAPTURE_BLOCK)
+                };
+                // 블록의 **월드** 중심. `left`/`width`는 출력 픽셀이라, 축소 캡처(`zoom < 1.0`)에서는
+                // 그대로 더하면 월드 중심이 아니라 축소된 화면의 절반이 된다(오른쪽·아래가 잘리고
+                // 왼쪽·위에 검은 여백이 생긴다). 화면 픽셀을 배율로 나눠 월드로 환산한다
+                // — `zoom == 1.0`(`(left + width/2) / 1.0`)이면 예전과 같은 값이다.
+                let center = (
+                    world.left as f32 + (left as f32 + width as f32 / 2.0) / zoom,
+                    world.top as f32 + (top as f32 + height as f32 / 2.0) / zoom,
+                );
+                let mut camera = MapCamera::new(center, zoom, width, height, world);
+                camera.set_clamp(false);
+                let mut resolver = Resolver {
+                    document: self.document.as_ref(),
+                    cache: &mut self.maprender.cache,
+                    base_image: self.maprender.base_image.clone(),
+                };
+                let (block_image, _) = render_map(data, &camera, &mut resolver, &options);
+                image.copy_from(&block_image, left as i32, top as i32);
+            }
+        }
+        Ok((image.pixels().to_vec(), out_w, out_h))
+    }
+
+    fn map_full_png_name(&self) -> String {
+        let stem = self
+            .maprender
+            .data
+            .as_ref()
+            .and_then(|data| data.id.map(|id| format!("{id:09}")))
+            .unwrap_or_else(|| "map".to_owned());
+        format!("map-{stem}-full.png")
     }
 }
 

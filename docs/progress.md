@@ -50,14 +50,14 @@
 | MAP-04 | 카메라/줌/해상도 | wcr-render::map | 부분 | **Slice 1(12-04)**: `MapCamera`(중심·배율·뷰포트 분리, `fit`/`fit_all`, `pan_screen`, `zoom_at`(커서 고정), `clamp_to_world`, `screen_to_world`/`world_to_screen`, `visible_world`). 앱 탭이 끌기·휠·맞춤/확대/축소 버튼. **적대적 교차 리뷰 뒤(2026-12-05)**: 배율 하한을 0.02로 낮춰 `fit_all`이 큰 맵(헤네시스 5830×1764)을 좁은 패널(400×240)에서도 다 보여 준다(예전 하한 0.1에서는 양옆이 잘렸다). **Slice 2(12-05)**: 해상도 프리셋(`MapViewOptions::screen` — 창 크기·800×600·1024×768)을 두고 `screenMode` 판정에 쓴다. 남음: 원본의 `1.1^ZoomLevel` 정수 단계 |
 | MAP-05 | 조명/물 셰이더 | wcr-render::shader | TODO | DXBC 23종 재작성 필요 |
 | MAP-06 | 파티클 | wcr-render::map | 부분 | **Slice 2(12-05)**: `MapData::particles`가 `path`·`rx`/`ry`·`z`·배치(`x`,`y`,`startHidden`)를 읽고, 탭의 `파티클 표시`로 위치 표식을 그린다(통계 `particles`). 실제 파티클 시스템·블렌드 컴퓨트(원본 `Particles/*` 14종)는 Slice 4 |
-| MAP-07 | 지형/이동/충돌 | wcr-render::map | TODO | |
+| MAP-07 | 지형/이동/충돌 | wcr-core::map | 부분 | **Slice 3(12-05)**: `wcr-core::map::foothold`가 발판 그래프(`FootholdGraph` — 그룹·`id` 색인·같은 층 우선 `prev`/`next` 해석·경사 높이·수직 투영·최근접 발판·그룹 후보·선분 교차/막는 접촉)를 만들고, `life_ai::LifeController`가 원본 `BehaviorController`의 결정적 부분(서기·걷기 2.5±2초 상태 결정, 경사 가속/드래그/급경사 미끄러짐, 발판 경계 `prev`/`next` 이동, 끝에서 점프·낙하·반전, 중력·착지·벽 충돌, 수동/랜덤 점프, x 이동 범위 `rx0`/`rx1`)을 xorshift64\* 시드로 재현한다. 사다리·줄은 `LadderRide`(탑승·상하 이동·끝 하차)와 `LadderExit`를 제공하고 탭이 사다리를 디버그 선으로 그린다. 실데이터 헤네시스: 그룹 20·발판 353·벽 58·next 연결 304·사다리 4, AI 90스텝 경계 밖 0건. 남음: 플레이어 아바타 물리, 추격·공격·비행 타겟(사용자 입력·데미지가 필요), 수영/`fly` 모션 판별(Mob WZ 애니메이션 목록 읽기) |
 | MAP-08 | 포탈/월드맵 텔레포트 | wcr-render::ui | TODO | |
 | MAP-09 | 미니맵 | wcr-render::map + wcr-app | 부분 | **Slice 2(12-05)**: `render_minimap`이 `MiniMapInfo`(width/height/centerX/centerY)와 `miniMap/canvas`(`_outlink` 포함)를 한 장으로 합성하고, 지금 카메라의 월드 사각형을 노란 테두리로 얹는다(비율 유지, 영역이 비면 카메라 사각형 사용). 탭이 미리보기 왼쪽 아래에 1:1로 얹고 `미니맵` 토글을 둔다. 실데이터 헤네시스 364×73 캔버스 확인. 남음: `canvasN` 추가 그림·포탈/NPC 미니맵 아이콘·마스크 |
 | MAP-10 | 인게임 UI(채팅/툴팁/옵션) | wcr-render::ui | TODO | egui로 재작성 |
 | MAP-11 | 오디오/BGM | wcr-render::audio | 완료 | **완료(12-04, ADR 0011)**: 실제 스피커로 재생된다. `symphonia`(0.6, 순수 Rust)가 MP3를 f32 PCM으로 풀고(손상 패킷은 건너뛰고, 잘린 파일은 앞부분까지), `mix`가 채널·샘플레이트를 장치에 맞춘다(선형 보간; 8kHz 80프레임 ↔ 48kHz 480프레임, 1kHz 사인 주파수 유지 테스트). `cpal`(0.18) 백엔드는 스트림을 전용 스레드가 소유하고(`Stream`은 `Send`가 아님) 명령 채널로 재생/일시정지/정지/볼륨을 받으며, 스트림은 항상 `play` 상태로 `playing` 플래그로 소리를 낸다. 장치 없음·초기화 실패는 `None`→`NullBackend` 폴백(초기화 3초 타임아웃, 헤드리스 CI 안전). 엔진·`AudioBackend` 트레이트(0010)는 그대로, 트레이트에 `description()` 추가. 실제 `Sound.wz` 3건(44.1k 스테레오 2,403ms·44.1k 모노 444ms·22.05k 모노 3,291ms)에서 메타=디코드=변환 시간 일치·무음 아님 확인. `wcr-render` 단위 40건·`egui_kittest` 2건. 남은 것: 핫플러그 재열기·장치 클럭 위치 보정·샘플 캐시/크로스페이드 |
 | MAP-12 | 스파인 오브젝트/선택기 | wcr-render::map | 부분 | **Slice 2(12-05, 부분)**: `Graph.img`의 포탈→건너가는 맵(`portalNum`/`targetMap`), `AreaCode.img` 지역 이름, 문서 안 `String/Map.img`의 맵 이름으로 포탈 안내 문구를 만들고, 미리보기에서 커서가 포탈 위에 오면 그 문구를 띄운다(상태 줄에도 남는다). 스파인 v2/v4 애니메이션·선택기는 Slice 4 |
-| MAP-13 | 스킬 프리뷰/드래그 아이템 | wcr-render::map | TODO | |
-| MAP-14 | 캡처(스크린샷/녹화) | wcr-render::capture | TODO | |
+| MAP-13 | 스킬 프리뷰/드래그 아이템 | wcr-render::map + wcr-app | 부분 | **Slice 3(12-05)**: `MapViewOptions::previews`(`PreviewPlacement` — 월드 좌표·키·뒤집기·알파)를 `render_map`이 맨 위에 결정적으로 합성하고 통계 `previews`로 센다. 탭은 키 입력(예: `Skill/50000.img/summon/0`) + `배치` 모드(지도 클릭으로 놓기) + 놓은 그림 끌기(지도 끌기와 구분) + 지우기를 제공한다. 남음: 스킬 ID→이펙트 경로 자동 해석(원본 `/skill` 명령), CharaSim 아바타 합성 미리보기 |
+| MAP-14 | 캡처(스크린샷/녹화) | wcr-app::maprender | 완료 | **Slice 3(12-05)**: 현재 화면 PNG(`export_map_png` — 기존)와 **전체 맵 PNG**(`export_map_full_png`)를 둔다. 원본 `FrmMapRender2.Capture`처럼 화면 크기 블록(2048)으로 나누어 1:1로 그린 뒤 이어 붙이고, 픽셀이 `CAPTURE_MAX_PIXELS`(16M)를 넘으면 같은 비율로 줄여 한 장으로 그린다(배경은 원본 기본값인 불투명 검정). **교차 리뷰 뒤**: 블록 카메라마다 달라지던 시차 배경 기준을 `MapViewOptions::parallax_center` 하나로 고정해 이음매를 없앴다. 실데이터 헤네시스 5830×1764/41MB PNG 생성 확인. 남음: 녹화(APNG/GIF/MP4 — EXP-03), 캡처 사각형 직접 지정 |
 | AVT-01 | 아바타 캔버스(부품/ZMap) | wcr-core::avatar | TODO | |
 | AVT-02 | 본/스킨 리깅 | wcr-core::avatar | TODO | |
 | AVT-03 | 프리즘 염색 | wcr-core::avatar | TODO | 16비트 판정 |
@@ -127,6 +127,89 @@ MapRender Slice 2 PR(#6)의 리뷰 지적 23건(Blocker 1 + Major 12 + Minor 10)
 --test formal_state_model`, `WCR_REAL_WZ_DIR=/workspace/wz-real cargo test -p wcr-app
 --test real_wz_slice3 -- --ignored`. 새 kittest: `tests/charsim_slice3.rs`(9건 — 차이 패널·버튼·카탈로그·카탈로그 경로(아이템·스킬)·PNG 저장·
 배치 2건·교차 참조·link 그림·배치 탭 접근성).
+
+## MapRender Slice 3 (2026-12-05) — 발판 충돌·몹 AI·사다리·미리보기·캡처
+
+이슈 #9. Slice 1~2(배경·타일·오브젝트·애니메이션·몹/NPC/리액터·가산 혼합·미니맵) 위에
+MAP-07/MAP-13/MAP-14를 얹었다. 근거는 `upstream/WzComparerR2.MapRender/FootholdManager.cs`,
+`Patches2/FootholdItem.cs`, `Patches2/LadderRopeItem.cs`, `BehaviorController.cs`,
+`FrmMapRender2.cs`(`Capture`), `MobBehaviorBinding.cs`(상태→애니메이션)다.
+
+* **발판 그래프(순수)** — `wcr-core::map::foothold`: `FootholdGraph::build`가 층 사전→전체 사전 순으로
+  `prev`/`next`를 풀고(원본 `FootholdGroup.Build`), `y_on`·`try_get_y`·`nearest_foothold`·`raycast`/
+  `raycast_in_group`·`candidate_*`·`intersection_time`·`blocking_contact`·`segments_intersect`를 옮겼다.
+* **몹/NPC AI(결정적)** — `wcr-core::map::life_ai`: `LifeController`(서기·걷기·점프·낙하, 발판 경계
+  반전, 중력·착지, 벽 충돌, 랜덤 점프, x 범위) + `LifeSimulation`(맵 전체). 난수는 xorshift64\*로
+  시드가 같으면 궤적이 같다. 상태→그림은 원본 `MobBehaviorBinding`의 우선순위(`stand`/`move`/`jump`→
+  `fly`→…)를 `Life::sprite_keys_for`로 둔다.
+* **사다리·줄** — `LadderRide::mount`/`climb`/`exit_position`, `LadderExit::{Riding,Top,Bottom}`.
+* **미리보기(스킬·아바타)** — `PreviewPlacement`를 `render_map`이 가장 위에 합성, 앱 탭이 입력·배치·끌기.
+* **캡처** — 현재 화면 PNG + 전체 맵 PNG(2048 블록 이어 붙이기, 16M 픽셀 상한).
+* **UI/AccessKit** — `AI 재생/일시정지/한 스텝/초기화`, `몹 AI 표시`, `사다리 표시`, `현재 화면 PNG`,
+  `전체 맵 PNG`, 미리보기 키 입력(라벨 `미리보기 스프라이트 키`)·`배치`/`취소`/`지우기`.
+
+검증: `cargo xtask gate`(fmt·clippy `-D warnings`·워크스페이스 테스트·verify-arch·verify-golden),
+`cargo check -p wcr-render --no-default-features`, `WCR_FORMAL_DEPTH=4 cargo test -p wcr-app
+--test formal_state_model`, `WCR_REAL_WZ_DIR=/workspace/wz-real cargo test -p wcr-app --test
+real_wz_map -- --ignored`. 새 테스트: `wcr-core` 발판 그래프 7건·AI 8건, `wcr-render` 포즈/미리보기 2건,
+`tests/maprender_slice3.rs` 6건(결정성·재생/사다리·전체 캡처·미리보기 배치/끌기·UI 접근성·골든),
+실데이터 `real_map_slice3_foothold_ai_and_full_capture`. 골든 `golden/map/slice3_report.txt`(AI
+궤적·포즈·프레임/전체 캡처 체크섬).
+
+**의도된 골든 변경**: `golden/map/slice2_report.txt`의 `frame_fnv1a64` 1건 — 몹이 이제 발판 위
+(`y=35`)에 서고 `stand` 그림을 쓰기 때문이다(예전에는 맵 데이터의 `y=20`에 떠 있었다).
+
+**남은 위험**: `life/cy`가 0인 데이터는 `y`로 대체한다(원본은 0을 그대로 써서 발판을 못 찾는다).
+몹의 `move`/`jump` 그림 유무를 읽지 않으므로 그림이 `stand`뿐인 몹도 걷는 상태로 표시된다
+(그림은 `stand`로 물러난다). 플레이어 아바타·추격/공격·비행은 범위 밖이다.
+
+**독립 적대적 교차 리뷰(`/interrogate`) 뒤 수정(2026-12-05)**:
+
+* **전체 맵 캡처의 시차 배경 이음매(Major)** — 캡처가 2048px 블록마다 새 카메라를 만들어
+  `draw_back`의 시차 기준(`camera.center()`)이 블록마다 달라졌다. 화면 고정 배경(`rx=0`)은
+  블록마다 한 번씩(4200폭 맵에서 3중), 다른 `rx`는 위치가 어긋나 **PNG 한가운데 세로 이음매**가
+  생겼다. 원본 `FrmMapRender2.Capture`처럼 `MapViewOptions::parallax_center`를 한 번(캡처 중심)만
+  정해 모든 블록이 같은 기준을 쓰게 고쳤다. 회귀 테스트: `tests/maprender_slice3.rs::
+  full_map_capture_draws_parallax_back_once`(수정 전 192px → 64px로 실패), `wcr-render`
+  `parallax_center_keeps_back_fixed_across_tiled_cameras`.
+* **미리보기 끌기 히트 판정(Minor)** — 기준점 반경 14px만 보아, 기준점(origin)이 아래·가운데인
+  40px 이상 그림은 보이는 부분을 눌러도 잡히지 않았다. 렌더가 실제로 그린 화면 사각형
+  (`MapViewStats::preview_rects`)으로 판정하고, 없으면 기준점 반경으로 물러난다.
+* **사다리 `climb(NaN)`(Minor)** — 유한하지 않은 이동량이 `y`를 NaN으로 오염시켜 이후 비교가
+  모두 거짓이 됐다(영영 하차 불가). 유한하지 않으면 상태를 바꾸지 않는다.
+* **`MapRect::intersects`(Minor)** — 원본 `Rectangle.Intersects`는 엄격한 부등호(경계만 닿으면
+  거짓)인데 `<=`로 넓게 판정하고 주석도 반대로 적혀 있었다. 원본과 같게 고쳤다(여백 20을 두는
+  호출부라 궤적·골든은 불변).
+
+**2차 교차 리뷰(`head 24b0e04`, 2026-12-05) 뒤 수정**:
+
+* **축소 전체 맵 캡처의 카메라 중심(Major)** — 16M 픽셀을 넘는 맵은 `zoom < 1.0`으로 한 장에
+  줄여 그리는데, 블록 카메라 중심을 `world.left + left + width/2`(출력 픽셀)로 계산해 월드 중심이
+  아니게 됐다(8000×3000에서 중심이 `(4000,1500)` 대신 `(3344,1254)`, 오른쪽·아래가 잘리고
+  왼쪽·위에 검은 여백). 화면 픽셀을 배율로 나눈 `(left + width/2) / zoom`으로 환산해 고쳤다
+  (`zoom == 1.0`이면 이전과 같은 값 — 골든 불변). 회귀 테스트: `tests/maprender_slice3.rs::
+  downscaled_full_map_capture_keeps_the_world_center`(8000×3000 합성 맵, 수정 전 왼쪽 위 마커가
+  `(548,205)`로 밀리고 오른쪽 아래 마커가 그림 밖으로 사라져 실패).
+* **`init_move_x_limit`의 뒤집힌 이동 범위(Major)** — `else if`로 묶여 있어 `rx0 > rx1`(경사 발판)이나
+  `rx1 < available.left` 데이터에서 `min_x > max_x`가 남았고, 궤적 판정의 `f32::clamp(min_x, max_x)`가
+  `min <= max` 단언으로 패닉했다. 두 한계를 **각각** 기준 위치를 포함하게 넓히고(`min_x.min(base.0)`,
+  `max_x.max(base.0)`), `has_possible_foothold`의 `clamp`도 넘친 경우 순서를 바로잡아 라이브러리가
+  어떤 데이터에서도 패닉하지 않게 했다. 회귀 테스트: `wcr-core` `sloped_foothold_with_inverted_rx_…`,
+  `rx_below_map_bounds_…`, `jump_trajectory_with_inverted_limits_does_not_panic`(수정 전 각각
+  `60.0..50.0`, `0.0..-50.0`으로 범위가 뒤집히고 `min > max, or either was NaN`으로 패닉).
+* **점프·낙하 보조 상태 미초기화(Minor)** — `pos_guard`/NaN 복구로 시작 위치에 돌아갈 때
+  `down_jump_start_y`·`down_jump_foothold`·`fall_start_foothold`·`last_vertical_wall`·`jump_start_index`가
+  남았다. 특히 `down_jump_start_y`가 `Some`이면 `move_on_ground`가 매 프레임 조기 반환해 영구 정지
+  한다. `reset_auxiliary_state()`로 두 경로 모두 비운다(테스트 2건).
+* **맵 전환·미리보기 삭제의 잔류 상태(Minor)** — 같은 문서에서 맵을 바꿀 때는 `load_map`이
+  `MapRenderState::clear`를 먼저 부르므로 미리보기·끌기·시뮬레이션 시간이 함께 비워진다(그 동작을
+  `switching_maps_clears_preview_and_simulation_state`로 고정). `preview_at_screen`은 지난 합성의
+  `preview_rects` 인덱스가 지금 목록 밖이면 무시하고, `미리보기 모두 지우기`는
+  `MapRenderState::clear_previews`로 끌기·사각형까지 함께 비운다. `clear()`의 중복 대입
+  (`sim_accumulator_ms = 0.0` 두 번)도 제거.
+* **`FootholdGraph` 개체별 복제(Minor)** — NPC까지 컨트롤러마다 그래프를 통째로 `clone()`했다.
+  `LifeController::new`가 `Arc<FootholdGraph>`를 받고 `LifeSimulation::from_map`이 맵당 하나를
+  만들어 공유한다(`simulation_shares_one_foothold_graph`).
 
 ## 미해결 결정 (feature-map §10)
 

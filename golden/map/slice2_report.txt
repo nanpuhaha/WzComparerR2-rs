@@ -7,4 +7,4 @@ render=160x120 backs=1 objects=1 tiles=1 mobs=1 npcs=1 reactors=1 particles=1 li
 portal0=#0 sp · sp · → 100000000 (헤네시스)
 portal1=#1 pt0 · pv · → 100000001 (헤네시스) · Graph: 100000002 (헤네시스), 100000003 (헤네시스)
 minimap=24x12 fnv1a64=97982de5e04bcc0d
-frame_fnv1a64=e0f4076091bef6ea
+frame_fnv1a64=64ae80b12a4c23f6

@@ -43,6 +43,13 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(ANIMATION_REPAINT_MS));
     }
+    // 몹·NPC AI 진행(재생 중일 때만) — 고정 33ms 스텝으로 결정적으로 움직인다.
+    if state.maprender.sim_playing {
+        let delta_ms = ui.ctx().input(|input| input.stable_dt) * 1000.0;
+        state.advance_map_simulation(delta_ms);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(ANIMATION_REPAINT_MS));
+    }
 
     if state.maprender.is_loaded() {
         controls(ui, state);
@@ -110,14 +117,40 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         minimap_area = Some(minimap_rect);
     }
 
-    // 끌기·휠 입력은 결과를 본 뒤에 반영한다(텍스처가 화면에 올라간 뒤).
+    // 끌기·클릭·휠 입력은 결과를 본 뒤에 반영한다(텍스처가 화면에 올라간 뒤).
+    // 미리보기를 집었으면 지도를 끌지 않는다(그림을 옮긴다).
+    let pointer = ui.ctx().input(|input| input.pointer.interact_pos());
+    let local = pointer.map(|position| {
+        (
+            (position.x - rect.left()).clamp(0.0, width),
+            (position.y - rect.top()).clamp(0.0, height),
+        )
+    });
+    if response.drag_started()
+        && let Some(local) = local
+    {
+        let _ = state.map_begin_preview_drag(local);
+    }
     let drag = response.drag_delta();
     let mut camera_changed = false;
-    if drag != egui::Vec2::ZERO
+    if state.maprender.preview_drag.is_some() {
+        if let Some(local) = local {
+            state.map_drag_preview_to(local);
+        }
+    } else if drag != egui::Vec2::ZERO
         && let Some(camera) = state.maprender.camera.as_mut()
     {
         camera.pan_screen(drag.x, drag.y);
         camera_changed = true;
+    }
+    if response.drag_stopped() {
+        state.map_end_preview_drag();
+    }
+    if response.clicked()
+        && state.maprender.preview_armed
+        && let Some(local) = local
+    {
+        let _ = state.map_place_preview_at_screen(local);
     }
     if response.hovered() {
         let scroll = ui.ctx().input(|input| input.smooth_scroll_delta.y);
@@ -250,6 +283,9 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
             .checkbox(&mut state.maprender.options.show_footholds, "발판 표시")
             .changed();
         changed |= ui
+            .checkbox(&mut state.maprender.options.show_ladders, "사다리 표시")
+            .changed();
+        changed |= ui
             .checkbox(&mut state.maprender.options.show_bounds, "지도 경계")
             .changed();
         changed |= ui
@@ -321,6 +357,81 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
             ui.weak(format!("마지막 저장: {}", last.display()));
         }
     });
+    // 몹·NPC AI 시뮬레이션(MAP-07) — 재생·한 스텝·초기화.
+    ui.horizontal_wrapped(|ui| {
+        ui.label("시뮬레이션");
+        let label = if state.maprender.sim_playing {
+            "AI 일시정지"
+        } else {
+            "AI 재생"
+        };
+        if ui.button(label).clicked() {
+            state.map_sim_toggle();
+            ui.ctx().request_repaint();
+        }
+        if ui.button("AI 한 스텝").clicked() {
+            state.map_sim_step();
+        }
+        if ui.button("AI 초기화").clicked() {
+            state.map_sim_reset();
+        }
+        if ui
+            .checkbox(&mut state.maprender.sim_enabled, "몹 AI 표시")
+            .changed()
+        {
+            state.maprender.mark_dirty();
+        }
+        let (total, moving) = state.maprender.simulation_summary();
+        ui.weak(format!(
+            "몹·NPC {total} · 걷는 중 {moving} · 스텝 {}",
+            state.maprender.sim_steps
+        ));
+    });
+    // 캡처(MAP-14) — 현재 화면과 전체 맵.
+    ui.horizontal_wrapped(|ui| {
+        ui.label("캡처");
+        if ui.button("현재 화면 PNG").clicked()
+            && let Err(error) = state.export_map_png()
+        {
+            state.status = format!("맵 PNG 저장 실패: {error}");
+        }
+        if ui.button("전체 맵 PNG").clicked()
+            && let Err(error) = state.export_map_full_png()
+        {
+            state.status = format!("전체 맵 저장 실패: {error}");
+        }
+        if let Some(last) = state.maprender.last_full_png.clone() {
+            ui.weak(format!("마지막 전체 맵: {}", last.display()));
+        }
+    });
+    // 스킬·아바타 미리보기(MAP-13) — 키를 입력하고 지도 클릭으로 놓고, 끌어 옮긴다.
+    ui.horizontal_wrapped(|ui| {
+        ui.label("미리보기");
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut state.maprender.preview_key)
+                .hint_text("스프라이트 키(예: Mob/0100100.img/stand/0)")
+                .desired_width(260.0),
+        );
+        let _ = access::label_a11y(edit, egui::Role::TextInput, "미리보기 스프라이트 키");
+        let arm_label = if state.maprender.preview_armed {
+            "배치 취소"
+        } else {
+            "배치"
+        };
+        if ui.button(arm_label).clicked() {
+            state.maprender.preview_armed = !state.maprender.preview_armed;
+        }
+        if ui.button("미리보기 지우기").clicked() {
+            state.maprender.remove_last_preview();
+        }
+        if ui.button("미리보기 모두 지우기").clicked() {
+            state.maprender.clear_previews();
+        }
+        ui.weak(format!(
+            "놓은 그림 {}개 · 배치를 누른 뒤 지도를 클릭하세요(끌어서 이동)",
+            state.maprender.placed_previews.len()
+        ));
+    });
 }
 
 /// 해상도 프리셋 이름.
@@ -369,6 +480,20 @@ fn status(ui: &mut Ui, state: &AppState) {
             ui.weak(format!(
                 "파티클 표식 {} · 조명 표식 {} (실제 시스템·빛 계산은 Slice 4)",
                 stats.particles, stats.lights
+            ));
+        }
+        if stats.previews > 0 || !state.maprender.placed_previews.is_empty() {
+            ui.weak(format!(
+                "미리보기 {}개(그린 것 {}개)",
+                state.maprender.placed_previews.len(),
+                stats.previews
+            ));
+        }
+        if state.maprender.simulation.is_some() {
+            let (total, moving) = state.maprender.simulation_summary();
+            ui.weak(format!(
+                "AI 몹·NPC {total} · 걷는 중 {moving} · 스텝 {}",
+                state.maprender.sim_steps
             ));
         }
         if !stats.missing_keys.is_empty() {

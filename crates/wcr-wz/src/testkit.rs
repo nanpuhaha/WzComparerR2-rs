@@ -2524,6 +2524,549 @@ fn build_map_slice2_strings() -> Vec<u8> {
     builder.finish()
 }
 
+// ---------------------------------------------------------------------------
+// MapRender Slice 3 픽스처 — 이어진 발판·사다리·움직이는 몹·스킬 미리보기
+// ---------------------------------------------------------------------------
+
+/// Slice 3 몹의 `move` 프레임(6×6, 빨강).
+const MAP_SLICE3_MOVE_PIXELS: [u8; 6 * 6 * 4] = solid_6x6([230, 60, 60, 255]);
+/// Slice 3 몹의 `jump` 프레임(6×6, 파랑).
+const MAP_SLICE3_JUMP_PIXELS: [u8; 6 * 6 * 4] = solid_6x6([60, 90, 230, 255]);
+/// Slice 3 미리보기 스킬 그림(8×8, 초록).
+const MAP_SLICE3_SKILL_PIXELS: [u8; 8 * 8 * 4] = solid_8x8([50, 210, 80, 255]);
+/// Slice 3 스킬 미리보기의 큰 그림(40×40, 초록) — 기준점 아래 가운데, 끌기 히트 검사용.
+const MAP_SLICE3_SKILL_BIG_PIXELS: [u8; 40 * 40 * 4] =
+    solid::<{ 40 * 40 * 4 }>([50, 210, 80, 255], 40 * 40);
+
+/// MapRender **Slice 3** UI·골든 테스트용 합성 `Map.wz`(PKG1/KMS) 바이트.
+///
+/// Slice 3가 다루는 것만 담는다:
+///
+/// ```text
+/// Map/Map2/100000002.img   info(0,0,200,120) · 0(tile) · foothold 사슬 3개 + 벽 1
+///                          · ladderRope(x=100, y=20..80) · life(몹 rx0/rx1, NPC)
+/// Mob/0100100.img          stand/0 · move/0 · jump/0
+/// Npc/9010000.img          stand/0 (_inlink)
+/// Skill/50000.img          summon/0 — 미리보기용
+/// Tile/tsA.img             bsc/0 (10×10)
+/// ```
+///
+/// 발판: `1`(0,80)-(60,80) ↔ `2`(60,80)-(120,80) ↔ `3`(120,80)-(180,60), 벽 `4`(200,80)-(200,40).
+#[must_use]
+pub fn sample_maprender_slice3_bytes() -> Vec<u8> {
+    let map = build_map_slice3_image();
+    let mob = build_map_slice3_mob();
+    let npc = build_map_slice2_inlinked_npc();
+    let tile = build_map_tile_image();
+    let skill = build_map_slice3_skill();
+
+    let entries = vec![
+        Spec::Dir {
+            name: "Map",
+            children: vec![Spec::Dir {
+                name: "Map2",
+                children: vec![Spec::Image {
+                    name: "100000002.img",
+                    utf16_name: false,
+                    name_by_offset: false,
+                    payload: &map,
+                }],
+            }],
+        },
+        Spec::Dir {
+            name: "Mob",
+            children: vec![Spec::Image {
+                name: "0100100.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &mob,
+            }],
+        },
+        Spec::Dir {
+            name: "Npc",
+            children: vec![Spec::Image {
+                name: "9010000.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &npc,
+            }],
+        },
+        Spec::Dir {
+            name: "Skill",
+            children: vec![Spec::Image {
+                name: "50000.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &skill,
+            }],
+        },
+        Spec::Dir {
+            name: "Tile",
+            children: vec![Spec::Image {
+                name: "tsA.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &tile,
+            }],
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_map_slice3_image() -> Vec<u8> {
+    let foothold = |x1: i32, y1: i32, x2: i32, y2: i32, prev: i32, next: i32| {
+        ImgValue::Object(vec![
+            ("x1", ImgValue::Int(x1)),
+            ("y1", ImgValue::Int(y1)),
+            ("x2", ImgValue::Int(x2)),
+            ("y2", ImgValue::Int(y2)),
+            ("prev", ImgValue::Int(prev)),
+            ("next", ImgValue::Int(next)),
+        ])
+    };
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("VRLeft", ImgValue::Int(0)),
+                ("VRTop", ImgValue::Int(0)),
+                ("VRRight", ImgValue::Int(200)),
+                ("VRBottom", ImgValue::Int(120)),
+            ]),
+        ),
+        (
+            "0",
+            ImgValue::Object(vec![
+                (
+                    "info",
+                    ImgValue::Object(vec![("tS", ImgValue::String("tsA"))]),
+                ),
+                (
+                    "tile",
+                    ImgValue::Object(vec![(
+                        "0",
+                        ImgValue::Object(vec![
+                            ("x", ImgValue::Int(0)),
+                            ("y", ImgValue::Int(0)),
+                            ("u", ImgValue::String("bsc")),
+                            ("no", ImgValue::Int(0)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        ),
+        (
+            "foothold",
+            ImgValue::Object(vec![
+                (
+                    "0",
+                    ImgValue::Object(vec![(
+                        "0",
+                        ImgValue::Object(vec![
+                            ("1", foothold(0, 80, 60, 80, 0, 2)),
+                            ("2", foothold(60, 80, 120, 80, 1, 3)),
+                            ("3", foothold(120, 80, 180, 60, 2, 0)),
+                        ]),
+                    )]),
+                ),
+                (
+                    "1",
+                    ImgValue::Object(vec![(
+                        "0",
+                        ImgValue::Object(vec![("4", foothold(200, 80, 200, 40, 0, 0))]),
+                    )]),
+                ),
+            ]),
+        ),
+        (
+            "ladderRope",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![
+                    ("x", ImgValue::Int(100)),
+                    ("y1", ImgValue::Int(20)),
+                    ("y2", ImgValue::Int(80)),
+                    ("l", ImgValue::Int(1)),
+                    ("uf", ImgValue::Int(1)),
+                    ("page", ImgValue::Int(0)),
+                ]),
+            )]),
+        ),
+        (
+            "life",
+            ImgValue::Object(vec![
+                (
+                    "0",
+                    ImgValue::Object(vec![
+                        ("type", ImgValue::String("m")),
+                        ("id", ImgValue::String("100100")),
+                        ("x", ImgValue::Int(30)),
+                        ("y", ImgValue::Int(70)),
+                        ("fh", ImgValue::Int(1)),
+                        ("cy", ImgValue::Int(80)),
+                        ("rx0", ImgValue::Int(10)),
+                        ("rx1", ImgValue::Int(170)),
+                    ]),
+                ),
+                (
+                    "1",
+                    ImgValue::Object(vec![
+                        ("type", ImgValue::String("n")),
+                        ("id", ImgValue::Int(9_010_000)),
+                        ("x", ImgValue::Int(170)),
+                        ("y", ImgValue::Int(60)),
+                        ("fh", ImgValue::Int(3)),
+                        ("cy", ImgValue::Int(60)),
+                    ]),
+                ),
+            ]),
+        ),
+    ]);
+    builder.finish()
+}
+
+fn build_map_slice3_mob() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "stand",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::CanvasWithChildren {
+                    width: 6,
+                    height: 6,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_MOB_PIXELS,
+                    children: vec![
+                        ("origin", ImgValue::Vector(3, 6)),
+                        ("delay", ImgValue::Int(180)),
+                    ],
+                },
+            )]),
+        ),
+        (
+            "move",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::CanvasWithChildren {
+                    width: 6,
+                    height: 6,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_SLICE3_MOVE_PIXELS,
+                    children: vec![
+                        ("origin", ImgValue::Vector(3, 6)),
+                        ("delay", ImgValue::Int(120)),
+                    ],
+                },
+            )]),
+        ),
+        (
+            "jump",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::CanvasWithChildren {
+                    width: 6,
+                    height: 6,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_SLICE3_JUMP_PIXELS,
+                    children: vec![
+                        ("origin", ImgValue::Vector(3, 6)),
+                        ("delay", ImgValue::Int(120)),
+                    ],
+                },
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
+fn build_map_slice3_skill() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "summon",
+        ImgValue::Object(vec![(
+            "0",
+            ImgValue::CanvasWithChildren {
+                width: 40,
+                height: 40,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &MAP_SLICE3_SKILL_BIG_PIXELS,
+                // 기준점을 아래 가운데로 두어 그림이 기준점 위로 퍼진다(끌기 히트가
+                // 기준점 주변이 아니라 **보이는 부분**으로 판정되는지 검사하는 조건).
+                children: vec![("origin", ImgValue::Vector(20, 40))],
+            },
+        )]),
+    )]);
+    builder.finish()
+}
+
+/// 전체 맵 캡처(블록 이어 붙이기) 테스트용 합성 `Map.wz` — 4200×120 맵 + 화면 고정 배경.
+///
+/// 배경은 `rx=0`, `type=0`(비반복)이라 카메라 중심을 기준으로 **한 번만** 놓여야 한다.
+/// 전체 맵을 2048 블록으로 나누어 그리면(Rust 캡처) 블록마다 카메라 중심이 달라지는지,
+/// 원본처럼 기준점을 고정했는지를 배경 픽셀 수로 확인한다.
+#[must_use]
+pub fn sample_maprender_wide_capture_bytes() -> Vec<u8> {
+    let map = build_map_wide_capture_image();
+    let back = build_map_wide_capture_back();
+    let entries = vec![
+        Spec::Dir {
+            name: "Map",
+            children: vec![Spec::Dir {
+                name: "Map2",
+                children: vec![Spec::Image {
+                    name: "100000004.img",
+                    utf16_name: false,
+                    name_by_offset: false,
+                    payload: &map,
+                }],
+            }],
+        },
+        Spec::Dir {
+            name: "Back",
+            children: vec![Spec::Image {
+                name: "wideCap.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &back,
+            }],
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_map_wide_capture_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("VRLeft", ImgValue::Int(0)),
+                ("VRTop", ImgValue::Int(0)),
+                ("VRRight", ImgValue::Int(4200)),
+                ("VRBottom", ImgValue::Int(120)),
+            ]),
+        ),
+        (
+            "back",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![
+                    ("bS", ImgValue::String("wideCap")),
+                    ("no", ImgValue::Int(0)),
+                    ("ani", ImgValue::Int(0)),
+                    ("x", ImgValue::Int(0)),
+                    ("y", ImgValue::Int(0)),
+                    ("rx", ImgValue::Int(0)),
+                    ("ry", ImgValue::Int(-100)),
+                    ("cx", ImgValue::Int(0)),
+                    ("cy", ImgValue::Int(0)),
+                    ("type", ImgValue::Int(0)),
+                    ("a", ImgValue::Int(255)),
+                    ("front", ImgValue::Int(0)),
+                ]),
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
+fn build_map_wide_capture_back() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "back",
+        ImgValue::Object(vec![(
+            "0",
+            ImgValue::Canvas {
+                width: 8,
+                height: 8,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &MAP_SLICE3_SKILL_PIXELS,
+            },
+        )]),
+    )]);
+    builder.finish()
+}
+
+/// 축소 전체 맵 캡처(`zoom < 1.0`) 테스트용 합성 `Map.wz` — 8000×3000(24M 픽셀, 16M 초과).
+///
+/// 왼쪽 위(0,0)에 자홍, 오른쪽 아래(7980,2990)에 Qing록 타일을 놓아, 캡처가 **월드 전체**를
+/// 담는지 본다. 카메라 중심을 출력 픽셀 크기로 계산하던 때는 오른쪽 아래 마커가 그림 밖으로
+/// 나가고 두 마커가 모두 왼쪽 위로 밀렸다.
+#[must_use]
+pub fn sample_maprender_huge_capture_bytes() -> Vec<u8> {
+    let map = build_map_huge_capture_image();
+    let other = build_map_switch_target_image();
+    let tile = build_map_huge_capture_tile();
+    let entries = vec![
+        Spec::Dir {
+            name: "Map",
+            children: vec![Spec::Dir {
+                name: "Map3",
+                children: vec![
+                    Spec::Image {
+                        name: "100000005.img",
+                        utf16_name: false,
+                        name_by_offset: false,
+                        payload: &map,
+                    },
+                    // 같은 문서 안에서 맵을 바꾸는 경로(미리보기·시뮬레이션 초기화) 테스트용.
+                    Spec::Image {
+                        name: "100000006.img",
+                        utf16_name: false,
+                        name_by_offset: false,
+                        payload: &other,
+                    },
+                ],
+            }],
+        },
+        Spec::Dir {
+            name: "Tile",
+            children: vec![Spec::Image {
+                name: "huge.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &tile,
+            }],
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+/// 맵 전환 테스트용 작은 맵(200×120, 타일 하나).
+fn build_map_switch_target_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("VRLeft", ImgValue::Int(0)),
+                ("VRTop", ImgValue::Int(0)),
+                ("VRRight", ImgValue::Int(200)),
+                ("VRBottom", ImgValue::Int(120)),
+            ]),
+        ),
+        (
+            "0",
+            ImgValue::Object(vec![
+                (
+                    "info",
+                    ImgValue::Object(vec![("tS", ImgValue::String("huge"))]),
+                ),
+                (
+                    "tile",
+                    ImgValue::Object(vec![(
+                        "0",
+                        ImgValue::Object(vec![
+                            ("x", ImgValue::Int(10)),
+                            ("y", ImgValue::Int(10)),
+                            ("u", ImgValue::String("bsc")),
+                            ("no", ImgValue::Int(0)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        ),
+    ]);
+    builder.finish()
+}
+
+/// 왼쪽 위 마커(10×10, 자홍) — 다른 픽셀과 섞이지 않는 순색이어야 한다.
+const MAP_HUGE_MARK_TL_PIXELS: [u8; 10 * 10 * 4] = solid_10x10([255, 0, 255, 255]);
+/// 오른쪽 아래 마커(10×10, Qing록).
+const MAP_HUGE_MARK_BR_PIXELS: [u8; 10 * 10 * 4] = solid_10x10([0, 255, 255, 255]);
+
+fn build_map_huge_capture_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("VRLeft", ImgValue::Int(0)),
+                ("VRTop", ImgValue::Int(0)),
+                ("VRRight", ImgValue::Int(8000)),
+                ("VRBottom", ImgValue::Int(3000)),
+            ]),
+        ),
+        (
+            "0",
+            ImgValue::Object(vec![
+                (
+                    "info",
+                    ImgValue::Object(vec![("tS", ImgValue::String("huge"))]),
+                ),
+                (
+                    "tile",
+                    ImgValue::Object(vec![
+                        (
+                            "0",
+                            ImgValue::Object(vec![
+                                ("x", ImgValue::Int(0)),
+                                ("y", ImgValue::Int(0)),
+                                ("u", ImgValue::String("bsc")),
+                                ("no", ImgValue::Int(0)),
+                            ]),
+                        ),
+                        (
+                            "1",
+                            ImgValue::Object(vec![
+                                ("x", ImgValue::Int(7980)),
+                                ("y", ImgValue::Int(2990)),
+                                ("u", ImgValue::String("bsc")),
+                                ("no", ImgValue::Int(1)),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+    ]);
+    builder.finish()
+}
+
+fn build_map_huge_capture_tile() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "bsc",
+        ImgValue::Object(vec![
+            (
+                "0",
+                ImgValue::Canvas {
+                    width: 10,
+                    height: 10,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_HUGE_MARK_TL_PIXELS,
+                },
+            ),
+            (
+                "1",
+                ImgValue::Canvas {
+                    width: 10,
+                    height: 10,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_HUGE_MARK_BR_PIXELS,
+                },
+            ),
+        ]),
+    )]);
+    builder.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MS_FILE_NAME, WZ_FILE_NAME, sample_ms_bytes, sample_wz_bytes};
