@@ -34,7 +34,7 @@
 //!
 //! 스파인, 물·조명 셰이더, 실제 파티클 시스템(MAP-06/05/12 — Slice 4).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use wcr_core::Color;
@@ -131,21 +131,26 @@ impl SpriteFrame {
 pub struct SpriteSequence {
     frames: Vec<SpriteFrame>,
     /// 누적 끝 시각(ms). `ends[i]`는 `i`번 프레임이 끝나는 시각이다.
-    ends: Vec<u32>,
+    ends: Vec<u64>,
 }
 
 impl SpriteSequence {
-    /// 프레임들과 각 `delay`(ms)로 만든다. `delay`가 모자라면 [`DEFAULT_FRAME_DELAY`]다.
+    /// 프레임들과 각 `delay`(ms)로 만든다. `delay`가 없거나 0이면 [`DEFAULT_FRAME_DELAY`]다.
+    ///
+    /// 누적 끝 시각은 `u64`다 — 원본 `FrameAnimator`처럼 `delay` 0을 1ms로 눌러 두면 1ms짜리
+    /// 프레임이 생기고, `u32`로 더하다 넘치면 뒤쪽 프레임에 영영 닿지 못한다(프레임 수천 장 ×
+    /// `delay` 수만 ms면 실제로 넘친다).
     #[must_use]
     pub fn new(frames: Vec<SpriteFrame>, delays: &[u32]) -> Self {
         let mut ends = Vec::with_capacity(frames.len());
-        let mut total = 0_u32;
+        let mut total = 0_u64;
         for index in 0..frames.len() {
-            let delay = delays
-                .get(index)
-                .copied()
-                .unwrap_or(DEFAULT_FRAME_DELAY)
-                .max(1);
+            let delay = delays.get(index).copied().unwrap_or(DEFAULT_FRAME_DELAY);
+            let delay = u64::from(if delay == 0 {
+                DEFAULT_FRAME_DELAY
+            } else {
+                delay
+            });
             total = total.saturating_add(delay);
             ends.push(total);
         }
@@ -172,7 +177,7 @@ impl SpriteSequence {
 
     /// 한 바퀴 길이(ms).
     #[must_use]
-    pub fn total_duration(&self) -> u32 {
+    pub fn total_duration(&self) -> u64 {
         self.ends.last().copied().unwrap_or(0)
     }
 
@@ -186,7 +191,7 @@ impl SpriteSequence {
         if total == 0 {
             return self.frames.first().cloned();
         }
-        let time = time_ms % total;
+        let time = u64::from(time_ms) % total;
         let index = self.ends.iter().position(|end| time < *end)?;
         let start = if index == 0 { 0 } else { self.ends[index - 1] };
         let length = self.ends[index].saturating_sub(start).max(1);
@@ -565,39 +570,70 @@ impl FramePainter<'_> {
                 }
             }
         }
-        for layer in &data.layers {
-            if options.show_objects {
-                let mut objects: Vec<&Obj> = layer
-                    .objects
-                    .iter()
-                    .filter(|obj| !obj.hide && !obj.light)
-                    .collect();
-                objects.sort_by_key(|obj| (obj.z, obj.index));
-                for obj in objects {
-                    if self.draw_object(obj, sprites, options) {
-                        self.stats.objects += 1;
+        // 원본 `LoadLife`/`LoadReactor`는 생명체·반응기를 층 컨테이너에 넣는다. 층 번호가
+        // `data.layers`에만 있는 것은 아니다 — 발판 층이 8 이상이거나 중간 층이 빈 맵(희소
+        // 레이어)에서는 생명체·반응기가 붙은 층이 `data.layers`에 없다. 그때도 조용히 빠지지
+        // 않도록 **데이터 층 ∪ 생명체 발판 층 ∪ 반응기 층**의 합집합을 층 번호 순으로 돈다.
+        let reactor_level = reactor_layer(data);
+        let mut levels: BTreeSet<i32> = data
+            .layers
+            .iter()
+            .map(|layer| i32::from(layer.level))
+            .collect();
+        levels.extend(
+            data.life
+                .iter()
+                .filter(|life| !life.hide)
+                .filter_map(|life| life_layer(life, &life_layers))
+                .map(i32::from),
+        );
+        levels.insert(i32::from(reactor_level));
+        for level in levels {
+            let layer = data
+                .layers
+                .iter()
+                .find(|layer| i32::from(layer.level) == level);
+            if let Some(layer) = layer {
+                if options.show_objects {
+                    let mut objects: Vec<&Obj> = layer
+                        .objects
+                        .iter()
+                        .filter(|obj| !obj.hide && !obj.light)
+                        .collect();
+                    objects.sort_by_key(|obj| (obj.z, obj.index));
+                    for obj in objects {
+                        if self.draw_object(obj, sprites, options) {
+                            self.stats.objects += 1;
+                        }
+                    }
+                }
+                // 원본 `LayerNode`의 컨테이너 순서: `Obj` → `Reactor` → `Tile` → `Foothold`.
+                if options.show_tiles {
+                    let mut tiles: Vec<&Tile> = layer.tiles.iter().collect();
+                    tiles.sort_by_key(|tile| {
+                        (tile_z(layer, tile, sprites, options.time_ms), tile.index)
+                    });
+                    for tile in tiles {
+                        if self.draw_tile(layer, tile, sprites, options) {
+                            self.stats.tiles += 1;
+                        }
                     }
                 }
             }
-            // 원본 `LayerNode`의 컨테이너 순서: `Obj` → `Reactor` → `Tile` → `Foothold`.
-            if options.show_reactors && layer.level == reactor_layer(data) {
+            if options.show_reactors && level == i32::from(reactor_level) {
                 self.draw_reactors(data, sprites, options);
             }
-            if options.show_tiles {
-                let mut tiles: Vec<&Tile> = layer.tiles.iter().collect();
-                tiles.sort_by_key(|tile| {
-                    (tile_z(layer, tile, sprites, options.time_ms), tile.index)
-                });
-                for tile in tiles {
-                    if self.draw_tile(layer, tile, sprites, options) {
-                        self.stats.tiles += 1;
-                    }
-                }
-            }
             // 원본 `LayerNode.Foothold` 컨테이너 — 타일 뒤, 이 층에 붙은 생명체.
-            self.draw_life(data, sprites, options, Some(layer.level), &life_layers);
+            self.draw_life(
+                data,
+                sprites,
+                options,
+                u8::try_from(level).ok(),
+                &life_layers,
+            );
         }
-        // 원본 `Fly` 컨테이너(층 다음, 앞 배경 전): 발판에 붙은 생명체가 여기 있다.
+        // 원본 `Fly` 컨테이너(층 다음, 앞 배경 전): 발판이 없거나 발판 id가 맵에 없는
+        // 생명체가 여기 있다(발판에 붙은 생명체는 위 층 루프에서 이미 그렸다).
         self.draw_life(data, sprites, options, None, &life_layers);
         if options.show_front {
             for back in ordered_backs(data, true) {
@@ -801,14 +837,16 @@ impl FramePainter<'_> {
         };
         let (mut x, mut y) = self.camera.world_to_screen(obj.x as f32, obj.y as f32);
         let mut flip = obj.flip;
-        let mut alpha = sprite.alpha;
+        // 배치 알파는 255 — 프레임 알파(`sprite.alpha`)는 [`FramePainter::blit`]이 한 번만 곱한다.
+        // 여기서 `sprite.alpha`를 넘기면 블릿이 또 곱해 알파가 제곱된다(128 → 64).
+        let mut alpha = 255;
         // 원본 `GetMeshObj` + `GetMovingObjPos`: 이동은 월드 좌표 보정으로 더한다.
         if let Some(motion) = sprite.motion.as_deref() {
             let (dx, dy) = motion.offset(options.time_ms);
             x += dx * self.camera.zoom();
             y += dy * self.camera.zoom();
             flip = motion.flip(options.time_ms, obj.flip);
-            alpha = mul_alpha(alpha, motion.alpha(options.time_ms));
+            alpha = motion.alpha(options.time_ms);
         }
         let (left, top) = self.sprite_topleft(x, y, &sprite, flip);
         if !self.sprite_visible(left, top, &sprite) {
@@ -863,7 +901,7 @@ impl FramePainter<'_> {
                 self.stats.culled += 1;
                 continue;
             }
-            self.blit(&sprite, left, top, life.flip, sprite.alpha);
+            self.blit(&sprite, left, top, life.flip, 255);
             match life.kind {
                 LifeKind::Mob => self.stats.mobs += 1,
                 LifeKind::Npc => self.stats.npcs += 1,
@@ -901,7 +939,7 @@ impl FramePainter<'_> {
                 self.stats.culled += 1;
                 continue;
             }
-            self.blit(&sprite, left, top, reactor.flip, sprite.alpha);
+            self.blit(&sprite, left, top, reactor.flip, 255);
             self.stats.reactors += 1;
         }
     }
@@ -955,10 +993,12 @@ impl FramePainter<'_> {
     fn draw_marker(&mut self, world_x: i32, world_y: i32, color: Color) -> bool {
         let (x, y) = self.camera.world_to_screen(world_x as f32, world_y as f32);
         let center = (x.round() as i32, y.round() as i32);
-        if center.0 < -4
-            || center.1 < -4
-            || center.0 > self.camera.width() as i32 + 4
-            || center.1 > self.camera.height() as i32 + 4
+        // 표식 반지름은 3이다(아래 선). 컬링 여유도 3으로 맞춘다 — 4로 두면 화면 밖 1px
+        // 위치의 표식이 `true`를 돌려주어 `particles`/`lights` 통계가 부풀었다.
+        if center.0 < -3
+            || center.1 < -3
+            || center.0 > self.camera.width() as i32 + 3
+            || center.1 > self.camera.height() as i32 + 3
         {
             return false;
         }
@@ -1164,8 +1204,15 @@ fn tile_indices(start: f32, step: f32, screen: f32) -> (i32, i32) {
 
 /// 원본 `IsBackVisible` — `screenMode`가 있으면 해당 화면 모드에서만 그린다.
 ///
-/// 비트 2는 1024×768 특례다(원본은 `Camera.Width/Height`를 본다). 프리셋 해상도가 있으면 그
-/// 크기로, 없으면 뷰포트 크기로 판정한다.
+/// 원본(`FrmMapRender2.SceneRendering.cs`의 `IsBackVisible`)은 이렇게 판정한다:
+///
+/// 1. `screenMode == 0` → 항상 그린다.
+/// 2. `screenMode & 2 != 0`이고 화면이 **정확히** 1024×768 → 그린다(비트 2의 특례).
+/// 3. 그 밖에는 `screenMode == display_mode + 1` → 그린다.
+///
+/// 그래서 `screenMode == 3`도 1024×768에서는 그려진다 — 비트 검사를 `== 2`로 바꾸면 원본과
+/// 달라진다(실데이터에 `screenMode` 3인 배경이 있다). 원본과 같은 비트 의미를 유지하고,
+/// 이 동작을 테스트로 고정해 둔다.
 fn visible_in_screen_mode(back: &Back, options: &MapViewOptions, viewport: (u32, u32)) -> bool {
     if back.screen_mode == 0 {
         return true;
@@ -1200,19 +1247,40 @@ fn mul_alpha(first: u8, second: u8) -> u8 {
     ((u32::from(first) * u32::from(second) + 127) / 255).min(255) as u8
 }
 
-/// 가산 혼합(원본 `BlendState.Additive`: `목적지 + 소스 × 소스알파`, 알파도 더한다).
+/// 가산 혼합(원본 `BlendState.Additive`)을 **스트레이트 알파** 버퍼 규칙으로 합성한다.
+///
+/// `RasterImage`는 premultiply하지 않은 RGBA8이고 egui 합성·PNG 저장도 그렇게 읽는다. 그래서
+/// 더한 뒤 알파로 나눠(premultiplied → straight) 저장해야 한다:
+///
+/// ```text
+/// sa    = 소스알파 × 배치알파
+/// out_a = min(255, dest_a + sa)
+/// out_rgb = (dest_rgb·dest_a + src_rgb·sa) / out_a
+/// ```
+///
+/// 예전에는 `dest_rgb + src_rgb·sa/255`를 그대로 straight 버퍼에 넣어, 투명 바탕 위 반투명
+/// 소스가 `[200,0,0,128]` → `[100,0,0,128]`처럼 어둡게(premultiplied RGB가 straight로 저장돼
+/// 알파가 한 번 더 곱해짐) 남았고, 반투명 `dest` 위에서는 `dest_a` 가중이 빠져
+/// 과도하게 밝았다.
 fn blend_additive(dest: [u8; 4], source: [u8; 4], alpha: u8) -> Option<[u8; 4]> {
     let sa = u32::from(source[3]) * u32::from(alpha) / 255;
     if sa == 0 {
         return Some(dest);
     }
-    let add =
-        |src: u8, dst: u8| -> u8 { (u32::from(src) * sa / 255 + u32::from(dst)).min(255) as u8 };
+    let da = u32::from(dest[3]);
+    let out_a = (da + sa).min(255);
+    if out_a == 0 {
+        return Some([0, 0, 0, 0]);
+    }
+    let mix = |src: u8, dst: u8| -> u8 {
+        let numerator = u32::from(src) * sa + u32::from(dst) * da;
+        ((numerator + out_a / 2) / out_a).min(255) as u8
+    };
     Some([
-        add(source[0], dest[0]),
-        add(source[1], dest[1]),
-        add(source[2], dest[2]),
-        (u32::from(dest[3]) + sa).min(255) as u8,
+        mix(source[0], dest[0]),
+        mix(source[1], dest[1]),
+        mix(source[2], dest[2]),
+        out_a as u8,
     ])
 }
 
@@ -1327,8 +1395,10 @@ impl MinimapOptions {
 ///
 /// * 캔버스는 `miniMap/width·height·centerX·centerY`가 가리키는 월드 영역([`MiniMapInfo::map_region`])을
 ///   그린다. 크기가 0이면 원본처럼 카메라의 월드 사각형을 쓴다.
-/// * 캔버스는 비율을 지켜 결과 안에 가운데로 넣는다(원본 `offset = (rect - canvas) / 2`).
-/// * 지금 보이는 월드 사각형(`camera`)을 같은 변환으로 옮겨 노란 테두리를 그린다.
+/// * 캔버스는 비율을 지켜 결과 안에 가운데로 넣는다(원본 `offset = (rect - canvas) / 2`). 지금
+///   보이는 월드 사각형(`camera`)도 **그 캔버스가 들어간 사각형**에 맞춰 노란 테두리를 그린다
+///   (예전에는 레터박스 여백을 무시하고 결과 전체에 그리고, 카메라가 지역 밖일 때 테두리 선만
+///   남겼다).
 #[must_use]
 pub fn render_minimap(
     mini: &MiniMapInfo,
@@ -1340,35 +1410,62 @@ pub fn render_minimap(
     if options.background.a > 0 {
         frame.fill(options.background);
     }
+    // 0 크기 옵션은 여기서 1로 올라간다. 아래 계산은 전부 **실제 프레임 크기**를 쓴다 —
+    // 예전에는 `options.width as i32 - 1`이 `-1`이 되어 `clamp(0, -1)`이 패닉했다.
+    let out_w = frame.width();
+    let out_h = frame.height();
     let region = mini.map_region().unwrap_or(camera);
     if region.width() <= 0 || region.height() <= 0 {
         return frame;
     }
-    if let Some(canvas) = canvas.filter(|canvas| !canvas.is_empty()) {
-        let scale = (options.width as f32 / canvas.width() as f32)
-            .min(options.height as f32 / canvas.height() as f32);
-        let width = (canvas.width() as f32 * scale).round().max(1.0) as u32;
-        let height = (canvas.height() as f32 * scale).round().max(1.0) as u32;
-        let offset_x = (options.width.saturating_sub(width)) / 2;
-        let offset_y = (options.height.saturating_sub(height)) / 2;
-        blit_scaled(
-            &mut frame,
-            canvas,
-            offset_x as i32,
-            offset_y as i32,
-            width,
-            height,
-        );
+    // 캔버스가 있으면 그 사각형이 지역 전체를 나타낸다(비율 유지·가운데). 없으면 결과 전체.
+    let (draw_x, draw_y, draw_w, draw_h) = match canvas.filter(|canvas| !canvas.is_empty()) {
+        Some(canvas) => {
+            let scale =
+                (out_w as f32 / canvas.width() as f32).min(out_h as f32 / canvas.height() as f32);
+            let width = ((canvas.width() as f32 * scale).round().max(1.0) as u32).min(out_w);
+            let height = ((canvas.height() as f32 * scale).round().max(1.0) as u32).min(out_h);
+            let offset_x = (out_w - width) / 2;
+            let offset_y = (out_h - height) / 2;
+            blit_scaled(
+                &mut frame,
+                canvas,
+                offset_x as i32,
+                offset_y as i32,
+                width,
+                height,
+            );
+            (
+                offset_x as i32,
+                offset_y as i32,
+                width as i32,
+                height as i32,
+            )
+        }
+        None => (0, 0, out_w as i32, out_h as i32),
+    };
+    // 카메라가 지역 밖으로 완전히 나갔으면 그리지 않는다 — 양 끝을 `0`/`max`로 눌러 테두리
+    // 1px 선만 남기지 않는다.
+    if camera.right <= region.left
+        || camera.left >= region.right
+        || camera.bottom <= region.top
+        || camera.top >= region.bottom
+    {
+        return frame;
     }
-    // 월드 → 미니맵 픽셀(캔버스가 들어간 사각형 기준).
-    let scale_x = options.width as f32 / region.width() as f32;
-    let scale_y = options.height as f32 / region.height() as f32;
-    let map_x = |world: i32| -> i32 { ((world - region.left) as f32 * scale_x).round() as i32 };
-    let map_y = |world: i32| -> i32 { ((world - region.top) as f32 * scale_y).round() as i32 };
-    let left = map_x(camera.left).clamp(0, options.width as i32 - 1);
-    let right = map_x(camera.right).clamp(0, options.width as i32 - 1);
-    let top = map_y(camera.top).clamp(0, options.height as i32 - 1);
-    let bottom = map_y(camera.bottom).clamp(0, options.height as i32 - 1);
+    // 월드 → 미니맵 픽셀(캔버스가 들어간 사각형 기준 — 레터박스 여백을 지킨다).
+    let scale_x = draw_w as f32 / region.width() as f32;
+    let scale_y = draw_h as f32 / region.height() as f32;
+    let map_x =
+        |world: i32| -> i32 { draw_x + ((world - region.left) as f32 * scale_x).round() as i32 };
+    let map_y =
+        |world: i32| -> i32 { draw_y + ((world - region.top) as f32 * scale_y).round() as i32 };
+    let right_edge = draw_x + draw_w - 1;
+    let bottom_edge = draw_y + draw_h - 1;
+    let left = map_x(camera.left).clamp(draw_x, right_edge);
+    let right = map_x(camera.right).clamp(draw_x, right_edge);
+    let top = map_y(camera.top).clamp(draw_y, bottom_edge);
+    let bottom = map_y(camera.bottom).clamp(draw_y, bottom_edge);
     frame.draw_rect(left, top, right, bottom, options.camera_color);
     frame
 }
@@ -2173,7 +2270,10 @@ mod slice2_tests {
         assert_eq!(sequence.pick(300).expect("프레임").alpha, 0);
 
         let single = SpriteSequence::single(solid([1, 2, 3, 255], (1, 1)));
-        assert_eq!(single.total_duration(), super::DEFAULT_FRAME_DELAY);
+        assert_eq!(
+            single.total_duration(),
+            u64::from(super::DEFAULT_FRAME_DELAY)
+        );
         assert_eq!(single.pick(9_999).expect("프레임").alpha, 255);
         assert!(SpriteSequence::default().pick(0).is_none());
     }
@@ -2513,10 +2613,22 @@ mod slice2_tests {
         assert_eq!(stats.backs, 1);
         assert_eq!(image.pixel(5, 5), Some([30, 30, 30, 255]));
 
-        // screenMode 3은 `display_mode == 2`에서만.
+        // screenMode 3은 8×8 창에서는 그리지 않는다(비트 2도 displayMode도 아님).
         map.backs[0].screen_mode = 3;
         let (_, stats) = render_map(&map, &camera, &mut sprites, &MapViewOptions::default());
         assert_eq!(stats.backs, 0);
+        // 원본 `IsBackVisible`은 `screenMode & 2`와 정확한 1024×768을 같이 본다 — 그래서
+        // screenMode 3도 1024×768에서는 그려진다(비트 의미를 `== 2`로 좁히면 원본과 다르다).
+        let (_, stats) = render_map(
+            &map,
+            &camera,
+            &mut sprites,
+            &MapViewOptions {
+                screen: Some((1024, 768)),
+                ..MapViewOptions::default()
+            },
+        );
+        assert_eq!(stats.backs, 1, "{stats:?}");
         let (_, stats) = render_map(
             &map,
             &camera,
@@ -2633,8 +2745,265 @@ mod slice2_tests {
         canvas.fill(Color::rgb(10, 200, 10));
         let options = MinimapOptions::new(100, 100);
         let image = render_minimap(&mini, Some(&canvas), MapRect::new(0, 0, 64, 64), &options);
-        // 100×50으로 그려지고 위아래 25px씩 여백이 남는다.
-        assert_eq!(image.pixel(50, 25), Some([10, 200, 10, 255]));
+        // 100×50으로 그려지고 위아래 25px씩 여백이 남는다. 카메라 사각형은 그 사각형의
+        // 테두리(y 25·y 74)에 그려진다 — 예전에는 여백을 무시해 y 0·99에 그렸다.
+        assert_eq!(image.pixel(50, 40), Some([10, 200, 10, 255]));
         assert_eq!(image.pixel(50, 10), Some([0, 0, 0, 178]));
+        assert_eq!(image.pixel(50, 25), Some([255, 220, 40, 255]));
+        assert_eq!(image.pixel(50, 74), Some([255, 220, 40, 255]));
+    }
+
+    #[test]
+    fn minimap_camera_rect_respects_letterbox_and_hides_outside() {
+        // 캔버스 비율(2:1)과 결과 비율(1:1)이 다르면 레터박스 여백이 생긴다. 노란 카메라
+        // 테두리는 **캔버스가 들어간 사각형**(y 25..74) 안에만 그려져야 하고, 바깥 여백까지
+        // 넘어가면 안 된다.
+        let mini = MiniMapInfo {
+            width: 64,
+            height: 64,
+            ..MiniMapInfo::default()
+        };
+        let mut canvas = RasterImage::new(64, 32);
+        canvas.fill(Color::rgb(10, 200, 10));
+        let options = MinimapOptions::new(100, 100);
+        let yellow = [255, 220, 40, 255];
+        let background = [0, 0, 0, 178];
+        let image = render_minimap(&mini, Some(&canvas), MapRect::new(0, 0, 64, 64), &options);
+        assert_eq!(image.pixel(0, 25), Some(yellow));
+        assert_eq!(image.pixel(99, 25), Some(yellow));
+        assert_eq!(image.pixel(0, 74), Some(yellow));
+        assert_eq!(image.pixel(50, 74), Some(yellow));
+        // 여백에는 테두리가 없다.
+        assert_eq!(image.pixel(0, 24), Some(background));
+        assert_eq!(image.pixel(50, 75), Some(background));
+
+        // 카메라가 지역 밖으로 완전히 나갔으면 테두리를 그리지 않는다(1px 선도 남기지 않는다).
+        let outside = render_minimap(
+            &mini,
+            Some(&canvas),
+            MapRect::new(100, 100, 120, 120),
+            &options,
+        );
+        assert!(
+            !outside.pixels().as_chunks::<4>().0.contains(&yellow),
+            "지역 밖 카메라에 테두리가 그려졌다"
+        );
+        // 일부만 걸친 경우는 걸친 구간으로 잘라 그린다.
+        let partial = render_minimap(&mini, Some(&canvas), MapRect::new(0, 0, 200, 200), &options);
+        assert_eq!(partial.pixel(99, 74), Some(yellow));
+
+        // 0 크기 옵션도 패닉하지 않는다(예전에는 `clamp(0, -1)`이었다).
+        let empty = render_minimap(
+            &mini,
+            Some(&canvas),
+            MapRect::new(0, 0, 1, 1),
+            &MinimapOptions::new(0, 0),
+        );
+        assert_eq!((empty.width(), empty.height()), (1, 1));
+        // 폭만 0이어도 같다.
+        let flat = render_minimap(
+            &mini,
+            None,
+            MapRect::new(0, 0, 1, 1),
+            &MinimapOptions::new(0, 40),
+        );
+        assert_eq!((flat.width(), flat.height()), (1, 40));
+    }
+
+    #[test]
+    fn sprite_alpha_applied_once_for_object_life_and_reactor() {
+        // `FramePainter::blit`이 프레임 알파를 곱하므로 배치 쪽은 255를 넘긴다. 예전에는
+        // `sprite.alpha`를 또 넘겨 알파가 제곱됐다(128 → 64 → 검은 바탕에 50).
+        let mut map = empty_map();
+        map.layers[0].objects.push(Obj {
+            index: 0,
+            set: Some("s".to_owned()),
+            l0: Some("a".to_owned()),
+            l1: Some("b".to_owned()),
+            l2: Some("c".to_owned()),
+            x: 10,
+            y: 10,
+            z: 0,
+            flip: false,
+            hide: false,
+            light: false,
+            spine_ani: None,
+        });
+        map.life.push(Life {
+            index: 0,
+            kind: LifeKind::Mob,
+            id: 100_100,
+            x: 30,
+            y: 10,
+            ..Life::default()
+        });
+        map.reactors.push(Reactor {
+            index: 0,
+            id: 2_210_000,
+            x: 20,
+            y: 30,
+            ..Reactor::default()
+        });
+        let mut sprites = Scripted::default();
+        sprites.insert(
+            "Map/Obj/s.img/a/b/c",
+            solid([200, 0, 0, 255], (4, 4)).with_alpha(128, 128),
+        );
+        sprites.insert(
+            "Mob/0100100.img/stand/0",
+            solid([0, 200, 0, 255], (4, 4)).with_alpha(128, 128),
+        );
+        sprites.insert(
+            "Reactor/2210000.img/0/0",
+            solid([0, 0, 200, 255], (6, 6)).with_alpha(128, 128),
+        );
+        let camera = MapCamera::new((20.0, 20.0), 1.0, 60, 60, MapRect::new(0, 0, 60, 60));
+        let (image, stats) = render_map(
+            &map,
+            &camera,
+            &mut sprites,
+            &MapViewOptions {
+                background: black_background(),
+                ..MapViewOptions::default()
+            },
+        );
+        assert_eq!((stats.objects, stats.mobs, stats.reactors), (1, 1, 1));
+        // 화면 = 월드 + 10. 200 × 128 / 255 ≈ 100 (예전에는 50이었다).
+        let object = image.pixel(20, 20).expect("오브젝트");
+        assert!((95..=105).contains(&object[0]), "{object:?}");
+        let mob = image.pixel(40, 20).expect("몹");
+        assert!((95..=105).contains(&mob[1]), "{mob:?}");
+        let reactor = image.pixel(30, 40).expect("리액터");
+        assert!((95..=105).contains(&reactor[2]), "{reactor:?}");
+    }
+
+    #[test]
+    fn orphan_layer_life_and_reactor_still_draw() {
+        // 발판 층이 8인데 `data.layers`에 8층이 없고(희소 레이어, 0·9층만) 반응기 층도 8이면
+        // 예전에는 어느 통과에도 매칭되지 않아 생명체·반응기가 조용히 빠졌다.
+        let mut map = empty_map();
+        map.layers = vec![
+            Layer {
+                level: 0,
+                ..Layer::default()
+            },
+            Layer {
+                level: 9,
+                ..Layer::default()
+            },
+        ];
+        map.footholds.push(wcr_core::map::FootholdGroup {
+            index: 0,
+            layer: 8,
+            footholds: vec![wcr_core::map::Foothold {
+                id: 7,
+                x1: 0,
+                y1: 60,
+                x2: 100,
+                y2: 60,
+                prev: 0,
+                next: 0,
+                piece: 0,
+                layer: 8,
+                group: 0,
+            }],
+        });
+        map.life.push(Life {
+            index: 0,
+            kind: LifeKind::Mob,
+            id: 100_100,
+            x: 10,
+            y: 10,
+            foothold: 7,
+            ..Life::default()
+        });
+        map.reactors.push(Reactor {
+            index: 0,
+            id: 2_210_000,
+            x: 30,
+            y: 10,
+            ..Reactor::default()
+        });
+        let mut sprites = Scripted::default();
+        sprites.add("Mob/0100100.img/stand/0", [220, 40, 40, 255], (4, 4));
+        sprites.add("Reactor/2210000.img/0/0", [40, 80, 220, 255], (6, 6));
+        let camera = MapCamera::new((20.0, 20.0), 1.0, 60, 60, MapRect::new(0, 0, 60, 60));
+        let (image, stats) = render_map(&map, &camera, &mut sprites, &MapViewOptions::default());
+        assert_eq!((stats.mobs, stats.reactors), (1, 1), "{stats:?}");
+        assert_eq!(image.pixel(20, 20), Some([220, 40, 40, 255]));
+        assert_eq!(image.pixel(40, 20), Some([40, 80, 220, 255]));
+    }
+
+    #[test]
+    fn additive_blend_preserves_straight_alpha() {
+        // 투명 바탕 위 반투명 가산: straight 버퍼에는 색이 그대로 남고 알파만 128이다
+        // (예전에는 premultiplied `[100,0,0,128]`이 저장되어 알파가 한 번 더 곱해졌다).
+        assert_eq!(
+            super::blend_additive([0, 0, 0, 0], [200, 0, 0, 128], 255),
+            Some([200, 0, 0, 128])
+        );
+        // 반투명 dest 위: dest 알파 가중이 들어가 과하게 밝지 않고, 결과 알파로 나눠 저장한다.
+        assert_eq!(
+            super::blend_additive([100, 100, 100, 128], [100, 0, 0, 128], 255),
+            Some([100, 50, 50, 255])
+        );
+        // 불투명 dest는 예전처럼 그대로 더한다.
+        assert_eq!(
+            super::blend_additive([10, 20, 30, 255], [100, 50, 25, 255], 255),
+            Some([110, 70, 55, 255])
+        );
+        // 알파가 0인 소스는 아무것도 바꾸지 않는다.
+        assert_eq!(
+            super::blend_additive([5, 6, 7, 8], [200, 0, 0, 0], 255),
+            Some([5, 6, 7, 8])
+        );
+    }
+
+    #[test]
+    fn sequence_zero_delay_uses_default_and_ends_do_not_overflow() {
+        let frames = vec![solid([1, 1, 1, 255], (1, 1)), solid([2, 2, 2, 255], (1, 1))];
+        let sequence = SpriteSequence::new(frames, &[0, 0]);
+        assert_eq!(
+            sequence.total_duration(),
+            u64::from(super::DEFAULT_FRAME_DELAY) * 2
+        );
+        // u32 누적이면 넘치는 길이도 u64로는 정확하다.
+        let frames = vec![solid([1, 1, 1, 255], (1, 1)), solid([2, 2, 2, 255], (1, 1))];
+        let sequence = SpriteSequence::new(frames, &[u32::MAX, 1_000]);
+        assert_eq!(sequence.total_duration(), u64::from(u32::MAX) + 1_000);
+        assert_eq!(sequence.pick(0).expect("프레임").alpha, 255);
+        // 끝값이 u64라 마지막 프레임에도 닿는다(첫 구간이 u32::MAX까지라 경계값은 둘째 프레임).
+        let last = sequence.pick(u32::MAX).expect("프레임");
+        assert_eq!(last.image.pixel(0, 0), Some([2, 2, 2, 255]));
+    }
+
+    #[test]
+    fn marker_culling_matches_its_radius() {
+        // 표식 반지름은 3인데 컬링이 ±4라 화면 밖 1px 표식도 통계에 잡혔다.
+        let mut map = empty_map();
+        map.particles.push(Particle {
+            name: "snow".to_owned(),
+            path: None,
+            rx: -100,
+            ry: -100,
+            z: 0,
+            placements: vec![ParticlePlacement {
+                x: 54,
+                y: 20,
+                ..ParticlePlacement::default()
+            }],
+        });
+        let mut sprites = Scripted::default();
+        let camera = MapCamera::new((20.0, 20.0), 1.0, 60, 60, MapRect::new(0, 0, 60, 60));
+        let options = MapViewOptions {
+            show_particles: true,
+            ..MapViewOptions::default()
+        };
+        let (_, stats) = render_map(&map, &camera, &mut sprites, &options);
+        assert_eq!(stats.particles, 0, "{stats:?}");
+        // 화면 안(중심 63)이면 그린다.
+        map.particles[0].placements[0].x = 53;
+        let (_, stats) = render_map(&map, &camera, &mut sprites, &options);
+        assert_eq!(stats.particles, 1, "{stats:?}");
     }
 }
