@@ -16,7 +16,7 @@
 //!
 //! * 원본은 `FootholdItem` 객체끼리 서로를 가리킨다. 여기서는 `Vec` 인덱스(`usize`)로 두어
 //!   순환 참조 없이 같은 탐색을 한다(결정적, `Clone` 가능).
-//! * `Rectangle.Intersects`는 경계가 닿으면 참이다. [`MapRect::intersects`]도 같다.
+//! * `Rectangle.Intersects`는 경계만 닿으면 거짓이다(엄격한 부등호). [`MapRect::intersects`]도 같다.
 //! * 사다리·줄 탑승/하차는 원본 `FootholdManager`에 없다(플레이어 이동은 게임 클라이언트 몫).
 //!   여기서는 맵 뷰어의 미리보기·디버그에 필요한 최소 상태([`LadderRide`])만 둔다.
 
@@ -369,13 +369,17 @@ impl FootholdGraph {
 }
 
 impl MapRect {
-    /// 두 사각형이 닿는가(경계 포함 — 원본 `Rectangle.Intersects`).
+    /// 두 사각형이 겹치는가(원본 `Microsoft.Xna.Framework.Rectangle.Intersects`).
+    ///
+    /// 원본은 **엄격한 부등호**라 경계만 닿는(폭 0으로 접한) 사각형은 겹치지 않는다. 그래서
+    /// 벽(폭 0)이 이동 사각형의 경계에 정확히 놓이면 후보에서 빠진다 — 여백(`margin`)을 두는
+    /// 호출부에서는 같은 결과지만, 원본과 같은 판정을 유지한다.
     #[must_use]
     pub fn intersects(self, other: Self) -> bool {
-        self.left <= other.right
-            && other.left <= self.right
-            && self.top <= other.bottom
-            && other.top <= self.bottom
+        other.left < self.right
+            && self.left < other.right
+            && other.top < self.bottom
+            && self.top < other.bottom
     }
 }
 
@@ -533,8 +537,14 @@ impl LadderRide {
     }
 
     /// 위·아래로 오른다. 끝에 닿으면 상태를 돌려준다(내리는 판단은 호출자 몫).
+    ///
+    /// 움직임이 유한하지 않으면(NaN·무한) 상태를 바꾸지 않는다 — `y`가 NaN이 되면 이후
+    /// 비교가 모두 거짓이라 사다리에서 영영 내려올 수 없다.
     #[must_use]
     pub fn climb(&mut self, rope: &LadderRope, delta_y: f32) -> LadderExit {
+        if !delta_y.is_finite() {
+            return LadderExit::Riding;
+        }
         let top = rope.top() as f32;
         let bottom = rope.bottom() as f32;
         let next = self.y + delta_y;
@@ -739,5 +749,41 @@ mod tests {
         assert_eq!(ride.y, 150.0);
         // 범위 밖 x는 붙지 않는다.
         assert!(LadderRide::mount(&ropes, 120.0, 120.0, 4.0).is_none());
+    }
+
+    #[test]
+    fn ladder_climb_ignores_non_finite_steps() {
+        let rope = LadderRope {
+            index: 0,
+            x: 100,
+            y1: 50,
+            y2: 150,
+            is_ladder: true,
+            up: true,
+            page: 0,
+        };
+        let ropes = [rope.clone()];
+        let mut ride = LadderRide::mount(&ropes, 100.0, 120.0, 4.0).expect("사다리 탑승");
+        // NaN/무한은 위치를 바꾸지 않는다 — 한 번 섞이면 `y`가 NaN이 되어 영영 못 내려온다.
+        assert_eq!(ride.climb(&rope, f32::NAN), LadderExit::Riding);
+        assert_eq!(ride.y, 120.0);
+        assert_eq!(ride.climb(&rope, f32::INFINITY), LadderExit::Riding);
+        assert_eq!(ride.y, 120.0);
+        assert!(ride.climb(&rope, -10.0) == LadderExit::Riding);
+        assert!((ride.y - 110.0).abs() < 1e-6);
+        assert!(ride.y.is_finite());
+    }
+
+    #[test]
+    fn rect_intersects_is_strict_like_xna() {
+        let a = super::MapRect::new(0, 0, 10, 10);
+        assert!(a.intersects(super::MapRect::new(9, 9, 20, 20)));
+        // 경계만 닿으면 원본 `Rectangle.Intersects`는 거짓이다.
+        assert!(!a.intersects(super::MapRect::new(10, 0, 20, 10)));
+        assert!(!a.intersects(super::MapRect::new(0, 10, 10, 20)));
+        // 폭 0인 벽도 이동 사각형이 걸치면 후보가 된다(여백 20인 실제 후보 판정).
+        let wall = super::MapRect::new(100, 0, 100, 50);
+        let motion = FootholdGraph::motion_rect((90.0, 10.0), (110.0, 10.0), 20);
+        assert!(wall.intersects(motion));
     }
 }
