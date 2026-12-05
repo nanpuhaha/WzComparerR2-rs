@@ -240,6 +240,133 @@ fn full_map_capture_draws_parallax_back_once() {
     assert_eq!((min_x, max_x), (2100, 2107), "캡처 가운데가 아니다");
 }
 
+/// 16M 픽셀을 넘는 맵(8000×3000)은 `zoom < 1.0`으로 한 장에 줄여 그린다. 그때도 카메라 중심이
+/// **월드** 중심이어야 왼쪽 위·오른쪽 아래 마커가 모두 찍힌다(예전에는 출력 픽셀 크기로 중심을
+/// 계산해 오른쪽·아래가 잘리고 왼쪽 위에 검은 여백이 생겼다).
+#[test]
+fn downscaled_full_map_capture_keeps_the_world_center() {
+    let (_fixture, mut state) = selected_state_from(
+        testkit::sample_maprender_huge_capture_bytes(),
+        "100000005.img",
+    );
+    let context = egui::Context::default();
+    state.refresh_maprender(&context, (400.0, 120.0));
+    let (pixels, width, height) = state.render_map_full().expect("전체 맵 렌더");
+
+    // 24M 픽셀 → 캡처 상한(16M) 이하로 줄인 한 장이고, 비율은 맵 그대로다.
+    assert!(
+        u64::from(width) * u64::from(height) <= 16 * 1024 * 1024,
+        "{width}×{height}"
+    );
+    assert!(width < 8000 && height < 3000, "{width}×{height}");
+    let ratio = f64::from(width) / f64::from(height);
+    assert!((ratio - 8000.0 / 3000.0).abs() < 0.01, "{ratio}");
+    assert_eq!(pixels.len(), (width * height * 4) as usize);
+
+    // 두 마커(자홍 = 왼쪽 위, Qing록 = 오른쪽 아래)의 위치를 모두 찾는다.
+    const TL: [u8; 4] = [255, 0, 255, 255];
+    const BR: [u8; 4] = [0, 255, 255, 255];
+    let (mut tl_min, mut tl_max) = ((u32::MAX, u32::MAX), (0_u32, 0_u32));
+    let (mut br_min, mut br_max) = ((u32::MAX, u32::MAX), (0_u32, 0_u32));
+    for y in 0..height {
+        for x in 0..width {
+            let index = ((y * width + x) * 4) as usize;
+            let pixel = &pixels[index..index + 4];
+            if pixel == TL {
+                tl_min = (tl_min.0.min(x), tl_min.1.min(y));
+                tl_max = (tl_max.0.max(x), tl_max.1.max(y));
+            } else if pixel == BR {
+                br_min = (br_min.0.min(x), br_min.1.min(y));
+                br_max = (br_max.0.max(x), br_max.1.max(y));
+            }
+        }
+    }
+    // 왼쪽 위 모서리: 마커가 (0,0)에서 시작해 10px×축소배율만큼 차지한다.
+    assert!(
+        tl_min.0 <= 2 && tl_min.1 <= 2 && tl_max.0 >= 5 && tl_max.1 >= 5,
+        "왼쪽 위 마커가 모서리에 없다: {tl_min:?}..{tl_max:?}"
+    );
+    // 오른쪽 아래 모서리: 잘리지 않고 끝까지 찍혔다(마지막 몇 픽셀은 줄임 반올림으로 비어 있을 수
+    // 있으므로 20px 안에서 본다). 수정 전에는 이 마커가 그림 밖으로 나가 아예 없었다.
+    assert!(
+        br_min.0 >= width - 20 && br_min.1 >= height - 20 && br_max.0 >= width - 20,
+        "오른쪽 아래 마커가 잘렸다: {br_min:?}..{br_max:?} (캡처 {width}×{height})"
+    );
+}
+
+/// 같은 문서 안에서 다른 맵을 고르면 이전 맵의 미리보기·끌기·시뮬레이션 시간이 남지 않는다.
+#[test]
+fn switching_maps_clears_preview_and_simulation_state() {
+    let (_fixture, mut state) = selected_state_from(
+        testkit::sample_maprender_huge_capture_bytes(),
+        "100000005.img",
+    );
+    let context = egui::Context::default();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    state.maprender.preview_key = "Skill/50000.img/summon/0".to_owned();
+    assert!(state.map_place_preview_at_screen((100.0, 80.0)));
+    state.maprender.sim_accumulator_ms = 21.0;
+    state.maprender.preview_drag = Some(0);
+    assert_eq!(state.maprender.placed_previews.len(), 1);
+
+    let row = find_row(&state, "100000006.img").expect("둘째 맵 이미지 행");
+    state.select(&row);
+    state.refresh_maprender(&context, (200.0, 160.0));
+
+    assert!(state.maprender.is_loaded());
+    assert!(state.maprender.placed_previews.is_empty());
+    assert_eq!(state.maprender.preview_drag, None);
+    assert!(!state.maprender.preview_armed);
+    assert!(state.maprender.stats.preview_rects.is_empty());
+    assert_eq!(state.maprender.sim_accumulator_ms, 0.0);
+    assert_eq!(state.maprender.sim_steps, 0);
+}
+
+/// 미리보기를 모두 지우면 끌고 있던 인덱스와 지난 합성의 화면 사각형도 함께 비운다.
+#[test]
+fn clearing_all_previews_resets_drag_and_rects() {
+    let (_fixture, mut state) = selected_state();
+    let context = egui::Context::default();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    state.maprender.preview_key = "Skill/50000.img/summon/0".to_owned();
+    assert!(state.map_place_preview_at_screen((100.0, 80.0)));
+    assert!(state.map_place_preview_at_screen((120.0, 80.0)));
+    state.refresh_maprender(&context, (200.0, 160.0));
+    assert_eq!(state.maprender.stats.preview_rects.len(), 2);
+    assert!(state.map_begin_preview_drag((100.0, 80.0)));
+    assert!(state.maprender.preview_drag.is_some());
+
+    state.maprender.preview_armed = true;
+    state.maprender.clear_previews();
+    assert!(state.maprender.placed_previews.is_empty());
+    assert_eq!(state.maprender.preview_drag, None);
+    assert!(state.maprender.stats.preview_rects.is_empty());
+    // 놓을 그림을 잡는 모드(배치)는 그대로 둔다.
+    assert!(state.maprender.preview_armed);
+}
+
+/// 합성 뒤에 미리보기를 지워 `stats.preview_rects`의 인덱스가 목록 밖이어도 집기 판정이
+/// 범위 밖 인덱스를 돌려주지 않는다.
+#[test]
+fn preview_hit_test_ignores_stale_rect_indices() {
+    let (_fixture, mut state) = selected_state();
+    let context = egui::Context::default();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    state.maprender.preview_key = "Skill/50000.img/summon/0".to_owned();
+    assert!(state.map_place_preview_at_screen((100.0, 80.0)));
+    assert!(state.map_place_preview_at_screen((120.0, 80.0)));
+    state.refresh_maprender(&context, (200.0, 160.0));
+    assert_eq!(state.maprender.stats.preview_rects.len(), 2);
+    // 다시 합성하지 않고 목록만 줄인다(사각형 인덱스 1이 목록 밖이 되는 상태).
+    state.maprender.placed_previews.truncate(1);
+    // 지워진 미리보기의 화면 사각형 안을 찍어도 범위 밖 인덱스를 돌려주면 안 된다.
+    let hit = state.maprender.preview_at_screen((130.0, 60.0), 14.0);
+    assert!(
+        hit.is_none_or(|index| index < state.maprender.placed_previews.len()),
+        "목록 밖 인덱스: {hit:?}"
+    );
+}
+
 #[test]
 fn preview_placement_drag_and_render() {
     let (_fixture, mut state) = selected_state();

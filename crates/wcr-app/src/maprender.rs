@@ -369,7 +369,6 @@ impl MapRenderState {
         self.sim_playing = false;
         self.sim_steps = 0;
         self.sim_accumulator_ms = 0.0;
-        self.sim_accumulator_ms = 0.0;
         self.placed_previews.clear();
         self.preview_drag = None;
         self.preview_armed = false;
@@ -546,6 +545,17 @@ impl MapRenderState {
         removed
     }
 
+    /// 미리보기를 모두 지운다(끌고 있던 인덱스와 지난 합성의 화면 사각형까지 함께 비운다).
+    ///
+    /// 배치 모드(`preview_armed`)는 그대로 둔다 — 그림을 지우는 것과 다음 그림을 놓을
+    /// 준비를 하는 것은 다른 일이다.
+    pub fn clear_previews(&mut self) {
+        self.placed_previews.clear();
+        self.preview_drag = None;
+        self.stats.preview_rects.clear();
+        self.dirty = true;
+    }
+
     /// 화면 좌표에서 미리보기를 집는다(맨 위/가까운 것).
     ///
     /// 마지막 합성에서 **실제로 그려진 화면 사각형**(`MapViewStats::preview_rects`)을 먼저 본다.
@@ -553,12 +563,14 @@ impl MapRenderState {
     /// 있으므로, 기준점 주변 `radius`(화면 px)만 보면 큰 그림을 집을 수 없다.
     #[must_use]
     pub fn preview_at_screen(&self, screen: (f32, f32), radius: f32) -> Option<usize> {
-        // 그려진 사각형(겹치면 나중에 그린 것이 위).
+        // 그려진 사각형(겹치면 나중에 그린 것이 위). 합성 뒤에 미리보기를 지웠을 수 있으므로
+        // `index`가 지금 목록 범위 안인지 먼저 확인한다(지난 합성의 인덱스가 남아 있다).
         if let Some(index) = self
             .stats
             .preview_rects
             .iter()
             .rev()
+            .filter(|(index, ..)| *index < self.placed_previews.len())
             .find(|(_, x, y, width, height)| {
                 let (left, top) = (*x as f32, *y as f32);
                 screen.0 >= left
@@ -1130,6 +1142,9 @@ impl crate::state::AppState {
 
     /// 맵 이미지 하나를 읽는다(정보가 없으면 오류 문구만 남긴다).
     fn load_map(&mut self, image_path: &crate::path::NodePath, image_name: &str, key: &LoadedKey) {
+        // 같은 문서 안에서 다른 맵을 고를 때도 여기를 지난다 — [`MapRenderState::clear`]가
+        // 시뮬레이션·미리보기(놓은 그림·끌기·배치)·통계를 함께 비우므로, 이전 맵의 미리보기가
+        // 새 맵에 남지 않는다.
         self.maprender.clear();
         self.maprender.loaded_key = Some(key.clone());
         let Some(document) = self.document.as_ref() else {
@@ -1626,9 +1641,13 @@ impl crate::state::AppState {
                 } else {
                     (out_h - top).min(CAPTURE_BLOCK)
                 };
+                // 블록의 **월드** 중심. `left`/`width`는 출력 픽셀이라, 축소 캡처(`zoom < 1.0`)에서는
+                // 그대로 더하면 월드 중심이 아니라 축소된 화면의 절반이 된다(오른쪽·아래가 잘리고
+                // 왼쪽·위에 검은 여백이 생긴다). 화면 픽셀을 배율로 나눠 월드로 환산한다
+                // — `zoom == 1.0`(`(left + width/2) / 1.0`)이면 예전과 같은 값이다.
                 let center = (
-                    world.left as f32 + left as f32 + width as f32 / 2.0,
-                    world.top as f32 + top as f32 + height as f32 / 2.0,
+                    world.left as f32 + (left as f32 + width as f32 / 2.0) / zoom,
+                    world.top as f32 + (top as f32 + height as f32 / 2.0) / zoom,
                 );
                 let mut camera = MapCamera::new(center, zoom, width, height, world);
                 camera.set_clamp(false);

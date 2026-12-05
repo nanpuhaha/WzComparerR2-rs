@@ -2899,6 +2899,174 @@ fn build_map_wide_capture_back() -> Vec<u8> {
     builder.finish()
 }
 
+/// 축소 전체 맵 캡처(`zoom < 1.0`) 테스트용 합성 `Map.wz` — 8000×3000(24M 픽셀, 16M 초과).
+///
+/// 왼쪽 위(0,0)에 자홍, 오른쪽 아래(7980,2990)에 Qing록 타일을 놓아, 캡처가 **월드 전체**를
+/// 담는지 본다. 카메라 중심을 출력 픽셀 크기로 계산하던 때는 오른쪽 아래 마커가 그림 밖으로
+/// 나가고 두 마커가 모두 왼쪽 위로 밀렸다.
+#[must_use]
+pub fn sample_maprender_huge_capture_bytes() -> Vec<u8> {
+    let map = build_map_huge_capture_image();
+    let other = build_map_switch_target_image();
+    let tile = build_map_huge_capture_tile();
+    let entries = vec![
+        Spec::Dir {
+            name: "Map",
+            children: vec![Spec::Dir {
+                name: "Map3",
+                children: vec![
+                    Spec::Image {
+                        name: "100000005.img",
+                        utf16_name: false,
+                        name_by_offset: false,
+                        payload: &map,
+                    },
+                    // 같은 문서 안에서 맵을 바꾸는 경로(미리보기·시뮬레이션 초기화) 테스트용.
+                    Spec::Image {
+                        name: "100000006.img",
+                        utf16_name: false,
+                        name_by_offset: false,
+                        payload: &other,
+                    },
+                ],
+            }],
+        },
+        Spec::Dir {
+            name: "Tile",
+            children: vec![Spec::Image {
+                name: "huge.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &tile,
+            }],
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+/// 맵 전환 테스트용 작은 맵(200×120, 타일 하나).
+fn build_map_switch_target_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("VRLeft", ImgValue::Int(0)),
+                ("VRTop", ImgValue::Int(0)),
+                ("VRRight", ImgValue::Int(200)),
+                ("VRBottom", ImgValue::Int(120)),
+            ]),
+        ),
+        (
+            "0",
+            ImgValue::Object(vec![
+                (
+                    "info",
+                    ImgValue::Object(vec![("tS", ImgValue::String("huge"))]),
+                ),
+                (
+                    "tile",
+                    ImgValue::Object(vec![(
+                        "0",
+                        ImgValue::Object(vec![
+                            ("x", ImgValue::Int(10)),
+                            ("y", ImgValue::Int(10)),
+                            ("u", ImgValue::String("bsc")),
+                            ("no", ImgValue::Int(0)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        ),
+    ]);
+    builder.finish()
+}
+
+/// 왼쪽 위 마커(10×10, 자홍) — 다른 픽셀과 섞이지 않는 순색이어야 한다.
+const MAP_HUGE_MARK_TL_PIXELS: [u8; 10 * 10 * 4] = solid_10x10([255, 0, 255, 255]);
+/// 오른쪽 아래 마커(10×10, Qing록).
+const MAP_HUGE_MARK_BR_PIXELS: [u8; 10 * 10 * 4] = solid_10x10([0, 255, 255, 255]);
+
+fn build_map_huge_capture_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("VRLeft", ImgValue::Int(0)),
+                ("VRTop", ImgValue::Int(0)),
+                ("VRRight", ImgValue::Int(8000)),
+                ("VRBottom", ImgValue::Int(3000)),
+            ]),
+        ),
+        (
+            "0",
+            ImgValue::Object(vec![
+                (
+                    "info",
+                    ImgValue::Object(vec![("tS", ImgValue::String("huge"))]),
+                ),
+                (
+                    "tile",
+                    ImgValue::Object(vec![
+                        (
+                            "0",
+                            ImgValue::Object(vec![
+                                ("x", ImgValue::Int(0)),
+                                ("y", ImgValue::Int(0)),
+                                ("u", ImgValue::String("bsc")),
+                                ("no", ImgValue::Int(0)),
+                            ]),
+                        ),
+                        (
+                            "1",
+                            ImgValue::Object(vec![
+                                ("x", ImgValue::Int(7980)),
+                                ("y", ImgValue::Int(2990)),
+                                ("u", ImgValue::String("bsc")),
+                                ("no", ImgValue::Int(1)),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+    ]);
+    builder.finish()
+}
+
+fn build_map_huge_capture_tile() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "bsc",
+        ImgValue::Object(vec![
+            (
+                "0",
+                ImgValue::Canvas {
+                    width: 10,
+                    height: 10,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_HUGE_MARK_TL_PIXELS,
+                },
+            ),
+            (
+                "1",
+                ImgValue::Canvas {
+                    width: 10,
+                    height: 10,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_HUGE_MARK_BR_PIXELS,
+                },
+            ),
+        ]),
+    )]);
+    builder.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MS_FILE_NAME, WZ_FILE_NAME, sample_ms_bytes, sample_wz_bytes};

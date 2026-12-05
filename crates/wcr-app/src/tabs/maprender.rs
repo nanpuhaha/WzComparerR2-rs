@@ -425,8 +425,7 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
             state.maprender.remove_last_preview();
         }
         if ui.button("미리보기 모두 지우기").clicked() {
-            state.maprender.placed_previews.clear();
-            state.maprender.mark_dirty();
+            state.maprender.clear_previews();
         }
         ui.weak(format!(
             "놓은 그림 {}개 · 배치를 누른 뒤 지도를 클릭하세요(끌어서 이동)",
