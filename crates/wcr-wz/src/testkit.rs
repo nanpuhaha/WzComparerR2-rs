@@ -2534,6 +2534,9 @@ const MAP_SLICE3_MOVE_PIXELS: [u8; 6 * 6 * 4] = solid_6x6([230, 60, 60, 255]);
 const MAP_SLICE3_JUMP_PIXELS: [u8; 6 * 6 * 4] = solid_6x6([60, 90, 230, 255]);
 /// Slice 3 미리보기 스킬 그림(8×8, 초록).
 const MAP_SLICE3_SKILL_PIXELS: [u8; 8 * 8 * 4] = solid_8x8([50, 210, 80, 255]);
+/// Slice 3 스킬 미리보기의 큰 그림(40×40, 초록) — 기준점 아래 가운데, 끌기 히트 검사용.
+const MAP_SLICE3_SKILL_BIG_PIXELS: [u8; 40 * 40 * 4] =
+    solid::<{ 40 * 40 * 4 }>([50, 210, 80, 255], 40 * 40);
 
 /// MapRender **Slice 3** UI·골든 테스트용 합성 `Map.wz`(PKG1/KMS) 바이트.
 ///
@@ -2791,13 +2794,105 @@ fn build_map_slice3_skill() -> Vec<u8> {
         ImgValue::Object(vec![(
             "0",
             ImgValue::CanvasWithChildren {
+                width: 40,
+                height: 40,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &MAP_SLICE3_SKILL_BIG_PIXELS,
+                // 기준점을 아래 가운데로 두어 그림이 기준점 위로 퍼진다(끌기 히트가
+                // 기준점 주변이 아니라 **보이는 부분**으로 판정되는지 검사하는 조건).
+                children: vec![("origin", ImgValue::Vector(20, 40))],
+            },
+        )]),
+    )]);
+    builder.finish()
+}
+
+/// 전체 맵 캡처(블록 이어 붙이기) 테스트용 합성 `Map.wz` — 4200×120 맵 + 화면 고정 배경.
+///
+/// 배경은 `rx=0`, `type=0`(비반복)이라 카메라 중심을 기준으로 **한 번만** 놓여야 한다.
+/// 전체 맵을 2048 블록으로 나누어 그리면(Rust 캡처) 블록마다 카메라 중심이 달라지는지,
+/// 원본처럼 기준점을 고정했는지를 배경 픽셀 수로 확인한다.
+#[must_use]
+pub fn sample_maprender_wide_capture_bytes() -> Vec<u8> {
+    let map = build_map_wide_capture_image();
+    let back = build_map_wide_capture_back();
+    let entries = vec![
+        Spec::Dir {
+            name: "Map",
+            children: vec![Spec::Dir {
+                name: "Map2",
+                children: vec![Spec::Image {
+                    name: "100000004.img",
+                    utf16_name: false,
+                    name_by_offset: false,
+                    payload: &map,
+                }],
+            }],
+        },
+        Spec::Dir {
+            name: "Back",
+            children: vec![Spec::Image {
+                name: "wideCap.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &back,
+            }],
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_map_wide_capture_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("VRLeft", ImgValue::Int(0)),
+                ("VRTop", ImgValue::Int(0)),
+                ("VRRight", ImgValue::Int(4200)),
+                ("VRBottom", ImgValue::Int(120)),
+            ]),
+        ),
+        (
+            "back",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![
+                    ("bS", ImgValue::String("wideCap")),
+                    ("no", ImgValue::Int(0)),
+                    ("ani", ImgValue::Int(0)),
+                    ("x", ImgValue::Int(0)),
+                    ("y", ImgValue::Int(0)),
+                    ("rx", ImgValue::Int(0)),
+                    ("ry", ImgValue::Int(-100)),
+                    ("cx", ImgValue::Int(0)),
+                    ("cy", ImgValue::Int(0)),
+                    ("type", ImgValue::Int(0)),
+                    ("a", ImgValue::Int(255)),
+                    ("front", ImgValue::Int(0)),
+                ]),
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
+fn build_map_wide_capture_back() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "back",
+        ImgValue::Object(vec![(
+            "0",
+            ImgValue::Canvas {
                 width: 8,
                 height: 8,
                 format: 2,
                 scale: 0,
                 pages: 0,
                 pixels: &MAP_SLICE3_SKILL_PIXELS,
-                children: vec![("origin", ImgValue::Vector(4, 8))],
             },
         )]),
     )]);

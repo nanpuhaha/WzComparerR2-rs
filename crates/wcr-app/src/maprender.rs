@@ -546,9 +546,31 @@ impl MapRenderState {
         removed
     }
 
-    /// 화면 좌표에서 미리보기를 집는다(가장 위/가까운 것). 월드 좌표로 비교한다.
+    /// 화면 좌표에서 미리보기를 집는다(맨 위/가까운 것).
+    ///
+    /// 마지막 합성에서 **실제로 그려진 화면 사각형**(`MapViewStats::preview_rects`)을 먼저 본다.
+    /// 그림 기준점(`x`,`y`)은 스프라이트 origin에 따라 보이는 부분의 아래·가운데 어디든 될 수
+    /// 있으므로, 기준점 주변 `radius`(화면 px)만 보면 큰 그림을 집을 수 없다.
     #[must_use]
     pub fn preview_at_screen(&self, screen: (f32, f32), radius: f32) -> Option<usize> {
+        // 그려진 사각형(겹치면 나중에 그린 것이 위).
+        if let Some(index) = self
+            .stats
+            .preview_rects
+            .iter()
+            .rev()
+            .find(|(_, x, y, width, height)| {
+                let (left, top) = (*x as f32, *y as f32);
+                screen.0 >= left
+                    && screen.0 <= left + *width as f32
+                    && screen.1 >= top
+                    && screen.1 <= top + *height as f32
+            })
+            .map(|(index, ..)| *index)
+        {
+            return Some(index);
+        }
+        // 화면 밖으로 나갔거나 아직 그리기 전이면 기준점 주변으로 물러난다.
         let camera = self.camera.as_ref()?;
         self.placed_previews
             .iter()
@@ -1512,12 +1534,7 @@ impl crate::state::AppState {
     ///
     /// 맵이 없거나, 경계가 비었거나, PNG 인코드·저장이 실패하면 메시지.
     pub fn export_map_full_png(&mut self) -> Result<PathBuf, String> {
-        let Some(data) = self.maprender.data.take() else {
-            return Err("맵 데이터가 없다".to_owned());
-        };
-        let result = self.render_full_map(&data);
-        self.maprender.data = Some(data);
-        let (pixels, width, height) = result?;
+        let (pixels, width, height) = self.render_map_full()?;
         let bytes = wcr_core::encode_rgba8(width, height, &pixels)
             .map_err(|error| format!("PNG를 만들지 못했다: {error}"))?;
         let name = self.map_full_png_name();
@@ -1536,6 +1553,24 @@ impl crate::state::AppState {
             bytes.len()
         );
         Ok(target)
+    }
+
+    /// 전체 맵을 그려 RGBA8을 돌려준다(MAP-14).
+    ///
+    /// 블록 카메라를 쓰므로 **시차 배경 기준점**(`parallax_center`)을 맵 전체의 중심으로 한 번만
+    /// 정한다 — 원본 `FrmMapRender2.Capture`가 `Camera.Center`를 고정한 체 `WorldRect`만
+    /// 옮기는 것과 같다. 이렇게 해야 블록마다 배경이 다시 놓이지 않는다.
+    ///
+    /// # Errors
+    ///
+    /// 맵이 없거나 경계가 비었으면 메시지.
+    pub fn render_map_full(&mut self) -> Result<(Vec<u8>, u32, u32), String> {
+        let Some(data) = self.maprender.data.take() else {
+            return Err("맵 데이터가 없다".to_owned());
+        };
+        let result = self.render_full_map(&data);
+        self.maprender.data = Some(data);
+        result
     }
 
     /// 전체 맵을 그려 RGBA8을 돌려준다(블록 이어 붙이기 포함).
@@ -1559,6 +1594,11 @@ impl crate::state::AppState {
         let mut options = self.maprender.options.clone();
         options.life_poses = self.maprender.life_poses();
         options.previews = self.maprender.preview_placements();
+        // 캡처 전체를 한 화면처럼 본다 — 시차 배경 기준점을 맵 중심 하나로 고정한다.
+        options.parallax_center = Some((
+            world.left as f32 + world.width() as f32 / 2.0,
+            world.top as f32 + world.height() as f32 / 2.0,
+        ));
         options.background = wcr_core::Color {
             r: 0,
             g: 0,

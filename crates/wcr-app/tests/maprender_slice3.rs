@@ -21,12 +21,16 @@ struct Fixture {
 
 impl Fixture {
     fn map() -> (Self, PathBuf) {
+        Self::with_bytes(testkit::sample_maprender_slice3_bytes())
+    }
+
+    fn with_bytes(bytes: Vec<u8>) -> (Self, PathBuf) {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("wcr-map3-{}-{sequence}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("임시 폴더");
         let path = dir.join("Map.wz");
-        std::fs::write(&path, testkit::sample_maprender_slice3_bytes()).expect("픽스처 쓰기");
+        std::fs::write(&path, bytes).expect("픽스처 쓰기");
         (Self { dir }, path)
     }
 }
@@ -80,6 +84,18 @@ fn selected_state() -> (Fixture, AppState) {
     let (fixture, path) = Fixture::map();
     let mut state = expanded_state(&path);
     let row = find_row(&state, "100000002.img").expect("맵 이미지 행");
+    state.select(&row);
+    let mut export = std::env::temp_dir();
+    export.push(format!("wcr-map3-export-{}", std::process::id()));
+    state.export_dir = export;
+    (fixture, state)
+}
+
+/// 다른 픽스처(맵 이미지 이름 다름)로 같은 준비를 한다.
+fn selected_state_from(bytes: Vec<u8>, image_name: &str) -> (Fixture, AppState) {
+    let (fixture, path) = Fixture::with_bytes(bytes);
+    let mut state = expanded_state(&path);
+    let row = find_row(&state, image_name).expect("맵 이미지 행");
     state.select(&row);
     let mut export = std::env::temp_dir();
     export.push(format!("wcr-map3-export-{}", std::process::id()));
@@ -194,6 +210,36 @@ fn full_map_capture_covers_the_whole_bounds() {
     std::fs::remove_file(&target).ok();
 }
 
+/// 전체 맵 캡처가 시차 배경을 블록마다 다시 놓지 않는지(원본 `FrmMapRender2.Capture`처럼
+/// `Camera.Center` 하나를 기준으로 그린다) — 4200폭 맵을 2048 블록으로 나눈다.
+#[test]
+fn full_map_capture_draws_parallax_back_once() {
+    let (_fixture, mut state) = selected_state_from(
+        testkit::sample_maprender_wide_capture_bytes(),
+        "100000004.img",
+    );
+    let context = egui::Context::default();
+    state.refresh_maprender(&context, (400.0, 120.0));
+    let (pixels, width, height) = state.render_map_full().expect("전체 맵 렌더");
+    assert_eq!((width, height), (4200, 120));
+    assert_eq!(pixels.len(), 4200 * 120 * 4);
+    // 배경(8×8, `rx=0` 화면 고정)은 캡처 가운데에 **한 번**만 놓인다.
+    let mut drawn = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let index = ((y * width + x) * 4) as usize;
+            if pixels[index..index + 4] == [50, 210, 80, 255] {
+                drawn.push((x, y));
+            }
+        }
+    }
+    assert_eq!(drawn.len(), 64, "배경이 블록마다 다시 그려졌다: {drawn:?}");
+    let (min_x, max_x) = drawn.iter().fold((u32::MAX, 0), |(min, max), (x, _)| {
+        (min.min(*x), max.max(*x))
+    });
+    assert_eq!((min_x, max_x), (2100, 2107), "캡처 가운데가 아니다");
+}
+
 #[test]
 fn preview_placement_drag_and_render() {
     let (_fixture, mut state) = selected_state();
@@ -229,6 +275,12 @@ fn preview_placement_drag_and_render() {
         .as_ref()
         .expect("카메라")
         .world_to_screen(placed.x as f32, placed.y as f32);
+    // 그림은 기준점(아래 가운데) 위로 40px 퍼진다 — 기준점 반경 14px 밖(30px 위)을 눌러도
+    // 보이는 그림을 집을 수 있어야 한다.
+    assert!(state.map_begin_preview_drag((anchor.0, anchor.1 - 30.0)));
+    state.map_end_preview_drag();
+    // 그림 밖(오른쪽 60px)은 잡지 않는다(지도 끌기로 넘어간다).
+    assert!(!state.map_begin_preview_drag((anchor.0 + 60.0, anchor.1 - 30.0)));
     assert!(state.map_begin_preview_drag(anchor));
     state.map_drag_preview_to((anchor.0 + 20.0, anchor.1));
     state.map_end_preview_drag();
@@ -256,14 +308,29 @@ fn map_tab_ui_exposes_slice3_controls() {
 
     harness.run();
     assert!(harness.state().maprender.is_loaded());
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "초기: {:?}",
+        harness.unnamed_widgets()
+    );
 
     // AI 재생/한 스텝/초기화.
     harness.get_by_label("AI 재생").click();
     harness.run();
     assert!(harness.state().maprender.sim_playing);
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "재생 중: {:?}",
+        harness.unnamed_widgets()
+    );
     harness.get_by_label("AI 일시정지").click();
     harness.run();
     assert!(!harness.state().maprender.sim_playing);
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "일시정지: {:?}",
+        harness.unnamed_widgets()
+    );
     harness.get_by_label("AI 한 스텝").click();
     harness.run();
     assert!(harness.state().maprender.sim_steps > 0);
@@ -281,6 +348,11 @@ fn map_tab_ui_exposes_slice3_controls() {
     harness.get_by_label("배치").click();
     harness.run();
     assert!(harness.state().maprender.preview_armed);
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "배치 모드: {:?}",
+        harness.unnamed_widgets()
+    );
     harness.get_by_label("배치 취소").click();
     harness.run();
     assert!(!harness.state().maprender.preview_armed);
@@ -298,6 +370,16 @@ fn map_tab_ui_exposes_slice3_controls() {
     assert!(
         harness.unnamed_widgets().is_empty(),
         "{:?}",
+        harness.unnamed_widgets()
+    );
+
+    // 맵이 사라진 상태(빈 화면)도 이름 없는 위젯이 없어야 한다.
+    harness.state_mut().maprender.data = None;
+    harness.state_mut().maprender.mark_dirty();
+    harness.run();
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "캡처 오류: {:?}",
         harness.unnamed_widgets()
     );
 }

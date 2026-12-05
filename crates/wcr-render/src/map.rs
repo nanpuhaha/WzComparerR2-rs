@@ -489,6 +489,13 @@ pub struct MapViewOptions {
     pub life_poses: BTreeMap<u32, LifePose>,
     /// 스킬·아바타 미리보기(맨 위에 그린다, MAP-13).
     pub previews: Vec<PreviewPlacement>,
+    /// 시차 배경(`rx`/`ry`)의 기준점 — 원본 `Camera.Center`.
+    ///
+    /// `None`이면 지금 카메라 중심을 쓴다(화면 미리보기). 전체 맵 캡처처럼 **여러 카메라로
+    /// 한 장을 나눠 그릴 때**는 블록마다 카메라 중심이 달라지므로, 원본 `FrmMapRender2.Capture`가
+    /// `Camera.Center`를 고정한 채 `WorldRect`만 옮기는 것처럼 이 값을 한 번 정해 두어야
+    /// 블록 사이에 배경이 다시 놓이지 않는다.
+    pub parallax_center: Option<(f32, f32)>,
 }
 
 impl Default for MapViewOptions {
@@ -520,6 +527,7 @@ impl Default for MapViewOptions {
             time_ms: 0,
             life_poses: BTreeMap::new(),
             previews: Vec::new(),
+            parallax_center: None,
         }
     }
 }
@@ -529,6 +537,12 @@ impl MapViewOptions {
     #[must_use]
     pub fn screen_size(&self, viewport: (u32, u32)) -> (u32, u32) {
         self.screen.unwrap_or(viewport)
+    }
+
+    /// 시차 배경의 기준점(원본 `Camera.Center`) — 없으면 이 카메라의 중심.
+    #[must_use]
+    pub fn parallax_center(&self, camera: &MapCamera) -> (f32, f32) {
+        self.parallax_center.unwrap_or_else(|| camera.center())
     }
 }
 
@@ -569,6 +583,11 @@ pub struct MapViewStats {
     pub lights: usize,
     /// 그린 미리보기(스킬·아바타) 수.
     pub previews: usize,
+    /// 그린 미리보기의 화면 사각형(미리보기 인덱스, x, y, 폭, 높이 — 화면 px).
+    ///
+    /// 끌기 히트 판정은 그림이 실제로 그려진 자리로 한다(기준점이 그림 아래·가운데 어디든
+    /// 보이는 부분을 집을 수 있게). 정렬·비교를 위해 정수 픽셀이다.
+    pub preview_rects: Vec<(usize, i32, i32, u32, u32)>,
 }
 
 /// 맵을 그린다.
@@ -835,15 +854,16 @@ impl FramePainter<'_> {
                 world_y += back_scroll_offset(back, rate, back.wy, step_y, options.time_ms);
             }
         } else {
+            let anchor = options.parallax_center(self.camera);
             if back.tile_mode.scroll_horizontal() {
                 world_x += back_scroll_offset(back, back.rx, back.wx, step_x, options.time_ms);
             } else {
-                world_x += self.camera.center().0 * (100 + back.rx) as f32 / 100.0;
+                world_x += anchor.0 * (100 + back.rx) as f32 / 100.0;
             }
             if back.tile_mode.scroll_vertical() {
                 world_y += back_scroll_offset(back, back.ry, back.wy, step_y, options.time_ms);
             } else {
-                world_y += self.camera.center().1 * (100 + back.ry) as f32 / 100.0;
+                world_y += anchor.1 * (100 + back.ry) as f32 / 100.0;
             }
         }
         let (screen_x, screen_y) = self
@@ -1185,7 +1205,7 @@ impl FramePainter<'_> {
     /// 원본은 `Fly.Skill` 컨테이너에 넣어 층·앞배경 뒤에 그리지만, 드래그하며 놓는 테스트
     /// 그림이라 맨 위(디버그 표식 앞)에 얹는 쪽이 보기 쉽다.
     fn draw_previews(&mut self, sprites: &mut dyn SpriteSource, options: &MapViewOptions) {
-        for preview in &options.previews {
+        for (index, preview) in options.previews.iter().enumerate() {
             let Some(sprite) = self.fetch(&preview.key, sprites, options.time_ms) else {
                 continue;
             };
@@ -1199,6 +1219,19 @@ impl FramePainter<'_> {
             }
             self.blit(&sprite, left, top, preview.flip, preview.alpha);
             self.stats.previews += 1;
+            let width = (sprite.image.width() as f32 * self.camera.zoom())
+                .ceil()
+                .max(0.0) as u32;
+            let height = (sprite.image.height() as f32 * self.camera.zoom())
+                .ceil()
+                .max(0.0) as u32;
+            self.stats.preview_rects.push((
+                index,
+                left.round() as i32,
+                top.round() as i32,
+                width,
+                height,
+            ));
         }
     }
 
@@ -2314,6 +2347,7 @@ mod slice2_tests {
     use wcr_core::map::{
         Back, Layer, Life, LifeAnimation, LifeKind, LifePose, Light2D, MapData, MapLight, MapRect,
         MiniMapInfo, Obj, ObjMotion, ObjMoveNode, Particle, ParticlePlacement, Reactor, Tile,
+        TileMode,
     };
 
     use super::{
@@ -2905,6 +2939,54 @@ mod slice2_tests {
         assert_eq!(stats.previews, 1);
         assert_eq!(stats.missing, 1);
         assert_eq!(image.pixel(20, 20), Some([0, 0, 0, 0]));
+        // 실제로 그려진 화면 사각형을 남긴다 — 앱의 끌기 히트 판정이 쓴다.
+        assert_eq!(stats.preview_rects.len(), 1);
+        let (index, left, top, width, height) = stats.preview_rects[0];
+        assert_eq!((index, width, height), (0, 4, 4));
+        assert_eq!((left, top), (50, 50));
+    }
+
+    #[test]
+    fn parallax_center_keeps_back_fixed_across_tiled_cameras() {
+        // 화면 고정 배경(`rx=0`, 비반복)은 카메라 중심을 기준으로 놓인다. 전체 맵 캡처처럼
+        // 한 장을 여러 카메라로 나눠 그리면 중심이 블록마다 달라져 배경이 블록마다 다시 놓인다.
+        // `parallax_center`를 한 번 정하면 어떤 카메라로 그려도 같은 월드 자리에 온다.
+        let mut map = empty_map();
+        map.backs.push(Back {
+            index: 0,
+            set: Some("bg".to_owned()),
+            no: Some("0".to_owned()),
+            rx: 0,
+            ry: -100,
+            tile_mode: TileMode::NONE,
+            alpha: 255,
+            ..Back::default()
+        });
+        let mut sprites = Scripted::default();
+        sprites.add("Map/Back/bg.img/back/0", [230, 30, 230, 255], (8, 8));
+        let world = MapRect::new(0, 0, 4096, 64);
+        let block = |left: u32| {
+            let mut camera = MapCamera::new((left as f32 + 1024.0, 32.0), 1.0, 2048, 64, world);
+            camera.set_clamp(false);
+            camera
+        };
+        let mut options = MapViewOptions {
+            background: black_background(),
+            ..MapViewOptions::default()
+        };
+
+        // 기준점이 없으면 블록마다 중심에 다시 놓인다(각 블록 1024에 8×8).
+        let (first, _) = render_map(&map, &block(0), &mut sprites, &options);
+        let (second, _) = render_map(&map, &block(2048), &mut sprites, &options);
+        assert_eq!(first.pixel(1024, 0), Some([230, 30, 230, 255]));
+        assert_eq!(second.pixel(1024, 0), Some([230, 30, 230, 255]));
+
+        // 맵 중심을 기준점으로 고정하면 4096에 한 번만 그려진다(첫 블록에는 없다).
+        options.parallax_center = Some((2048.0, 32.0));
+        let (first, _) = render_map(&map, &block(0), &mut sprites, &options);
+        let (second, _) = render_map(&map, &block(2048), &mut sprites, &options);
+        assert_eq!(first.pixel(1024, 0), Some([0, 0, 0, 255]));
+        assert_eq!(second.pixel(0, 0), Some([230, 30, 230, 255]));
     }
 
     #[test]
