@@ -43,7 +43,7 @@ pub use field::{
     Foothold, FootholdGroup, LadderRope, Life, LifeKind, Light2D, MapLight, Particle,
     ParticlePlacement, Portal, PortalKind, Reactor,
 };
-pub use graph::{PortalGraph, area_codes, graph_portals};
+pub use graph::{PortalGraph, area_code_of, area_codes, area_name, graph_portals};
 pub use items::{Back, Obj, ObjMotion, ObjMoveNode, Tile, TileMode};
 pub use minimap::{MiniMapInfo, SpriteRef};
 
