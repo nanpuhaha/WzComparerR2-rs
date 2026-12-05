@@ -1,7 +1,7 @@
 //! 발판·포탈·사다리·생명체 (MAP-02) — 원본 `FootholdItem`, `PortalItem`, `LadderRopeItem`, `LifeItem`.
 //!
 //! 발판의 파생 값(수직/수평/뒤집힘/기울기)은 원본 `FootholdItem.LoadFromNode`가 만드는 그대로다.
-//! 충돌·이동(`FootholdManager`, MAP-07)은 Slice 2이고, 여기서는 **그리기와 진단에 필요한 값**만 둔다.
+//! 충돌·이동(`FootholdManager`)과 몹 AI는 [`super::foothold`]·[`super::life_ai`](MAP-07)에 있다.
 
 use wcr_wz::WzNode;
 
@@ -446,6 +446,27 @@ impl Life {
             return None;
         }
         Some(format!("{directory}/{:07}.img/stand/0", self.id))
+    }
+
+    /// 상태별 스프라이트 키 후보(원본 `MobBehaviorBinding.Prefer`).
+    ///
+    /// 앞에서부터 시도해 **있는 그림**을 쓴다. 예: 낙하·점프는 `jump` → `fly` → `stand` →
+    /// `move`, 걷기는 `move` → `fly`, 서기는 `stand` → `fly`다.
+    #[must_use]
+    pub fn sprite_keys_for(&self, animation: super::life_ai::LifeAnimation) -> Vec<String> {
+        let directory = match self.kind {
+            LifeKind::Mob => "Mob",
+            LifeKind::Npc => "Npc",
+            LifeKind::Unknown => return Vec::new(),
+        };
+        if self.id <= 0 {
+            return Vec::new();
+        }
+        animation
+            .fallbacks()
+            .iter()
+            .map(|name| format!("{directory}/{:07}.img/{name}/0", self.id))
+            .collect()
     }
 }
 

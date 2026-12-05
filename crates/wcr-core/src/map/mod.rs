@@ -33,8 +33,10 @@
 //! **배치 정보만** 읽고(실제 시스템·빛 계산은 Slice 4), `reactor`는 첫 단계 그림만 그린다.
 
 pub mod field;
+pub mod foothold;
 pub mod graph;
 pub mod items;
+pub mod life_ai;
 pub mod minimap;
 
 use wcr_wz::{WzImage, WzNode, WzValue};
@@ -43,8 +45,10 @@ pub use field::{
     Foothold, FootholdGroup, LadderRope, Life, LifeKind, Light2D, MapLight, Particle,
     ParticlePlacement, Portal, PortalKind, Reactor,
 };
+pub use foothold::{FootholdGraph, LadderExit, LadderRide, blocking_contact, intersection_time};
 pub use graph::{PortalGraph, area_code_of, area_codes, area_name, graph_portals};
 pub use items::{Back, Obj, ObjMotion, ObjMoveNode, Tile, TileMode};
+pub use life_ai::{LifeAnimation, LifeController, LifeMotion, LifePose, LifeSimulation};
 pub use minimap::{MiniMapInfo, SpriteRef};
 
 use crate::chara::value::{read_int, value_text};
