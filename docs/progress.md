@@ -79,6 +79,31 @@
 | APP-10 | World Archive 브라우저 | wcr-app | TODO | |
 | APP-11 | CLI(헤드리스) | wcr-app::cli | TODO | 신규 기능 |
 
+## PR #6 리뷰 반영 (2026-12-05)
+
+MapRender Slice 2 PR(#6)의 리뷰 지적 23건(Blocker 1 + Major 12 + Minor 10)을 모두 고쳤다.
+항목마다 회귀 테스트를 두었고 `cargo xtask gate`(fmt·clippy `-D warnings`·워크스페이스 테스트·골든)와
+`cargo check -p wcr-render --no-default-features`, `WCR_REAL_WZ_DIR` 실데이터 테스트(헤네시스 등
+맵 10개 그룹 + 연출·미니맵 검증)로 확인했다. 골든 변경은 의도된 1건(`golden/map/slice2_report.txt`의
+포탈 안내에 `Graph:` 대상 맵 이름이 붙은 것).
+
+* **wcr-render**: `render_minimap` 0 크기 `clamp(0,-1)` 패닉(프레임 크기로 통일), 카메라 사각형의
+  레터박스 오프셋·지역 밖 카메라 미표시, 오브젝트·몹/NPC·리액터의 `sprite.alpha` 이중 곱셈(알파 제곱),
+  가산 혼합을 스트레이트 알파로 합성(premultiplied 저장으로 어두워지던 것), `data.layers`에 없는
+  층(희소·8 이상 층)의 발판 생명체·리액터 누락(층 번호 합집합 순회), `screenMode` 비트 2 판정을
+  원본 `IsBackVisible` 그대로 문서화·고정, 표식 컬링 반경(±3), `SpriteSequence`의 `delay == 0`을
+  120ms로·누적 끝값 `u64`.
+* **wcr-core**: `argb_color`가 알파 `>= 0x80`인 `UInt`/`Long`/문자열 색을 버리던 것(`u32` 직접 파싱),
+  `float_of`의 소수 문자열(`"0.75"`), `ObjMotion::offset`의 `NaN`(half 0)과 다중 `moveNode`의
+  `start_time`/`start_pos`, `moveNode` 숫자 정렬, `Particle`/`MapLight`의 비연속·1부터 시작하는 번호,
+  `Graph.img` 테스트가 기본 경로를 실제로 타도록(자리 `"10"`), 음수 ID 거르기.
+* **wcr-app**: `String/Map.img` 2단계 구조(`<지역>/<맵ID>/mapName`), 애니메이션 `Uol` 프레임과
+  `_inlink` 백슬래시 정규화(전체 애니메이션이 `missing`이 되던 것), `loaded_key`에서 `document.revision()`
+  제거(무관한 이미지 펼침·LRU 축출로 캐시·카메라·재생이 초기화되던 것), `base_image`를 이름 경로로·`info/link`
+  대상 맵으로 갱신, 프레임별 `.img` 중복 파싱 제거(`ImageOpener` 캐시), `tm = 999999999`를 목적지 없음
+  센티널로(마을 귀환 표기 삭제), 포탈 히트 테스트를 화면 픽셀로, 미니맵 재합성 게이팅·재생 시 `repaint`
+  요청, 툴팁 클램프·같은 프레임 포탈 문구·미니맵 위 포탈 호버 차단, `map_names`/`areas`를 실제로 표시.
+
 ## 미해결 결정 (feature-map §10)
 
 * [ ] 설정 파일을 기존 INI와 호환할 것인가
