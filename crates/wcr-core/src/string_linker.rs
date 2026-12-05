@@ -307,6 +307,19 @@ impl StringLinker {
         self.get(StringTable::Npc, id)
     }
 
+    /// 표의 (ID, 항목)을 ID 오름차순으로 돌려준다(카탈로그·검색).
+    ///
+    /// `BTreeMap`이라 순서가 결정적이다 — 같은 사전이면 화면 목록도 항상 같다.
+    pub fn iter_table(
+        &self,
+        table: StringTable,
+    ) -> impl Iterator<Item = (i32, &StringResult)> + '_ {
+        self.by_id
+            .iter()
+            .filter(move |((candidate, _), _)| *candidate == table)
+            .map(|((_, id), result)| (*id, result))
+    }
+
     /// 표별 항목 수.
     #[must_use]
     pub fn table_len(&self, table: StringTable) -> usize {

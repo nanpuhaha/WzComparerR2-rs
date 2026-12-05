@@ -326,7 +326,7 @@ wcr-app/src/
 | CHR-08 | 요약문 확장 | `SummaryParser.cs`(507), `Calculator.cs`, `ItemStringHelper.cs`(1,924) | `summary.rs` | L | `#c/#fc/#i/#t/#DL/#R/#k` 등. **Slice 2**: 값 치환·계산 부분집합·`cooltimeMS`/`PerM`. `%` 유지(원본과 다름, ADR 0014) |
 | CHR-09 | 텍스트 마크업 파서 | `Common/Text/Parser.cs`, `DocumentElements.cs` | `text::markup` | M | 색/이미지 스택. **Slice 2**: `#c`/`#$key`/`#fc`/`#k`/`#@`/`#t`/줄바꿈. 폰트 스택은 카드가 폰트 하나라 무시 |
 | CHR-10 | 툴팁 레이아웃/페인트 | `CharaSimControl/*` — 툴팁 렌더 23파일(장비/아이템/스킬/몹/NPC/레시피/세트/패밀리어/데미지스킨/맵/퀘스트/업적/리액터/모프/월드아카이브/도움말 + 캐시패키지), 최대 `GearTooltipRender2` 2,024줄 | `tooltip/*` + `paint/tooltip_painter` | XL | Slice 1: `TooltipCard` + CPU RGBA8 페인터(261px, 15px 줄, 94px 아이콘 영역). Slice 2: 스킬/몹/NPC/세트 카드, `Section`/`Row`/`Portrait`, 등급 프레임(절차적 — `CharaSimResource`는 별도 자산이라 저장소에 못 넣는다), 2배 확대. GDI+ `TextRenderer`와 픽셀 1:1은 아니다(`ab_glyph` 회색조). 남은 19종은 Slice 3+ |
-| CHR-11 | 비교 하이라이트 툴팁 | `EasyComparer.SaveTooltip`, `Render(true)` | `compare::tooltip_diff` | L | 신·구 렌더를 나란히 + 변경 속성 색 |
+| CHR-11 | 비교 하이라이트 툴팁 | `EasyComparer.SaveTooltip`, `Render(true)` | `compare::chara`(IR) + `wcr-render::compare`(패널) + `wcr-app::easycompare` | L | 신·구 렌더를 나란히 + 변경 속성 색. **이식은 차이 패널 한 장**(구·신을 붙이지 않는다) · 세트 비교 범위 밖 |
 | CHR-12 | 장비 시뮬레이션(캐릭터/능력치) | `CharaSim/{Character,CharacterStatus,CharaEquip,CharaProp,CharaSimLoader}.cs`, `CharaSimControl/{AfrmEquip,AfrmItem,AfrmStat,GearGraphics}.cs` | `chara::sim` | XL | 장비창/능력치 합산, 스킬·세트·잠재 반영, 한글 폰트 |
 
 ### C. 비교·검색·내보내기
@@ -342,8 +342,8 @@ wcr-app/src/
 | EXP-01 | XML 덤프 | `MainForm` `DumpAsXml`, `WzQueryControl` | `export::xml` | S | 노드 순서/타입 표기 |
 | EXP-02 | PNG/사운드 출력 | `MainForm` "PNG, 오디오 파일 출력" | `wcr-core::export::png` | S | 새 크레이트 없이 직접 인코드(필터 0·zlib 저장 블록·CRC32 `const fn`, ADR 0009). 출력은 RGBA8뿐(인터레이스·16비트·팔레트 없음). 파일 이름은 노드 경로를 안전 글자로 바꾼 `<경로>.png`. 바이트 골든 `golden/export/rgba8_4x4.png` |
 | EXP-03 | GIF/APNG/MP4 인코더 | `Encoders/BuildInGifEncoder.cs`(GDI+ 저장 + `OctreeQuantizer`), `BuildInApngEncoder.cs`(`libapng.dll` P/Invoke), `IndexGifEncoder.cs`(`libgif.dll`), `FFmpegEncoder.cs`(외부 `ffmpeg` 프로세스) | `export::{gif,apng}` | L | GIF는 GDI+ GIF 인코더 + 옥트리 255색, APNG는 네이티브 — 결과 바이트가 아니라 **팔레트/프레임 지연/루프 플래그**를 기준으로 검증 |
-| EXP-04 | 툴팁 PNG 대량 출력 | `MainForm` 메뉴 "모든/장비/아이템/스킬/몹/NPC/맵/퀘스트/업적 툴팁 저장", `FrmQuickViewSetting` | `export::tooltip_images` | M | 대상 ID 범위, 저장 폴더 규칙 |
-| EXP-05 | 스킬 툴팁 내보내기(seotbeo) | `FrmSkillTooltipExport.cs` | `export::skill_tooltips` | M | 직업 코드 매핑 |
+| EXP-04 | 툴팁 PNG 대량 출력 | `MainForm` 메뉴 "모든/장비/아이템/스킬/몹/NPC/맵/퀘스트/업적 툴팁 저장", `FrmQuickViewSetting` | `wcr-app::batch`(워커·진행률·취소) + `Tab::Batch` | M | 대상 ID 범위, 저장 폴더 규칙 — **문서/폴더 단위**로 좁힌다(두 WZ 동시 비교는 Slice 4) |
+| EXP-05 | 스킬 툴팁 내보내기(seotbeo) | `FrmSkillTooltipExport.cs` | `wcr-app::batch`(Skill 필터) | M | 직업 코드 매핑 — 지금은 **카드 전체**(기준 직업 행 포함)를 저장한다 |
 
 ### D. MapRender (wcr-render)
 

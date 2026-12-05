@@ -15,9 +15,12 @@ use wcr_render::audio::{AudioClip, AudioEngine, AudioFormat};
 use wcr_wz::texture::decode::DecodedPixels;
 use wcr_wz::{WzCanvas, WzNode, WzSound, WzSoundType, WzValue};
 
-use crate::charsim::{self, CharaSimState};
+use crate::batch::{BatchPanel, BatchRequest, BatchSession};
+use crate::catalog::{CatalogKind, CatalogState};
+use crate::charsim::{self, CharaSimKind, CharaSimState};
 use crate::dialog::{DialogMode, FileDialog};
 use crate::document::{Document, UolInfo};
+use crate::easycompare::{CompareSide, EasyCompareState};
 use crate::fixture;
 use crate::maprender::MapRenderState;
 use crate::path::NodePath;
@@ -113,6 +116,12 @@ pub struct AppState {
     pub target: WzNode,
     /// CharaSim 탭 상태(툴팁 카드 미리보기·문자열 사전).
     pub charsim: CharaSimState,
+    /// EasyComparer 탭 상태(CHR-11 — A/B 스냅샷·차이).
+    pub easycompare: EasyCompareState,
+    /// 카탈로그 탭 상태(문자열 사전 기반 목록).
+    pub catalog: CatalogState,
+    /// 일괄 내보내기 탭 상태(EXP-04/05).
+    pub batch: BatchPanel,
     /// MapRender 탭 상태(맵 합성·카메라 — MAP-01~04).
     pub maprender: MapRenderState,
     /// 마지막 비교 결과.
@@ -162,6 +171,9 @@ impl AppState {
             base: fixture::demo_tree(),
             target: fixture::demo_tree_next(),
             charsim: CharaSimState::default(),
+            easycompare: EasyCompareState::default(),
+            catalog: CatalogState::default(),
+            batch: BatchPanel::default(),
             maprender: MapRenderState::default(),
             differences: Vec::new(),
             only_changes: true,
@@ -242,6 +254,8 @@ impl AppState {
         // 다른 문서의 CharaSim 카드가 남지 않게 캐시·미리보기를 비운다(같은 노드 경로가
         // 다른 문서에서 이전 카드를 보여 주던 결함).
         self.charsim = CharaSimState::default();
+        self.easycompare = EasyCompareState::default();
+        self.catalog.invalidate();
         self.status = summary;
         // 최근 문서(APP-02): 열린 것만 남긴다. 저장에 실패해도 여는 일은 계속된다.
         self.settings.push_recent(path);
@@ -870,33 +884,20 @@ impl AppState {
         self.charsim.clear();
         self.charsim.poll_linker();
 
-        let (document_title, document_path, root_name) = {
+        let document_path = {
             let Some(document) = self.document.as_ref() else {
                 return;
             };
             if document.node(&path).is_none() {
                 return;
             }
-            let root_name = path.steps().next().map(|step| step.name.clone());
-            (
-                document.title().to_owned(),
-                document.path().to_path_buf(),
-                root_name,
-            )
+            document.path().to_path_buf()
         };
 
-        let image_name = self
+        let Some(area) = self
             .document
             .as_ref()
-            .and_then(|document| document.image_ancestor(&path))
-            .and_then(|(image_path, _)| {
-                self.document
-                    .as_ref()
-                    .and_then(|document| document.node(&image_path))
-                    .map(|node| node.name.clone())
-            });
-        let Some(area) =
-            charsim::detect_area(&document_title, root_name.as_deref(), image_name.as_deref())
+            .and_then(|document| charsim::area_of(document, &path))
         else {
             // 이 문서에는 카드가 없다(예: `String.wz`). 같은 선택에서 다시 찾지 않는다.
             self.charsim.remember(&key);
@@ -954,6 +955,200 @@ impl AppState {
             bytes.len()
         );
         Ok(target)
+    }
+
+    // -----------------------------------------------------------------------
+    // EasyComparer (CHR-11)
+    // -----------------------------------------------------------------------
+
+    /// 지금 선택을 A/B 스냅샷으로 고정한다.
+    ///
+    /// # Errors
+    ///
+    /// 문서가 없거나, 선택이 이미지가 아니거나, 모델을 찾지 못하면 메시지.
+    pub fn compare_capture(&mut self, side: CompareSide) -> Result<(), String> {
+        let Some(path) = self.selected.clone() else {
+            return Err("선택된 노드가 없다".to_owned());
+        };
+        let Some(document) = self.document.as_mut() else {
+            return Err("열린 문서가 없다".to_owned());
+        };
+        let area = charsim::area_of(document, &path)
+            .ok_or_else(|| "이 문서에는 비교할 카드가 없다".to_owned())?;
+        let snapshot = charsim::snapshot(document, &self.charsim, &path, area)?;
+        let label = snapshot.label();
+        self.easycompare.set(side, snapshot);
+        self.status = format!("{} 스냅샷: {label}", side.label());
+        Ok(())
+    }
+
+    /// 비교 탭 미리보기를 최신 입력으로 다시 그린다(같은 입력이면 아무 것도 하지 않는다).
+    pub fn refresh_compare(&mut self, ctx: &egui::Context) {
+        if !self.easycompare.needs_paint() {
+            return;
+        }
+        self.charsim.ensure_font();
+        let glyph = self.charsim.glyph();
+        if let Err(error) = self.easycompare.rebuild(ctx, glyph) {
+            self.easycompare.error = Some(error);
+        }
+    }
+
+    /// 비교 패널을 `export_dir`에 PNG로 저장한다.
+    ///
+    /// # Errors
+    ///
+    /// 그려진 패널이 없거나 인코드·파일 쓰기가 실패하면 메시지.
+    pub fn export_compare_png(&mut self) -> Result<PathBuf, String> {
+        let preview = self
+            .easycompare
+            .preview
+            .as_ref()
+            .ok_or_else(|| "비교 패널이 없다".to_owned())?;
+        let bytes = preview
+            .image
+            .to_png()
+            .map_err(|error| format!("PNG를 만들지 못했다: {error}"))?;
+        let name = self.easycompare.png_name();
+        std::fs::create_dir_all(&self.export_dir)
+            .map_err(|error| format!("저장 폴더를 만들지 못했다: {error}"))?;
+        let target = unique_export_path(&self.export_dir, &name);
+        std::fs::write(&target, &bytes)
+            .map_err(|error| format!("PNG를 저장하지 못했다: {error}"))?;
+        self.last_export = Some(target.clone());
+        self.status = format!("비교 PNG를 저장했다: {}", target.display());
+        Ok(target)
+    }
+
+    // -----------------------------------------------------------------------
+    // 카탈로그 · 일괄 내보내기 (Slice 3)
+    // -----------------------------------------------------------------------
+
+    /// 문자열 사전이 준비됐으면 카탈로그 목록을 갱신한다(안 바뀌면 그대로).
+    pub fn refresh_catalog(&mut self) {
+        self.charsim.poll_linker();
+        self.catalog.rebuild_if_needed(&self.charsim.linker);
+    }
+
+    /// 카탈로그 항목의 모델 노드로 이동한다(미리보기는 CharaSim 탭이 만든다).
+    ///
+    /// # Errors
+    ///
+    /// 문서가 없거나 그 ID의 노드가 이 문서에 없으면 메시지.
+    pub fn catalog_jump(&mut self, kind: CharaSimKind, id: i32) -> Result<(), String> {
+        let Some(document) = self.document.as_ref() else {
+            return Err("열린 문서가 없다".to_owned());
+        };
+        let path = crate::catalog::locate(document, kind, id).ok_or_else(|| {
+            format!(
+                "이 문서에서 {} {id}의 노드를 찾지 못했다 — 해당 세트를 열어야 한다",
+                kind.label()
+            )
+        })?;
+        self.jump_to(&path);
+        self.status = format!("카탈로그: {} {id} — {}", kind.label(), path.display());
+        Ok(())
+    }
+
+    /// 카탈로그에서 고른 항목을 비교 스냅샷으로 고정한다.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::catalog_jump`]와 같다.
+    pub fn catalog_capture(
+        &mut self,
+        kind: CharaSimKind,
+        id: i32,
+        side: CompareSide,
+    ) -> Result<(), String> {
+        self.catalog_jump(kind, id)?;
+        self.compare_capture(side)
+    }
+
+    /// 카탈로그 종류를 바꾼다(다음 프레임에 목록을 다시 만든다).
+    pub fn set_catalog_kind(&mut self, kind: CatalogKind) {
+        if self.catalog.kind != kind {
+            self.catalog.kind = kind;
+            self.catalog.invalidate();
+        }
+    }
+
+    /// 일괄 내보내기를 시작한다.
+    ///
+    /// # Errors
+    ///
+    /// 열린 문서가 없거나 이미 실행 중이거나 스레드를 만들지 못하면 메시지.
+    pub fn start_batch(&mut self) -> Result<(), String> {
+        if self.batch.running() {
+            return Err("이미 내보내는 중이다".to_owned());
+        }
+        let document = self
+            .document
+            .as_ref()
+            .map(|document| document.path().to_path_buf())
+            .ok_or_else(|| "열린 문서가 없다".to_owned())?;
+        let output = if self.batch.output.as_os_str().is_empty() {
+            self.export_dir.join("tooltip-batch")
+        } else {
+            self.batch.output.clone()
+        };
+        let request = BatchRequest {
+            document,
+            folder: self.batch.folder.trim().to_owned(),
+            filter: self.batch.filter,
+            output: output.clone(),
+            max_items: self.batch.max_items.max(1),
+        };
+        let session = BatchSession::spawn(request)?;
+        self.batch.output = output.clone();
+        self.batch.errors.clear();
+        self.batch.error_count = 0;
+        self.batch.progress = (0, 0, 0, 0);
+        self.batch.last = None;
+        self.batch.session = Some(session);
+        self.batch.status = format!("내보내는 중… (저장 폴더: {})", output.display());
+        Ok(())
+    }
+
+    /// 진행 상황을 읽고, 끝났으면 결과를 반영한다(프레임마다 한 번).
+    pub fn poll_batch(&mut self) {
+        let Some(session) = self.batch.session.as_ref() else {
+            return;
+        };
+        self.batch.progress = session.progress().snapshot();
+        let Some(result) = session.poll() else {
+            return;
+        };
+        // `session`의 대여를 끝낸 뒤 세션을 버린다(드롭이 스레드를 join한다).
+        self.batch.session = None;
+        match result {
+            Ok(done) => {
+                self.batch.errors = done.errors;
+                self.batch.error_count = done.error_count;
+                self.batch.last = Some(format!(
+                    "{}건 저장 · 오류 {}건 · 건너뜀 {}건 · {:.1}초{}",
+                    done.written,
+                    done.error_count,
+                    done.skipped,
+                    done.elapsed_ms as f64 / 1000.0,
+                    if done.truncated {
+                        " · 상한 도달"
+                    } else {
+                        ""
+                    }
+                ));
+                self.batch.status = if done.cancelled {
+                    format!("취소됨 — {}", self.batch.last.clone().unwrap_or_default())
+                } else {
+                    self.batch.last.clone().unwrap_or_default()
+                };
+                self.status = self.batch.status.clone();
+            }
+            Err(error) => {
+                self.batch.status = format!("내보내기 실패: {error}");
+                self.status = self.batch.status.clone();
+            }
+        }
     }
 
     /// 선택한 캔버스를 `export_dir/<경로>.png`로 저장한다(EXP-02).

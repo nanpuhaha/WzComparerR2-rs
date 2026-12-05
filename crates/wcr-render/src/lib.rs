@@ -14,6 +14,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod audio;
+pub mod compare;
 pub mod map;
 pub mod painter;
 pub mod scene;
@@ -26,6 +27,7 @@ pub use audio::{
     AudioClip, AudioEngine, AudioError, AudioFormat, ClipInfo, PlaybackState, decode_clip,
     decode_pcm_wav, to_device_format,
 };
+pub use compare::{CompareOptions, change_color, paint_compare};
 pub use map::{
     MapCamera, MapViewOptions, MapViewStats, MinimapOptions, SpriteFrame, SpriteSequence,
     SpriteSource, render_map, render_minimap,

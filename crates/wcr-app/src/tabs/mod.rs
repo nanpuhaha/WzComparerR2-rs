@@ -1,7 +1,10 @@
 //! 도킹 탭.
 
+pub mod batch;
+pub mod catalog;
 pub mod charasim;
 pub mod compare;
+pub mod easycompare;
 pub mod maprender;
 pub mod properties;
 pub mod search;
@@ -24,6 +27,12 @@ pub enum Tab {
     CharaSim,
     /// 중앙: 맵 미리보기(MAP-01~04).
     MapRender,
+    /// 중앙: EasyComparer 차이 비교(CHR-11).
+    EasyCompare,
+    /// 우측 하단: 문자열 사전 카탈로그(Slice 3).
+    Catalog,
+    /// 우측 하단: 툴팁 PNG 일괄 내보내기(EXP-04/05).
+    Batch,
     /// 우측: 프로퍼티.
     Properties,
     /// 우측 하단: 비교.
@@ -41,6 +50,9 @@ impl Tab {
             Self::Viewer => "뷰어",
             Self::CharaSim => "CharaSim",
             Self::MapRender => "MapRender",
+            Self::EasyCompare => "EasyComparer",
+            Self::Catalog => "카탈로그",
+            Self::Batch => "일괄 내보내기",
             Self::Properties => "프로퍼티",
             Self::Compare => "비교",
             Self::Search => "검색",
@@ -72,6 +84,9 @@ impl TabViewer for WcrTabViewer<'_> {
             Tab::Viewer => viewer::show(ui, self.state),
             Tab::CharaSim => charasim::show(ui, self.state),
             Tab::MapRender => maprender::show(ui, self.state),
+            Tab::EasyCompare => easycompare::show(ui, self.state),
+            Tab::Catalog => catalog::show(ui, self.state),
+            Tab::Batch => batch::show(ui, self.state),
             Tab::Properties => properties::show(ui, self.state),
             Tab::Compare => compare::show(ui, self.state),
             Tab::Search => search::show(ui, self.state),

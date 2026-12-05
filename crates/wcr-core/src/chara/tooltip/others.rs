@@ -22,12 +22,36 @@ use crate::chara::setitem::{OptionRef, SetItem, SetItemEffectProp};
 use crate::chara::skill::Skill;
 use crate::chara::text::{SignFlag, gear_prop_string};
 use crate::string_linker::{SkillText, StringLinker, StringTable};
-use crate::summary::{LevelSkillSource, SummaryOptions, substitute};
+use crate::summary::{
+    LevelSkillSource, ResolvedProperty, SkillPropertySource, SummaryOptions, substitute,
+};
 
 use super::{
     CardBlock, GREEN, IconImage, LINE_HEIGHT, MUTED_COLOR, ORANGE, ORANGE_BRIGHT, TEXT_COLOR,
     TooltipCard, push_markup,
 };
+
+/// 이 스킬의 값 + 다른 스킬 참조(`#[스킬ID]속성`) 해석기를 함께 쓰는 원천.
+struct SkillSources<'a> {
+    own: LevelSkillSource<'a>,
+    cross: Option<&'a dyn SkillPropertySource>,
+}
+
+impl SkillPropertySource for SkillSources<'_> {
+    fn resolve(&self, level: i32, name: &str) -> Option<ResolvedProperty> {
+        self.own.resolve(level, name)
+    }
+
+    fn resolve_skill(&self, level: i32, skill_id: i32, name: &str) -> Option<ResolvedProperty> {
+        // 자기 참조(`#[내ID]속성`)는 원본처럼 지금 레벨의 값이다.
+        if skill_id == self.own.skill.id {
+            let mut resolved = self.own.resolve(level, name)?;
+            resolved.level = self.own.level;
+            return Some(resolved);
+        }
+        self.cross?.resolve_skill(level, skill_id, name)
+    }
+}
 
 /// 스킬 카드 — 원본 `SkillTooltipRender2.RenderSkill`.
 #[must_use]
@@ -36,6 +60,23 @@ pub fn skill_card(
     text: Option<&SkillText>,
     level: i32,
     linker: &StringLinker,
+) -> TooltipCard {
+    skill_card_with_cross(skill, text, level, linker, None)
+}
+
+/// 다른 스킬 참조(`#[스킬ID]속성`)까지 푸는 스킬 카드(원본 `SourceWzNode` + `SkillPropertyResolver`).
+///
+/// `cross`는 참조 스킬의 **속성 식**을 돌려주는 해석기다. 원본처럼 다른 스킬 참조는 그 스킬의
+/// **마스터 레벨**로, 자기 참조(`#[자기ID]속성`)만 지금 레벨로 계산해 `cross`에 넣어 두어야 한다
+/// (앱 층의 `CrossSkills` — `da65d46`). 이 함수는 받은 식을 그대로 쓴다(어느 레벨로 풀지는
+/// 해석기가 정한다).
+#[must_use]
+pub fn skill_card_with_cross(
+    skill: &Skill,
+    text: Option<&SkillText>,
+    level: i32,
+    linker: &StringLinker,
+    cross: Option<&dyn SkillPropertySource>,
 ) -> TooltipCard {
     let mut card = TooltipCard::new();
     let level = skill.clamp_level(level);
@@ -58,9 +99,13 @@ pub fn skill_card(
         card.centered(format!("[마스터 레벨 : {}]", skill.max_level()), TEXT_COLOR);
     }
 
-    let source = LevelSkillSource { skill, level };
+    let source = |level: i32| SkillSources {
+        own: LevelSkillSource { skill, level },
+        cross,
+    };
     if let Some(desc) = text.and_then(|text| text.desc.as_deref()) {
-        let resolved = substitute(desc, level, Some(&source), SummaryOptions::default());
+        let own = source(level);
+        let resolved = substitute(desc, level, Some(&own), SummaryOptions::default());
         push_markup(&mut card, &resolved, TEXT_COLOR);
     }
 
@@ -70,7 +115,8 @@ pub fn skill_card(
         && let Some(summary) = text.and_then(|text| text.summary(level))
     {
         card.centered(format!("[현재레벨 {level}]"), TEXT_COLOR);
-        let resolved = substitute(summary, level, Some(&source), SummaryOptions::default());
+        let own = source(level);
+        let resolved = substitute(summary, level, Some(&own), SummaryOptions::default());
         push_markup(&mut card, &resolved, TEXT_COLOR);
     }
 
@@ -79,8 +125,8 @@ pub fn skill_card(
         // 요약문이 없으면 머리글만 남기지 않는다(`maxLevel = 0` + 문구 없음 → `[다음레벨 1]`).
         if let Some(summary) = text.and_then(|text| text.summary(next)) {
             card.centered(format!("[다음레벨 {next}]"), TEXT_COLOR);
-            let next_source = LevelSkillSource { skill, level: next };
-            let resolved = substitute(summary, next, Some(&next_source), SummaryOptions::default());
+            let own = source(next);
+            let resolved = substitute(summary, next, Some(&own), SummaryOptions::default());
             push_markup(&mut card, &resolved, TEXT_COLOR);
         }
     }
@@ -579,5 +625,51 @@ mod tests {
         let mob = mob_with(&[]);
         let card = mob_card(&mob, &StringLinker::new(), None, &[]);
         assert!(!card.plain_text().contains("고정 데미지"));
+    }
+
+    /// 자기 참조(`#[내ID]속성`)는 원본처럼 **지금 레벨**의 값을 쓴다.
+    #[test]
+    fn self_reference_uses_the_current_level() {
+        use crate::chara::Skill;
+        use crate::string_linker::SkillText;
+        use crate::summary::{ResolvedProperty, SkillPropertySource};
+
+        // 참조 스킬을 풀지 않는 해석기(자기 참조는 이 해석기 없이도 풀려야 한다).
+        struct Never;
+        impl SkillPropertySource for Never {
+            fn resolve(&self, _level: i32, _name: &str) -> Option<ResolvedProperty> {
+                None
+            }
+        }
+
+        let mut skill = Skill {
+            id: 1_001_002,
+            ..Skill::default()
+        };
+        skill.common.insert("maxLevel".to_owned(), "10".to_owned());
+        skill.common.insert("x".to_owned(), "2".to_owned());
+        for level in 1..=10 {
+            let value = if level == 10 { 7 } else { 2 };
+            skill
+                .level_common
+                .push([("x".to_owned(), value.to_string())].into_iter().collect());
+        }
+        let text = SkillText {
+            name: "자기 참조".to_owned(),
+            h: vec!["공격력 #[1001002]x 증가".to_owned()],
+            ..SkillText::default()
+        };
+        let card = super::skill_card_with_cross(
+            &skill,
+            Some(&text),
+            10,
+            &StringLinker::new(),
+            Some(&Never),
+        );
+        let plain = card.plain_text();
+        assert!(
+            plain.contains("공격력 7 증가"),
+            "자기 참조가 지금 레벨로 계산되지 않았다:\n{plain}"
+        );
     }
 }

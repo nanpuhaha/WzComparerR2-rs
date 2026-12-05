@@ -27,7 +27,8 @@
 //! * 값 뒤의 `%`를 **지우지 않는다**(원본은 강조 모드가 아니면 `addPercent`를 버려 `#x%`가
 //!   `5`가 된다 — 문구가 어색해진다).
 //! * `#[스킬ID]속성#`(다른 스킬 참조)은 참조 스킬을 찾는 함수를 넘겼을 때만 치환한다.
-//!   없으면 원문을 남긴다.
+//!   없으면 원문을 남긴다. 값은 원본 `SkillPropertyResolver`처럼 **참조 스킬의 마스터 레벨**로
+//!   계산한다(자기 참조만 지금 레벨).
 //! * 인라인 이미지(`#@id/w/h@`)는 [`RichText::dropped_images`]로 세기만 하고 넣지 않는다
 //!   (퀘스트 보상 아이콘은 Slice 3의 퀘스트 렌더러 몫).
 //! * `#t<id>#`(아이템 이름)는 [`NameResolver`]를 넘겼을 때만 치환한다.
@@ -62,6 +63,18 @@ pub trait SkillPropertySource {
     /// 값을 써야 한다. 예전에는 `Skill` 구현이 레벨을 1로 고정해 `&Skill`을 그대로 넘기면
     /// `_level` 인자가 무시됐다(교차 리뷰 결함).
     fn resolve(&self, level: i32, name: &str) -> Option<ResolvedProperty>;
+
+    /// 다른 스킬의 속성(`#[스킬ID]속성` 참조 — 원본 `TryResolve(candidate, skillId, null)`).
+    ///
+    /// 원본 `SkillPropertyResolver.TryResolve`는 **다른 스킬** 참조를 그 스킬의 마스터 레벨로
+    /// 계산한다(`target.GetCommon(target.MaxLevel)` — "어느 레벨을 쓸지 알 수 없어 항상 마스터
+    /// 레벨"). 그래서 식만이 아니라 **평가 레벨**까지 돌려준다. 자기 참조는 원본처럼 지금 레벨을
+    /// 쓴다(구현체가 판단한다).
+    ///
+    /// 기본 구현은 참조를 풀지 않는다(원문 유지).
+    fn resolve_skill(&self, _level: i32, _skill_id: i32, _name: &str) -> Option<ResolvedProperty> {
+        None
+    }
 }
 
 impl SkillPropertySource for Skill {
@@ -142,8 +155,13 @@ pub fn substitute(
             index += 1;
             continue;
         }
-        // 1. 다른 스킬 참조(`#[id]prop`) — 참조 스킬을 찾는 함수가 없으면 원문 유지.
-        if let Some((end, _skill_id, _property)) = read_reference(&chars, index) {
+        // 1. 다른 스킬 참조(`#[id]prop`) — 해석기를 주지 않았으면 원문 유지.
+        if let Some((end, skill_id, property)) = read_reference(&chars, index) {
+            if let Some(value) = resolve_reference(level, source, skill_id, &property, options) {
+                let _ = write!(out, "#c{value}#");
+                index = end;
+                continue;
+            }
             out.extend(chars[index..end].iter());
             index = end;
             continue;
@@ -229,6 +247,48 @@ pub fn substitute(
         text.truncate(text.len() - 2);
     }
     text
+}
+
+/// `#[스킬ID]속성` 참조를 값으로 푼다. 해석기가 없거나 계산이 실패하면 `None`(원문 유지).
+///
+/// 계산 레벨은 **해석기가 돌려준 레벨**이다 — 원본은 참조 스킬의 마스터 레벨
+/// (`ResolvedSkillProperty.EvaluationLevel`)로 계산하고, 자기 참조만 지금 레벨이다.
+fn resolve_reference(
+    level: i32,
+    source: Option<&dyn SkillPropertySource>,
+    skill_id: i32,
+    property: &str,
+    options: SummaryOptions,
+) -> Option<String> {
+    let resolved = source?.resolve_skill(level, skill_id, property)?;
+    let value = evaluate(&resolved.expression, resolved.level)?;
+    Some(format_value(value, property, options))
+}
+
+/// 글 안의 `#[스킬ID]속성` 참조 목록(중복 없음, 등장 순서).
+///
+/// 앱이 참조 스킬 노드를 미리 열어 해석기를 만들 때 쓴다(`wcr-core`는 다른 WZ를 열지 않는다).
+#[must_use]
+pub fn referenced_skills(input: &str) -> Vec<(i32, String)> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out: Vec<(i32, String)> = Vec::new();
+    let mut index = 0_usize;
+    while index < chars.len() {
+        if chars[index] == '#'
+            && let Some((end, skill_id, property)) = read_reference(&chars, index)
+        {
+            if !out
+                .iter()
+                .any(|(id, name)| *id == skill_id && name.eq_ignore_ascii_case(&property))
+            {
+                out.push((skill_id, property));
+            }
+            index = end;
+            continue;
+        }
+        index += 1;
+    }
+    out
 }
 
 /// 속성 이름 토큰의 끝 — 영문·숫자·`_`가 이어지는 곳까지(원본 `ReadPropertyLength`).

@@ -37,6 +37,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use wcr_app::document::ImageBudget;
@@ -144,8 +145,12 @@ struct Fixture {
 
 impl Fixture {
     fn new(images: usize) -> Self {
+        // 같은 바이너리의 두 테스트가 병렬로 만들 수 있다 — 시각 나노초만 쓰면 Windows의 거친 타이머에서
+        // 이름이 겹쳐, 먼저 끝난 쪽의 `Drop`이 다른 쪽 폴더를 지워 "path not found"로 실패한다(Windows CI 재현).
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "wcr-formal-{}-{}",
+            "wcr-formal-{}-{sequence}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

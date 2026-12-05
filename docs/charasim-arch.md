@@ -114,6 +114,11 @@ wcr-app       CharaSim 탭·String.wz 발견·미리보기 텍스처·PNG 저장
 | `tooltip::layout` | `wcr-core` | `TextMeasure`로 줄 폭·줄바꿈·카드 높이 계산(결정적) | `TextRenderer.MeasureText` 대응 |
 | `tooltip` (paint) | `wcr-render` | `GlyphSource` 트레이트(`measure`/`draw`) + `paint_card(&TooltipCard) -> Rgba8Image` + `FrameStyle`(등급 테두리) + `enlarge_nearest`(2배 픽셀) | GDI+ 그리기 + `GearGraphics.EnlargeBitmap`/`GearItemBorderPen*` 대응 |
 | `tooltip_font` | `wcr-render` | `ab_glyph` 기반 `GlyphSource`(한글 포함, 순수 Rust) | `GearGraphics.ItemNameFont2` 등 |
+| `compare::chara` | `wcr-core` | 두 모델/스냅샷 → `CharaDiff`(필드 차이·델타·`ChangeKind`) | `EasyComparer.Get*ID` + 렌더러의 diff 태그 |
+| `compare` (paint) | `wcr-render` | `CharaDiff` → RGBA8 차이 패널(증가/감소/추가/삭제/변경 색) | `SkillTooltipRender2` `#$g`·`GearGraphics` 색 |
+| `easycompare` 탭 | `wcr-app` | A/B 스냅샷·차이 미리보기·PNG 저장 | `EasyComparer.SaveTooltip` |
+| `batch` | `wcr-app` | 백그라운드 PNG 대량 내보내기(진행률·취소·오류) | `EasyComparer`의 카테고리별 툴팁 저장 |
+| `catalog` | `wcr-app` | `StringLinker` 표 → 이름 목록·트리 점프 | `CharaSimLoader` |
 | `chara` 탭 | `wcr-app` | `Tab::CharaSim`, 미리보기·PNG 저장·StringLinker 연결 | `AfrmItem`/`AfrmTooltip` |
 
 ### 경계 규칙
@@ -194,8 +199,27 @@ pub enum CardBlock {
 |---|---|---|
 | **Slice 1 (이번)** | `StringLinker` 15표·`_update` / `Gear`·`Item` `info` 파싱·`ItemStringHelper` 핵심 문구 / 장비·아이템 `TooltipCard`(이름·별·등급·요구치·스탯·플래그·직업) / CPU 페인터(RGBA8) / `Tab::CharaSim` 미리보기·PNG 저장 / `String.wz` 자동 발견 | `cargo xtask gate` + kittest + 실데이터 `String.wz` |
 | Slice 2 | `Skill`/`Mob`/`Npc`/`SetItem` 모델·툴팁, `SummaryParser`·텍스트 마크업(`#c/#i/#DL/#R`), `CharaSimResource` 프레임 텍스처·아이콘, 잠재/에디셔널/플레임/스타포스 상세 | 골든 카드 4종 이상 |
-| Slice 3 | `EasyComparer` 차이 하이라이트(CHR-11), `EXP-04` 대량 PNG, `EXP-05` 스킬 툴팁 일괄, `CharaSimLoader` 카탈로그 | 실데이터 `Item.wz` 전량 카드 생성 |
+| Slice 3 (완료, 2026-12-05) | `EasyComparer` 차이 하이라이트(CHR-11), `EXP-04` 대량 PNG, `EXP-05` 스킬 툴팁 일괄, `CharaSimLoader` 카탈로그 | 실데이터 3세트(Cap·Special·Mob .ms) 120장씩 0오류 |
 | Slice 4 | 장비 시뮬레이션(CHR-12): `CharacterStatus` 합산·세트·스킬·잠재, 장비창 UI | 능력치 표 골든 |
+
+### Slice 3에서 정한 것 (원본과 다르거나 새로 정한 것)
+
+* **차이는 패널 한 장으로 그린다.** 원본은 구·신 툴팁 비트맵을 옆으로 붙이고(`SaveTooltip`),
+  바뀐 줄을 렌더러가 `#$g`로 칠한다. 이식에서는 `CharaDiff`(IR) → `paint_compare` 한 장이라
+  같은 정보를 좁게 보여 주고 **픽셀 골든**이 색·줄 순서를 고정한다. 스킬 카드 안의 초록 강조
+  (`MarkExtraPropsToGreen`)는 하지 않는다 — 차이 목록이 그 역할을 한다.
+* **비교 대상은 두 개의 살아 있는 문서가 아니라 A/B 스냅샷이다.** 창 하나에서 "A로 고정"하면
+  모델(`Gear`/`Item`/`Skill`/`Mob`/`Npc`)을 **복사**해 두므로, 트리를 옮겨 다녀도 A가 바뀌지 않는다.
+  두 WZ 파일을 동시에 여는 원본 흐름은 문서 두 개를 띄우는 Slice 4 이후로 미룬다.
+* **카탈로그는 트리 경로를 계산해 선택한다.** 사전 항목은 ID만 있으므로 `catalog::locate`가
+  배포 구조(이미지 이름/안쪽 노드/`skill/<id>`)를 차례로 시도한다. 없는 세트의 ID는 "그 세트를
+  열어야 한다"는 메시지로 끝난다(넘겨짚지 않는다).
+* **대량 내보내기는 이미지 수를 진행률의 분모로 센다.** 이미지 하나가 여러 카드를 낼 수 있는
+  배포 구조(분류 이미지 안 아이템)가 있어 분모와 저장 수가 다를 수 있다(문서화한 의도).
+* `#[스킬ID]속성` 참조는 **참조 스킬의 속성 식**만 모아 두고, 다른 스킬은 원본
+  `SkillPropertyResolver`처럼 **참조 스킬의 마스터 레벨**로 계산한다(자기 참조만 지금 레벨).
+  `summary::referenced_skills` + `wcr-app::charsim::build::cross_skills`. `wcr-core`는 다른
+  WZ를 열지 않는다는 경계를 지킨다.
 
 Slice 1에서 **의도적으로 미룬 것**: 잠재능력/에디셔널/플레임/스타포스 시뮬레이션, 세트·제네시스·
 레벨/봉인 사이드 패널, `GearIcon` 외곽 텍스처(`CharaSimResource`), `ItemStringHelper`의
