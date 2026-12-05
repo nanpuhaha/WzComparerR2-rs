@@ -369,6 +369,7 @@ impl MapRenderState {
         self.sim_playing = false;
         self.sim_steps = 0;
         self.sim_accumulator_ms = 0.0;
+        self.sim_accumulator_ms = 0.0;
         self.placed_previews.clear();
         self.preview_drag = None;
         self.preview_armed = false;
