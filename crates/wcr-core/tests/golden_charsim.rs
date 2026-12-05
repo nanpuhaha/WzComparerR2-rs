@@ -243,16 +243,30 @@ fn skill_tooltip_card_matches_golden() {
     let mut first = WzNode::directory("1");
     first.push(WzNode::int("x", 2));
     levels.push(first);
+    let mut second = WzNode::directory("2");
+    second.push(WzNode::int("x", 5));
+    levels.push(second);
     node.push(levels);
     let skill = Skill::from_node(1_001_002, &node);
+    // ADR 0014 D3: `%`는 값 뒤에서도 지우지 않고, `#c…#` 마크업은 강조로 남는다.
     let text = SkillText {
         name: "슬래시 블러스트".to_owned(),
         desc: Some("전방을 공격한다.".to_owned()),
-        h: vec!["공격력 #x 증가".to_owned()],
+        h: vec![
+            "공격력 #x% 증가".to_owned(),
+            "공격력 #x% 증가, #c추가 피해# 효과".to_owned(),
+        ],
         ..SkillText::default()
     };
-    let card = skill_card(&skill, Some(&text), 1, &chara_linker());
-    check("skill_card.txt", format!("{}\n", card.plain_text()));
+    // 1레벨·2레벨(다음레벨 없음)·0레벨(다음레벨 1)을 한 파일에 고정한다.
+    let mut out = String::new();
+    for level in [1, 2, 0] {
+        out.push_str(&format!(
+            "## 레벨 {level}\n{}\n",
+            skill_card(&skill, Some(&text), level, &chara_linker()).plain_text()
+        ));
+    }
+    check("skill_card.txt", out);
 }
 
 #[test]
@@ -272,6 +286,8 @@ fn mob_tooltip_card_matches_golden() {
     info.push(WzNode::int("exp", 12));
     info.push(WzNode::string("elemAttr", "F1P2"));
     info.push(WzNode::int("boss", 1));
+    // `bodyAttack = 1`인 몹에만 "[바디어택]"이 붙는다(예전 조건은 반전되어 있었다).
+    info.push(WzNode::int("bodyAttack", 1));
     node.push(info);
     let mob = Mob::from_node(100_100, &node);
     let card = mob_card(&mob, &chara_linker(), None, &[]);

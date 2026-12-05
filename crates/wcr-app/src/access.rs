@@ -29,12 +29,6 @@ pub fn icon_button(ui: &mut Ui, icon: &str, label: &str) -> Response {
     label_a11y(resp, Role::Button, label)
 }
 
-/// 체크박스 등 기본 위젯의 이름을 보강할 때 쓴다(이미 이름이 있으면 그대로 두는 편이 낫다).
-#[must_use]
-pub fn ensure_label(resp: Response, label: impl Into<String>) -> Response {
-    label_a11y(resp, Role::Button, label)
-}
-
 #[cfg(test)]
 mod tests {
     use egui_kittest::Harness;

@@ -74,7 +74,15 @@ pub fn value_text(node: &WzNode) -> Option<String> {
 /// C# `float.ToString()`와 같이 뒤쪽 0을 지운다(`1.5`, `2`).
 #[must_use]
 pub fn format_float(value: f64) -> String {
-    if value.is_finite() && (value - value.round()).abs() < f64::EPSILON {
+    // 정수로 떨어져도 `i64` 범위 밖(`1e20`)이면 `as i64`가 포화해
+    // `9223372036854775807`이 된다(교차 리뷰 재현). 그때는 f64 표기를 그대로 쓴다.
+    if value.is_finite()
+        && (value - value.round()).abs() < f64::EPSILON
+        && value >= i64::MIN as f64
+        // `i64::MAX as f64`는 `2^63`으로 **반올림**된다. `<=`로 두면 `2.0_f64.powi(63)`이
+        // 범위 안으로 들어와 `as i64` 포화(9223372036854775807)로 1이 틀린다(교차 리뷰 재현).
+        && value < i64::MAX as f64
+    {
         return format!("{}", value.round() as i64);
     }
     let mut text = format!("{value}");
@@ -143,5 +151,20 @@ mod tests {
         node.value = wcr_wz::WzValue::Double(0.25);
         assert_eq!(read_f64(&node), Some(0.25));
         assert_eq!(value_text(&node).as_deref(), Some("0.25"));
+    }
+
+    /// `i64` 범위를 넘는 정수값은 포화(`9223372036854775807`)시키지 않는다(교차 리뷰 재현).
+    #[test]
+    fn huge_integral_floats_are_not_saturated() {
+        assert_eq!(format_float(1e20), "100000000000000000000");
+        assert_eq!(format_float(1e18), "1000000000000000000");
+        assert_eq!(format_float(-1e20), "-100000000000000000000");
+        assert_eq!(format_float(f64::INFINITY), "inf");
+        // `i64::MAX as f64`는 `2^63`이다 — 그 값 자체가 정수 경로로 들어가면 1이 틀린다.
+        let boundary = format_float(2.0_f64.powi(63));
+        assert_ne!(boundary, "9223372036854775807", "포화했다: {boundary}");
+        assert!(boundary.starts_with("922337203685477"), "{boundary}");
+        // 아래쪽 경계(`i64::MIN`)는 정확히 표현되므로 정수로 찍는다.
+        assert_eq!(format_float(-(2.0_f64.powi(63))), "-9223372036854775808");
     }
 }

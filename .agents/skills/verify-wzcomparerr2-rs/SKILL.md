@@ -106,6 +106,16 @@ cargo test -p wcr-app --test ui_smoke clicking_a_search_result_jumps_and_expands
 # 2단계 리뷰 회귀(접기·모두 펼치기·점프·내보내기)
 cargo test -p wcr-app --test stage2_regressions -- --nocapture
 
+# CharaSim 탭: 스킬 카드와 레벨 입력(접근성 이름·역할 SpinButton·0레벨)
+cargo test -p wcr-app --test charsim_ui -- --nocapture
+
+# CharaSim 사용자 경로(장비·아이템·몹·NPC·세트·`_inlink` 아이콘)
+cargo test -p wcr-app --test charsim_slice2 -- --nocapture
+
+# 실제 CharaSim 세트(저장소 밖, 있을 때만 — 캐릭터·아이템 카드 **샘플**: `WCR_REAL_WZ_IMAGE_LIMIT`
+# 기본값 3으로 세트당 이미지 수를 줄인다. `#[ignore]`가 붙은 테스트라 `--ignored` 없이는 실행되지 않는다.)
+WCR_REAL_WZ_DIR=/workspace/wz-real cargo test -p wcr-app --test real_wz_charsim -- --ignored --nocapture
+
 # 실제 WZ 세트(저장소 밖, 있을 때만)
 WCR_REAL_WZ_DIR=/workspace/wz-real cargo test -p wcr-app --test real_wz_ui -- --nocapture
 ```
@@ -150,6 +160,7 @@ assert!(harness.state().status().contains("열림"));
 | 프로퍼티 | `프로퍼티`, `내부 노드 열기` |
 | 뷰어 | `경로: …`, `값: …`, `캔버스 W × H · 표시 ×N`, `PNG로 저장`, `사운드 내보내기`, `재생`, `일시정지`, `정지`, `볼륨`, `UOL: "…"`, `해석: …`, `대상: …`, `대상 값: …` |
 | 검색 탭 | `검색 실행`, `취소`, `조건 저장`, `조건 불러오기`, `TXT 내보내기`, `JSON 내보내기`, `XML 내보내기`, `이전 페이지`, `다음 페이지`, 진행 줄 `완료: N건 · 노드 … · 이미지 … · Nms` |
+| CharaSim 탭 | `CharaSim`, `스킬 레벨`(라벨)·`스킬 레벨 입력`(DragValue 접근성 이름, 역할 SpinButton), `이름: …`, `PNG로 저장`, `저장 폴더: …`, `카드 텍스트로 보기`, 미리보기 그림 `CharaSim 툴팁 미리보기 W×H`, 빈 화면 안내 `왼쪽 트리에서 장비(예: 01002000.img)나 아이템(예: 02000000.img)을 선택하세요.`, 사전 로딩 `문자열 사전(String.wz)을 읽는 중…`·`문자열 사전: <경로>` |
 | 시작 화면 | `최근: <경로>`, `최근 문서 비우기` |
 
 ---

@@ -83,13 +83,15 @@ impl Potential {
 
     /// `ItemOption.img`의 항목 노드에서 잠재 옵션을 만든다.
     ///
-    /// 노드 이름이 숫자가 아니거나 `level/<level>`이 없으면 `None`.
+    /// `level` 자식 노드가 없으면 `None`이다(예전에는 빈 `props`의 `Some`을 돌려줘 카드에
+    /// 값 없는 잠재 옵션이 붙었다).
     #[must_use]
     pub fn from_node(code: i32, node: &WzNode, level: i32) -> Option<Self> {
         let mut potential = Self {
             code,
             ..Self::default()
         };
+        let mut has_levels = false;
         for sub in &node.children {
             match sub.name.as_str() {
                 "info" => {
@@ -106,6 +108,7 @@ impl Potential {
                     }
                 }
                 "level" => {
+                    has_levels = true;
                     let level_node = sub.find(&level.to_string())?;
                     for prop in &level_node.children {
                         let Some(prop_type) = GearPropType::from_name(&prop.name) else {
@@ -127,7 +130,7 @@ impl Potential {
                 _ => {}
             }
         }
-        Some(potential)
+        has_levels.then_some(potential)
     }
 
     /// 카드에 넣을 문구(원본 `ConvertSummary`). `string`이 없으면 `None`.

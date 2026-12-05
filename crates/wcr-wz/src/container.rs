@@ -1533,7 +1533,7 @@ mod tests {
         result
     }
 
-    fn one_image() -> Vec<Spec> {
+    fn one_image() -> Vec<Spec<'static>> {
         vec![Spec::Image {
             name: "Mob.img",
             utf16_name: false,

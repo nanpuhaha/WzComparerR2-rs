@@ -76,8 +76,9 @@ pub fn skill_card(
 
     if (level == 0 || level < skill.max_level()) && !skill.disable_next_level_info {
         let next = if level == 0 { 1 } else { level + 1 };
-        card.centered(format!("[다음레벨 {next}]"), TEXT_COLOR);
+        // 요약문이 없으면 머리글만 남기지 않는다(`maxLevel = 0` + 문구 없음 → `[다음레벨 1]`).
         if let Some(summary) = text.and_then(|text| text.summary(next)) {
+            card.centered(format!("[다음레벨 {next}]"), TEXT_COLOR);
             let next_source = LevelSkillSource { skill, level: next };
             let resolved = substitute(summary, next, Some(&next_source), SummaryOptions::default());
             push_markup(&mut card, &resolved, TEXT_COLOR);
@@ -210,7 +211,9 @@ pub fn mob_card(
     if mob.first_attack {
         flags.push("[선제공격]".to_owned());
     }
-    if !mob.body_attack {
+    if mob.body_attack {
+        // 원본 `MobTooltipRenderer`는 `!BodyAttack`으로 반전되어 있었지만, `bodyAttack = 1`인
+        // 몹에만 "[바디어택]"을 붙이는 것이 뜻에 맞다(교차 리뷰 결함).
         flags.push("[바디어택]".to_owned());
     }
     if mob.damaged_by_mob {

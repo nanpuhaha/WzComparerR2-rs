@@ -56,16 +56,18 @@ pub struct ResolvedProperty {
 
 /// 스킬 속성 원천(원본 `ISkillPropertyResolver`).
 pub trait SkillPropertySource {
-    /// 속성 이름(대소문자 무시)의 식과 평가 레벨.
-    fn resolve(&self, name: &str) -> Option<ResolvedProperty>;
+    /// `level`에서 속성 이름(대소문자 무시)의 식과 평가 레벨.
+    ///
+    /// 레벨을 함께 넘기는 이유: 원본 `TryResolve(name, skillId, skillLevel)`처럼 **요청한 레벨**의
+    /// 값을 써야 한다. 예전에는 `Skill` 구현이 레벨을 1로 고정해 `&Skill`을 그대로 넘기면
+    /// `_level` 인자가 무시됐다(교차 리뷰 결함).
+    fn resolve(&self, level: i32, name: &str) -> Option<ResolvedProperty>;
 }
 
 impl SkillPropertySource for Skill {
-    fn resolve(&self, name: &str) -> Option<ResolvedProperty> {
-        self.property(1, name).map(|expression| ResolvedProperty {
-            expression,
-            level: 1,
-        })
+    fn resolve(&self, level: i32, name: &str) -> Option<ResolvedProperty> {
+        self.property(level, name)
+            .map(|expression| ResolvedProperty { expression, level })
     }
 }
 
@@ -79,7 +81,8 @@ pub struct LevelSkillSource<'a> {
 }
 
 impl SkillPropertySource for LevelSkillSource<'_> {
-    fn resolve(&self, name: &str) -> Option<ResolvedProperty> {
+    fn resolve(&self, _level: i32, name: &str) -> Option<ResolvedProperty> {
+        // 이 래퍼는 **들고 있는 레벨**이 정본이다(카드가 다음 레벨 문구를 볼 때 레벨이 다르다).
         self.skill
             .property(self.level, name)
             .map(|expression| ResolvedProperty {
@@ -120,13 +123,18 @@ impl Default for SummaryOptions {
 #[must_use]
 pub fn substitute(
     input: &str,
-    _level: i32,
+    level: i32,
     source: Option<&dyn SkillPropertySource>,
     options: SummaryOptions,
 ) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::new();
     let mut index = 0_usize;
+    // 열려 있는 색의 수(`#c`·`#$g`·`#$x`·`#fc…`를 지나온 횟수에서 닫는 `#`을 뺀 값). 0이면 색이
+    // 닫혀 있다. 열려 있으면 닫는 `#` 뒤에 영문이 와도 `#`을 지켜야 한다(`#c10%#HP 회복`).
+    // 예전에는 `bool` 하나라 중첩 색(`#cA#cB#C#D`)에서 첫 `#` 뒤 상태가 닫혀 `D`가 사라졌다.
+    // 폰트 태그(`#$^b`·`#$$`)는 색을 건드리지 않는다.
+    let mut color_depth = 0_usize;
     while index < chars.len() {
         let ch = chars[index];
         if ch != '#' {
@@ -134,53 +142,79 @@ pub fn substitute(
             index += 1;
             continue;
         }
-        if let Some((end, skill_id, property)) = read_reference(&chars, index) {
-            // 다른 스킬 참조는 여기서 해석하지 않는다(참조 스킬을 찾는 함수가 없으면 원문 유지).
-            let _ = (skill_id, property);
+        // 1. 다른 스킬 참조(`#[id]prop`) — 참조 스킬을 찾는 함수가 없으면 원문 유지.
+        if let Some((end, _skill_id, _property)) = read_reference(&chars, index) {
             out.extend(chars[index..end].iter());
             index = end;
             continue;
         }
-        let token_start = index + 1;
-        let mut token_end = token_start;
-        while token_end < chars.len()
-            && (chars[token_end].is_ascii_alphanumeric() || chars[token_end] == '_')
-        {
-            token_end += 1;
+        // 2. 아이템 이름 태그(`#t<id>#`)는 마크업 파서가 푼다 — 원문 유지.
+        if let Some(end) = item_name_tag_end(&chars, index) {
+            out.extend(chars[index..end].iter());
+            index = end;
+            continue;
         }
+        // 3. 색·폰트 태그(`#c`·`#k`·`#$…`·`#fc…#`)는 마크업 파서 몫 — 원문 유지.
+        if let Some((end, change)) = markup_tag_end(&chars, index) {
+            // 형식이 깨진 `#fc`(닫는 `#`이 없다)이면 `end == index + 1`이라 `#`만 지운다(원본과 같다).
+            if end > index + 1 {
+                out.extend(chars[index..end].iter());
+            }
+            match change {
+                TagColor::Open => color_depth += 1,
+                TagColor::Close => color_depth = color_depth.saturating_sub(1),
+                // 폰트 태그·형식이 깨진 태그는 색 상태를 그대로 둔다.
+                TagColor::Keep => {}
+            }
+            index = end;
+            continue;
+        }
+        let token_start = index + 1;
+        let token_end = property_token_end(&chars, token_start);
         if token_end == token_start {
-            out.push(ch);
+            // 맨 `#`은 스택이 비어 있으면 `#c`처럼 열고, 열려 있으면 닫는다(원본 `Text.Parser`).
+            out.push('#');
+            if color_depth == 0 {
+                color_depth = 1;
+            } else {
+                color_depth -= 1;
+            }
             index += 1;
             continue;
         }
         let token: String = chars[token_start..token_end].iter().collect();
-        if let Some((value, matched)) = resolve_longest(&token, source, options) {
-            // 원본은 **맞은 접두까지만** 소비한다(`#x2`는 `x` 뒤의 `2`를 남긴다).
-            let after = token_start + matched;
-            let percent = chars.get(after) == Some(&'%');
-            let _ = write!(out, "#c{value}{}#", if percent { "%" } else { "" });
-            index = after + usize::from(percent);
-            continue;
+        match resolve_longest(&token, level, source, options) {
+            Resolution::Value { value, matched } => {
+                // 원본은 **맞은 접두까지만** 소비한다(`#x2`는 `x` 뒤의 `2`를 남긴다).
+                let after = token_start + matched;
+                let percent = chars.get(after) == Some(&'%');
+                let _ = write!(out, "#c{value}{}#", if percent { "%" } else { "" });
+                index = after + usize::from(percent);
+                continue;
+            }
+            Resolution::EvalFailed { matched } if !options.ignore_eval_error => {
+                // 계산 실패를 숨기지 않기로 했으면 **원문을 남긴다**(예전에는 토큰을 지웠다).
+                out.extend(chars[index..token_start + matched].iter());
+                index = token_start + matched;
+                continue;
+            }
+            _ => {}
         }
         // 전역 변수(`comboConAran` → `aranComboCon`).
         if token.eq_ignore_ascii_case("comboConAran")
             && let Some(source) = source
-            && let Some(resolved) = source.resolve("aranComboCon")
+            && let Some(resolved) = source.resolve(level, "aranComboCon")
         {
             let value = evaluate(&resolved.expression, resolved.level).map_or_else(
                 || format!("[{token}]"),
                 |value| format_value(value, "aranComboCon", options),
             );
             let _ = write!(out, "#c{value}#");
-        } else if let Some(end) = markup_tag_end(&chars, index) {
-            // 해석하지 못한 토큰이 **마크업 태그**면 원문을 남긴다(원본 `SummaryParser`의
-            // `#c`/`#$g`/`#$x`/`#fc…`/`#k` 분기). 이걸 지우면 색이 사라지고, 남은 `#`이
-            // 마크업 파서에서 색을 밀어 넣어 **뒤 문장까지 물든다**(실데이터 5,333건).
-            // `#` 한 글자만 소비하는 경우(형식이 깨진 `#fc`)는 아무것도 남기지 않는다.
-            if end > index + 1 {
-                out.extend(chars[index..end].iter());
-            }
-            index = end;
+        } else if color_depth > 0 {
+            // 닫는 `#`이 먼저다 — 토큰은 다음 반복에서 글자로 나간다(원본 `beginC` 분기).
+            out.push('#');
+            color_depth -= 1;
+            index += 1;
             continue;
         } else if token.chars().all(|ch| ch.is_ascii_digit()) {
             // 해석하지 못한 숫자 토큰은 그대로 둔다(원본과 같다).
@@ -197,47 +231,137 @@ pub fn substitute(
     text
 }
 
+/// 속성 이름 토큰의 끝 — 영문·숫자·`_`가 이어지는 곳까지(원본 `ReadPropertyLength`).
+fn property_token_end(chars: &[char], start: usize) -> usize {
+    let mut end = start;
+    while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+        end += 1;
+    }
+    end
+}
+
+/// 속성 해석 결과.
+enum Resolution {
+    /// 값을 찾았다(값, 맞은 접두 길이).
+    Value { value: String, matched: usize },
+    /// 속성은 찾았는데 계산이 실패했다(맞은 접두 길이).
+    EvalFailed { matched: usize },
+    /// 속성이 아니다.
+    Unknown,
+}
+
 /// 가장 긴 해석 가능한 접두의 (값, 접두 길이).
 fn resolve_longest(
     token: &str,
+    level: i32,
     source: Option<&dyn SkillPropertySource>,
     options: SummaryOptions,
-) -> Option<(String, usize)> {
-    let source = source?;
+) -> Resolution {
+    let Some(source) = source else {
+        return Resolution::Unknown;
+    };
     for length in (1..=token.len()).rev() {
         if !token.is_char_boundary(length) {
             continue;
         }
         let candidate = &token[..length];
-        if let Some(resolved) = source.resolve(candidate) {
-            let value = match evaluate(&resolved.expression, resolved.level) {
-                Some(value) => format_value(value, candidate, options),
-                None => {
-                    if options.ignore_eval_error {
-                        "NaN".to_owned()
-                    } else {
-                        return None;
-                    }
-                }
+        if let Some(resolved) = source.resolve(level, candidate) {
+            return match evaluate(&resolved.expression, resolved.level) {
+                Some(value) => Resolution::Value {
+                    value: format_value(value, candidate, options),
+                    matched: length,
+                },
+                None if options.ignore_eval_error => Resolution::Value {
+                    value: "NaN".to_owned(),
+                    matched: length,
+                },
+                None => Resolution::EvalFailed { matched: length },
             };
-            return Some((value, length));
         }
     }
-    None
+    Resolution::Unknown
 }
 
-/// `#`(start)부터 시작하는 **마크업 태그**의 끝 위치(없으면 `None`).
+/// `#t<id>#`(아이템 이름) 태그의 끝 위치(없으면 `None`).
+fn item_name_tag_end(chars: &[char], start: usize) -> Option<usize> {
+    if chars.get(start) != Some(&'#') || chars.get(start + 1) != Some(&'t') {
+        return None;
+    }
+    let mut cursor = start + 2;
+    let digits_start = cursor;
+    while cursor < chars.len() && chars[cursor].is_ascii_digit() {
+        cursor += 1;
+    }
+    if cursor == digits_start || chars.get(cursor) != Some(&'#') {
+        return None;
+    }
+    Some(cursor + 1)
+}
+
+/// `#c`/`#k` 태그가 **속성 이름의 접두**가 아닌가.
+///
+/// `#cooltime`·`#cr%`처럼 소문자로 이어지는 토큰은 마크업 태그가 아니라 해석에 실패한 속성
+/// 이름이다. 예전에는 `#c`+`r%`로 쪼개 닫히지 않은 주황색 태그를 넣었다(교차 리뷰 결함).
+fn continues_identifier(chars: &[char], index: usize) -> bool {
+    matches!(chars.get(index), Some(ch) if ch.is_ascii_lowercase() || *ch == '_')
+}
+
+/// `#`(start) 뒤의 소문자 구간이 **닫는 `#`으로 끝나는 색 구간**인가(`#cfoo#bar`).
+///
+/// 마크업 파서는 `#c`를 무조건 색 열기로 보므로 `#cfoo#`는 글자 `foo`를 주황으로 칠하는
+/// 정상 태그다. 여기서 속성 토큰으로 오인해 지우면 `foo`와 구간이 통째로 사라진다.
+/// 닫는 `#`이 없는 `#cooltime초`·`#cr%`는 속성 이름으로 남긴다.
+fn lowercase_color_span(chars: &[char], index: usize) -> bool {
+    let mut cursor = index;
+    while matches!(chars.get(cursor), Some(ch) if ch.is_ascii_lowercase() || *ch == '_') {
+        cursor += 1;
+    }
+    cursor > index && chars.get(cursor) == Some(&'#')
+}
+
+/// 마크업 태그가 색 스택에 하는 일.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagColor {
+    /// 색을 연다(`#c`·`#$g`·`#fc…#`).
+    Open,
+    /// 색을 닫는다(`#k`).
+    Close,
+    /// 색과 무관하다(`#$^b`·`#$$` 폰트 태그, 형식이 깨진 태그).
+    Keep,
+}
+
+/// `#`(start)부터 시작하는 **마크업 태그**의 (끝 위치, 색 스택에 하는 일).
 ///
 /// 원본 `SummaryParser.GetSkillSummary`가 값 해석에 실패한 뒤 처리하는 분기와 같다.
-/// `#c`/`#k`/`#$x`는 두세 글자, `#fc(0x)AARRGGBB#`는 닫는 `#`까지다. 형식이 깨진 `#fc`는
-/// `#`만 소비하고 나머지(`fc…`)를 글자로 남긴다(원본 `else idx++`).
-fn markup_tag_end(chars: &[char], start: usize) -> Option<usize> {
+/// `#c`/`#k`/`#$x`·`#$^b`는 두세 글자, `#fc(0x)AARRGGBB#`는 닫는 `#`까지다. 형식이 깨진 `#fc`는
+/// 태그가 아니라 **글자**로 남긴다(9글자를 지우지 않는다).
+fn markup_tag_end(chars: &[char], start: usize) -> Option<(usize, TagColor)> {
     if chars.get(start) != Some(&'#') {
         return None;
     }
     match chars.get(start + 1)? {
-        'c' | 'k' => Some(start + 2),
-        '$' if start + 2 < chars.len() => Some(start + 3),
+        'c' if !continues_identifier(chars, start + 2)
+            || lowercase_color_span(chars, start + 2) =>
+        {
+            Some((start + 2, TagColor::Open))
+        }
+        'k' if !continues_identifier(chars, start + 2)
+            || lowercase_color_span(chars, start + 2) =>
+        {
+            Some((start + 2, TagColor::Close))
+        }
+        '$' if start + 2 < chars.len() => {
+            // `#$^<폰트>`는 네 글자(폰트 — 색 상태 유지), 그 밖(`#$g`·`#$x`·`#$$`)은 세 글자다.
+            // `#$$`는 폰트 태그고, `#$g`/`#$x`/`#$y`/`#$e`/`#$S`는 색을 연다(`markup.rs`와 같다).
+            let key = chars[start + 2];
+            if key == '^' && start + 3 < chars.len() {
+                Some((start + 4, TagColor::Keep))
+            } else if key == '$' {
+                Some((start + 3, TagColor::Keep))
+            } else {
+                Some((start + 3, TagColor::Open))
+            }
+        }
         'f' if chars.get(start + 2) == Some(&'c') => {
             let mut cursor = start + 3;
             if chars.get(cursor) == Some(&'0') && chars.get(cursor + 1) == Some(&'x') {
@@ -251,10 +375,15 @@ fn markup_tag_end(chars: &[char], start: usize) -> Option<usize> {
                 cursor += 1;
             }
             if cursor - hex_start == 8 && chars.get(cursor) == Some(&'#') {
-                Some(cursor + 1)
+                Some((cursor + 1, TagColor::Open))
             } else {
-                // 형식이 아니다 — `#`만 소비한다(원본과 같다).
-                Some(start + 1)
+                // 형식이 아니다 — 태그로 보지 않고 원문을 지킨다.
+                let limit = (start + 16).min(chars.len());
+                let end = chars[start + 1..limit]
+                    .iter()
+                    .position(|ch| *ch == '#')
+                    .map_or(start + 1, |offset| start + 1 + offset + 1);
+                Some((end, TagColor::Keep))
             }
         }
         _ => None,
@@ -317,6 +446,7 @@ pub fn evaluate(expression: &str, level: i32) -> Option<f64> {
         tokens: &tokens,
         index: 0,
         level: f64::from(level),
+        depth: 0,
     };
     let value = parser.expression()?;
     // 원본은 식 끝의 **짝 없는 닫는 괄호**를 무시한다(`Calculator.Suffix`의 주석 — 스킬
@@ -327,6 +457,13 @@ pub fn evaluate(expression: &str, level: i32) -> Option<f64> {
     (parser.index == tokens.len()).then_some(value)
 }
 
+/// 식 재귀 깊이 상한.
+///
+/// 원본 C#은 스택으로 후위식을 계산해 깊이 제한이 없다. 우리는 재귀 하강 파서라서
+/// `"(".repeat(20_000)` 같은 입력이 **스택 오버플로(SIGABRT)**가 된다(교차 리뷰 재현).
+/// 실제 스킬식은 깊이 10을 넘지 않으므로 64에서 끊어도 잃는 것이 없다.
+const MAX_EXPR_DEPTH: usize = 64;
+
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
     Number(f64),
@@ -335,6 +472,7 @@ enum Token {
     Minus,
     Star,
     Slash,
+    Percent,
     Open,
     Close,
     Comma,
@@ -347,7 +485,7 @@ fn tokenize(expression: &str) -> Option<Vec<Token>> {
     while index < chars.len() {
         let ch = chars[index];
         match ch {
-            ' ' | '\t' | '%' => index += 1,
+            ' ' | '\t' => index += 1,
             '+' => {
                 tokens.push(Token::Plus);
                 index += 1;
@@ -362,6 +500,12 @@ fn tokenize(expression: &str) -> Option<Vec<Token>> {
             }
             '/' => {
                 tokens.push(Token::Slash);
+                index += 1;
+            }
+            '%' => {
+                // 원본 Lexer는 `%`를 무시했지만, 그러면 `10 % -3`이 `10 - 3` = 7이 된다
+                // (교차 리뷰 재현). 나머지 연산자로 읽는다.
+                tokens.push(Token::Percent);
                 index += 1;
             }
             '(' => {
@@ -413,6 +557,7 @@ struct ExprParser<'a> {
     tokens: &'a [Token],
     index: usize,
     level: f64,
+    depth: usize,
 }
 
 impl ExprParser<'_> {
@@ -424,6 +569,16 @@ impl ExprParser<'_> {
         let token = self.tokens.get(self.index)?.clone();
         self.index += 1;
         Some(token)
+    }
+
+    /// 재귀 한 단계 들어간다(깊이 상한을 넘으면 `None`).
+    fn enter(&mut self) -> Option<()> {
+        self.depth += 1;
+        (self.depth <= MAX_EXPR_DEPTH).then_some(())
+    }
+
+    fn leave(&mut self) {
+        self.depth -= 1;
     }
 
     fn expression(&mut self) -> Option<f64> {
@@ -460,6 +615,14 @@ impl ExprParser<'_> {
                     }
                     value /= divisor;
                 }
+                Some(Token::Percent) => {
+                    self.index += 1;
+                    let divisor = self.unary()?;
+                    if divisor == 0.0 {
+                        return None;
+                    }
+                    value %= divisor;
+                }
                 _ => break,
             }
         }
@@ -467,7 +630,8 @@ impl ExprParser<'_> {
     }
 
     fn unary(&mut self) -> Option<f64> {
-        match self.peek() {
+        self.enter()?;
+        let value = match self.peek() {
             Some(Token::Minus) => {
                 self.index += 1;
                 Some(-self.unary()?)
@@ -477,14 +641,19 @@ impl ExprParser<'_> {
                 self.unary()
             }
             _ => self.primary(),
-        }
+        };
+        self.leave();
+        value
     }
 
     fn primary(&mut self) -> Option<f64> {
         match self.next()? {
             Token::Number(value) => Some(value),
             Token::Open => {
-                let value = self.expression()?;
+                self.enter()?;
+                let value = self.expression();
+                self.leave();
+                let value = value?;
                 if self.next()? != Token::Close {
                     return None;
                 }
@@ -507,13 +676,28 @@ impl ExprParser<'_> {
                     _ => {
                         let base: f64 = lower.strip_prefix("log")?.parse().ok()?;
                         // 밑이 1 이하면 원본은 `decimal` 캐스팅에서 예외가 나 **NaN**이 된다.
-                        // f64로 계산하면 `inf`/`-0`이 나와 카드에 그대로 찍힌다(실측).
-                        if base.is_nan() || base <= 1.0 {
+                        // 밑이 `inf`(`log1e309`)면 `Math.Log(x, inf)`가 0이 되어 버리므로 함께 막는다.
+                        if !base.is_finite() || base <= 1.0 {
                             return None;
                         }
                         let args = self.arguments()?;
                         match args.as_slice() {
-                            [value] if *value > 0.0 => Some((value.log(base)).floor()),
+                            // `Math.Floor(Math.Log(1000, 10))`은 부동소수 오차로 2.9999999999999996이
+                            // 되어 2가 된다(교차 리뷰 재현). 정확한 거듭제곱일 때만 반올림값을 쓰고,
+                            // 아니면 내림한다 — 상향 epsilon은 `log2(2^40 - 1)`처럼 정수 바로 아래 값을
+                            // 다음 정수로 올려 버린다(교차 리뷰 재현).
+                            [value] if *value > 0.0 => {
+                                let result = value.log(base);
+                                let rounded = result.round();
+                                // `powf`의 오차를 고려한 상대 허용치(≈ ulp 4개)다.
+                                // `2^40 - 1`과 `2^40`의 차이(1/1.1e12)는 이 허용치보다 크다.
+                                let tolerance = value.abs() * f64::EPSILON * 4.0;
+                                if (base.powf(rounded) - value).abs() <= tolerance {
+                                    Some(rounded)
+                                } else {
+                                    Some(result.floor())
+                                }
+                            }
                             [_] => Some(0.0),
                             _ => None,
                         }
@@ -528,19 +712,32 @@ impl ExprParser<'_> {
         if self.next()? != Token::Open {
             return None;
         }
+        self.enter()?;
         let mut args = Vec::new();
         if self.peek() == Some(&Token::Close) {
             self.index += 1;
+            self.leave();
             return Some(args);
         }
         loop {
-            args.push(self.expression()?);
+            match self.expression() {
+                Some(value) => args.push(value),
+                None => {
+                    self.leave();
+                    return None;
+                }
+            }
             match self.next()? {
                 Token::Comma => continue,
-                Token::Close => return Some(args),
-                _ => return None,
+                Token::Close => break,
+                _ => {
+                    self.leave();
+                    return None;
+                }
             }
         }
+        self.leave();
+        Some(args)
     }
 }
 
@@ -759,11 +956,166 @@ mod tests {
     /// 계산이 실패하는 속성(`log1`)은 원본처럼 `NaN`이 된다.
     struct BrokenSource;
     impl super::SkillPropertySource for BrokenSource {
-        fn resolve(&self, _name: &str) -> Option<super::ResolvedProperty> {
+        fn resolve(&self, _level: i32, _name: &str) -> Option<super::ResolvedProperty> {
             Some(super::ResolvedProperty {
                 expression: "log1(8)".to_owned(),
                 level: 1,
             })
         }
+    }
+
+    /// 깊은 중첩 식은 스택을 터뜨리지 않고 `None`이 된다(예전에는 `SIGABRT`).
+    #[test]
+    fn deeply_nested_expression_is_rejected_instead_of_overflowing() {
+        let expression = format!("{}1{}", "(".repeat(20_000), ")".repeat(20_000));
+        assert_eq!(evaluate(&expression, 0), None);
+        let nested = format!("{}1{}", "(".repeat(20), ")".repeat(20));
+        assert_eq!(evaluate(&nested, 0), Some(1.0));
+    }
+
+    /// `log10(1000)`은 부동소수 오차 때문에 2가 되었다(교차 리뷰 재현).
+    #[test]
+    fn logarithm_rounds_away_float_error() {
+        assert_eq!(evaluate("log10(1000)", 0), Some(3.0));
+        assert_eq!(evaluate("log10(100)", 0), Some(2.0));
+        assert_eq!(evaluate("log2(1024)", 0), Some(10.0));
+        assert_eq!(evaluate("log2(1000)", 0), Some(9.0));
+        // 정수 바로 아래 값은 반올림하지 않는다(예전 `(result + epsilon).floor()`는 40으로 올렸다).
+        assert_eq!(evaluate("log2(1099511627775)", 0), Some(39.0));
+        assert_eq!(evaluate("log2(1099511627776)", 1), Some(40.0));
+        assert_eq!(evaluate("log10(999999999999)", 0), Some(11.0));
+    }
+
+    /// `%`는 나머지다(예전에는 무시해 `10 % -3`이 `10 - 3` = 7이 됐다).
+    #[test]
+    fn percent_is_a_remainder_operator() {
+        assert_eq!(evaluate("10 % 3", 0), Some(1.0));
+        assert_eq!(evaluate("10 % -3", 0), Some(1.0));
+        assert_eq!(evaluate("x % 2", 7), Some(1.0));
+        assert_eq!(evaluate("10 % 0", 0), None);
+    }
+
+    /// 밑이 `inf`인 로그(`log1e309`)도 차단한다.
+    #[test]
+    fn logarithm_with_infinite_base_is_nan() {
+        assert_eq!(evaluate("log1e309(8)", 0), None);
+    }
+
+    /// 닫는 `#` 뒤에 영문이 와도 색 태그를 지우지 않는다.
+    #[test]
+    fn closing_tag_before_english_text_is_kept() {
+        let options = SummaryOptions::default();
+        assert_eq!(
+            substitute("#c10%#HP 회복", 1, None, options),
+            "#c10%#HP 회복"
+        );
+        assert_eq!(
+            substitute("#cHello#World", 1, None, options),
+            "#cHello#World"
+        );
+    }
+
+    /// 색을 여는 태그(`#$g`)와 폰트 태그(`#$^b`·`#$$`)를 구분한다.
+    #[test]
+    fn dollar_color_tags_open_and_font_tags_keep_the_state() {
+        let options = SummaryOptions::default();
+        // `#$g`는 색을 연다 — 뒤의 닫는 `#`과 `HP`가 남는다.
+        assert_eq!(substitute("#$g10%#HP", 1, None, options), "#$g10%#HP");
+        // `#$^b`는 폰트 태그다 — 열려 있던 색을 초기화하지 않는다.
+        assert_eq!(substitute("#c10%#$^b#HP", 1, None, options), "#c10%#$^b#HP");
+        assert_eq!(substitute("#c10%#$$H#P", 1, None, options), "#c10%#$$H#P");
+    }
+
+    /// 중첩 색에서 첫 닫는 `#` 뒤에도 색 상태가 남아 뒤 텍스트가 사라지지 않는다.
+    #[test]
+    fn nested_colors_keep_the_outer_state() {
+        let text = substitute(
+            "#c외부#fcFFFF0000#내부#바깥#HP",
+            1,
+            None,
+            SummaryOptions::default(),
+        );
+        assert_eq!(text, "#c외부#fcFFFF0000#내부#바깥#HP");
+        let rich = parse_markup_with(&text, Color::WHITE, &NoNames);
+        assert_eq!(rich.plain_text(), "외부내부바깥HP");
+    }
+
+    /// 닫는 `#`이 있는 소문자 색 구간(`#cfoo#bar`)은 속성 토큰이 아니라 태그다.
+    #[test]
+    fn lowercase_color_span_is_not_a_property_token() {
+        let text = substitute("#cfoo#bar", 1, None, SummaryOptions::default());
+        assert_eq!(text, "#cfoo#bar");
+        let rich = parse_markup_with(&text, Color::WHITE, &NoNames);
+        assert_eq!(rich.plain_text(), "foobar");
+        assert_eq!(rich.lines[0][0].color, SKILL_ORANGE);
+        assert_eq!(rich.lines[0][1].color, Color::WHITE);
+    }
+
+    /// 아이템 이름 태그(`#t<id>#`)는 마크업 파서가 푼다 — 값 치환이 지우지 않는다.
+    #[test]
+    fn item_name_tag_survives_substitution() {
+        assert_eq!(
+            substitute("#t2000000# 사용", 1, None, SummaryOptions::default()),
+            "#t2000000# 사용"
+        );
+    }
+
+    /// 스킬 속성 `c`가 `#c` 마크업을 이기지 않는다(교차 리뷰 재현).
+    #[test]
+    fn skill_property_c_does_not_override_color_markup() {
+        let mut node = WzNode::directory("1001002");
+        let mut common = WzNode::directory("common");
+        common.push(WzNode::string("c", "5"));
+        node.push(common);
+        let skill = Skill::from_node(1_001_002, &node);
+        let source = LevelSkillSource {
+            skill: &skill,
+            level: 1,
+        };
+        assert_eq!(
+            substitute(
+                "#c공격력 증가#",
+                1,
+                Some(&source),
+                SummaryOptions::default()
+            ),
+            "#c공격력 증가#"
+        );
+    }
+
+    /// 계산 실패를 숨기지 않을 때는 실패한 토큰을 **원문으로** 남긴다.
+    #[test]
+    fn eval_error_keeps_the_token_when_not_ignored() {
+        let options = SummaryOptions {
+            ignore_eval_error: false,
+            ..SummaryOptions::default()
+        };
+        assert_eq!(
+            substitute("데미지 #bad%", 1, Some(&BrokenSource), options),
+            "데미지 #bad%"
+        );
+    }
+
+    /// `&Skill`을 그대로 넘겨도 `_level` 인자를 따른다(예전에는 레벨 1 고정).
+    #[test]
+    fn skill_source_uses_the_requested_level() {
+        let skill = skill();
+        assert_eq!(
+            substitute("#x", 4, Some(&skill), SummaryOptions::default()),
+            "#c8#"
+        );
+        assert_eq!(
+            substitute("#x", 1, Some(&skill), SummaryOptions::default()),
+            "#c2#"
+        );
+    }
+
+    /// 미해석 속성 접두가 마크업 태그로 쪼개져 닫히지 않은 색을 넣지 않는다.
+    #[test]
+    fn unresolved_c_prefixed_token_does_not_open_a_color() {
+        let text = substitute("#cooltime초", 1, None, SummaryOptions::default());
+        assert_eq!(text, "초");
+        let text = substitute("#cr%", 1, None, SummaryOptions::default());
+        assert_eq!(text, "%");
     }
 }
