@@ -1472,6 +1472,672 @@ fn build_map_obj_image() -> Vec<u8> {
     builder.finish()
 }
 
+// ---------------------------------------------------------------------------
+// MapRender Slice 2 픽스처 — 애니메이션·몹/NPC·리액터·파티클/조명·미니맵·포탈 안내
+// ---------------------------------------------------------------------------
+
+/// Slice 2 픽스처의 애니메이션 첫 프레임(8×8, 빨강).
+const MAP_ANI_FRAME_0: [u8; 8 * 8 * 4] = solid_8x8([220, 40, 40, 255]);
+/// Slice 2 픽스처의 애니메이션 둘째 프레임(8×8, 파랑).
+const MAP_ANI_FRAME_1: [u8; 8 * 8 * 4] = solid_8x8([40, 80, 220, 255]);
+/// Slice 2 픽스처의 몹(6×6, 주황).
+const MAP_MOB_PIXELS: [u8; 6 * 6 * 4] = solid_6x6([240, 140, 40, 255]);
+/// Slice 2 픽스처의 NPC(6×6, 하늘).
+const MAP_NPC_PIXELS: [u8; 6 * 6 * 4] = solid_6x6([40, 210, 210, 255]);
+/// Slice 2 픽스처의 리액터(8×8, 초록).
+const MAP_REACTOR_PIXELS: [u8; 8 * 8 * 4] = solid_8x8([60, 200, 90, 255]);
+/// Slice 2 픽스처의 화면 모드 배경(8×8, 회색).
+const MAP_SCREEN_PIXELS: [u8; 8 * 8 * 4] = solid_8x8([90, 90, 96, 255]);
+/// Slice 2 픽스처의 오브젝트 첫 프레임(4×4, 노랑).
+const MAP_MOVING_OBJ_0: [u8; 4 * 4 * 4] = solid_4x4([250, 210, 40, 255]);
+/// Slice 2 픽스처의 오브젝트 둘째 프레임(4×4, 주황).
+const MAP_MOVING_OBJ_1: [u8; 4 * 4 * 4] = solid_4x4([250, 120, 40, 255]);
+
+/// 컴파일 시점에 8×8 단색 픽셀을 만든다(WZ `ARGB8888`은 BGRA 순서).
+const fn solid_8x8(rgba: [u8; 4]) -> [u8; 8 * 8 * 4] {
+    solid(rgba, 8 * 8)
+}
+
+/// 컴파일 시점에 4×4 단색 픽셀을 만든다.
+const fn solid_4x4(rgba: [u8; 4]) -> [u8; 4 * 4 * 4] {
+    solid(rgba, 4 * 4)
+}
+
+/// 컴파일 시점에 `count` 픽셀 단색 버퍼를 만든다(상수 배열 크기 전용).
+const fn solid<const N: usize>(rgba: [u8; 4], count: usize) -> [u8; N] {
+    let mut pixels = [0_u8; N];
+    let mut index = 0;
+    while index < count && index * 4 + 3 < N {
+        pixels[index * 4] = rgba[2];
+        pixels[index * 4 + 1] = rgba[1];
+        pixels[index * 4 + 2] = rgba[0];
+        pixels[index * 4 + 3] = rgba[3];
+        index += 1;
+    }
+    pixels
+}
+
+/// MapRender **Slice 2** UI/골든 테스트용 합성 `Map.wz`(PKG1/KMS) 바이트.
+///
+/// 실제 배포본과 같은 모양이되, Slice 2가 다루는 것만 담는다:
+///
+/// ```text
+/// Map/Map1/100000001.img          info · miniMap · back(애니·화면모드) · 0(tile/obj) · foothold
+///                                 · life(몹/NPC) · reactor · particle · light · portal(2)
+/// Map/Map1/_Canvas/100000001.img  miniMap/canvas (24×12)
+/// Map/Graph.img                   01/100000001/portal/0 → targetMap 100000002
+/// Map/AreaCode.img                100 → 헤네시스
+/// String/Map.img                  100000000 → mapName 헤네시스
+/// Back/aniA.img/ani/0/0,1         프레임 2장(delay 100/200, 첫 장 a0=0→a1=255)
+/// Back/wide.img/back/0            8×8 회색(screenMode 2는 맵 노드에 있다)
+/// Obj/objB.img/m/a/b/0,1          0에 moveType 3(원)·moveW 6·moveP 1000
+/// Mob/0100100.img/stand/0         몹 그림
+/// Npc/9010000.img/stand/0         NPC 그림
+/// Reactor/2210000.img/0/0         리액터 그림
+/// Tile/tsA.img/bsc/0              10×10 초록
+/// ```
+#[must_use]
+pub fn sample_maprender_slice2_bytes() -> Vec<u8> {
+    let map = build_map_slice2_image();
+    let map_canvas = build_map_slice2_canvas();
+    let ani = build_map_slice2_animated_back();
+    let wide = build_map_slice2_screen_back();
+    let obj = build_map_slice2_moving_obj();
+    let mob = build_map_slice2_life_image("stand", 1, &MAP_MOB_PIXELS, 6, 6);
+    let npc = build_map_slice2_life_image("stand", 1, &MAP_NPC_PIXELS, 6, 6);
+    let reactor = build_map_slice2_reactor();
+    let tile = build_map_tile_image();
+    let graph = build_map_slice2_graph();
+    let area = build_map_slice2_area_code();
+    let strings = build_map_slice2_strings();
+
+    let entries = vec![
+        Spec::Dir {
+            name: "Map",
+            children: vec![
+                Spec::Dir {
+                    name: "Map1",
+                    children: vec![
+                        Spec::Image {
+                            name: "100000001.img",
+                            utf16_name: false,
+                            name_by_offset: false,
+                            payload: &map,
+                        },
+                        Spec::Dir {
+                            name: "_Canvas",
+                            children: vec![Spec::Image {
+                                name: "100000001.img",
+                                utf16_name: false,
+                                name_by_offset: false,
+                                payload: &map_canvas,
+                            }],
+                        },
+                    ],
+                },
+                Spec::Image {
+                    name: "Graph.img",
+                    utf16_name: false,
+                    name_by_offset: false,
+                    payload: &graph,
+                },
+                Spec::Image {
+                    name: "AreaCode.img",
+                    utf16_name: false,
+                    name_by_offset: false,
+                    payload: &area,
+                },
+            ],
+        },
+        Spec::Dir {
+            name: "String",
+            children: vec![Spec::Image {
+                name: "Map.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &strings,
+            }],
+        },
+        Spec::Dir {
+            name: "Back",
+            children: vec![
+                Spec::Image {
+                    name: "aniA.img",
+                    utf16_name: false,
+                    name_by_offset: false,
+                    payload: &ani,
+                },
+                Spec::Image {
+                    name: "wide.img",
+                    utf16_name: false,
+                    name_by_offset: false,
+                    payload: &wide,
+                },
+            ],
+        },
+        Spec::Dir {
+            name: "Obj",
+            children: vec![Spec::Image {
+                name: "objB.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &obj,
+            }],
+        },
+        Spec::Dir {
+            name: "Mob",
+            children: vec![Spec::Image {
+                name: "0100100.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &mob,
+            }],
+        },
+        Spec::Dir {
+            name: "Npc",
+            children: vec![Spec::Image {
+                name: "9010000.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &npc,
+            }],
+        },
+        Spec::Dir {
+            name: "Reactor",
+            children: vec![Spec::Image {
+                name: "2210000.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &reactor,
+            }],
+        },
+        Spec::Dir {
+            name: "Tile",
+            children: vec![Spec::Image {
+                name: "tsA.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &tile,
+            }],
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_map_slice2_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("VRLeft", ImgValue::Int(0)),
+                ("VRTop", ImgValue::Int(0)),
+                ("VRRight", ImgValue::Int(60)),
+                ("VRBottom", ImgValue::Int(40)),
+                ("town", ImgValue::Int(1)),
+            ]),
+        ),
+        (
+            "miniMap",
+            ImgValue::Object(vec![
+                ("width", ImgValue::Int(60)),
+                ("height", ImgValue::Int(40)),
+                ("centerX", ImgValue::Int(0)),
+                ("centerY", ImgValue::Int(0)),
+                ("mag", ImgValue::Int(1)),
+                (
+                    "canvas",
+                    ImgValue::CanvasWithChildren {
+                        width: 1,
+                        height: 1,
+                        format: 2,
+                        scale: 0,
+                        pages: 0,
+                        pixels: &MAP_PLACEHOLDER_PIXELS,
+                        children: vec![(
+                            "_outlink",
+                            ImgValue::String("Map/Map1/_Canvas/100000001.img/miniMap/canvas"),
+                        )],
+                    },
+                ),
+            ]),
+        ),
+        (
+            "back",
+            ImgValue::Object(vec![
+                (
+                    "0",
+                    ImgValue::Object(vec![
+                        ("bS", ImgValue::String("aniA")),
+                        ("no", ImgValue::Int(0)),
+                        ("ani", ImgValue::Int(1)),
+                        ("x", ImgValue::Int(0)),
+                        ("y", ImgValue::Int(0)),
+                        ("rx", ImgValue::Int(-100)),
+                        ("ry", ImgValue::Int(-100)),
+                        ("type", ImgValue::Int(0)),
+                    ]),
+                ),
+                (
+                    "1",
+                    ImgValue::Object(vec![
+                        ("bS", ImgValue::String("wide")),
+                        ("no", ImgValue::Int(0)),
+                        ("ani", ImgValue::Int(0)),
+                        ("x", ImgValue::Int(0)),
+                        ("y", ImgValue::Int(0)),
+                        ("rx", ImgValue::Int(-100)),
+                        ("ry", ImgValue::Int(-100)),
+                        ("type", ImgValue::Int(0)),
+                        ("screenMode", ImgValue::Int(2)),
+                    ]),
+                ),
+            ]),
+        ),
+        (
+            "0",
+            ImgValue::Object(vec![
+                (
+                    "info",
+                    ImgValue::Object(vec![("tS", ImgValue::String("tsA"))]),
+                ),
+                (
+                    "tile",
+                    ImgValue::Object(vec![(
+                        "0",
+                        ImgValue::Object(vec![
+                            ("x", ImgValue::Int(0)),
+                            ("y", ImgValue::Int(0)),
+                            ("u", ImgValue::String("bsc")),
+                            ("no", ImgValue::Int(0)),
+                        ]),
+                    )]),
+                ),
+                (
+                    "obj",
+                    ImgValue::Object(vec![(
+                        "0",
+                        ImgValue::Object(vec![
+                            ("oS", ImgValue::String("objB")),
+                            ("l0", ImgValue::String("m")),
+                            ("l1", ImgValue::String("a")),
+                            ("l2", ImgValue::String("b")),
+                            ("x", ImgValue::Int(20)),
+                            ("y", ImgValue::Int(10)),
+                            ("z", ImgValue::Int(0)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        ),
+        (
+            "7",
+            ImgValue::Object(vec![(
+                "info",
+                ImgValue::Object(vec![("tS", ImgValue::String("tsA"))]),
+            )]),
+        ),
+        (
+            "foothold",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![(
+                    "0",
+                    ImgValue::Object(vec![(
+                        "1",
+                        ImgValue::Object(vec![
+                            ("x1", ImgValue::Int(0)),
+                            ("y1", ImgValue::Int(35)),
+                            ("x2", ImgValue::Int(60)),
+                            ("y2", ImgValue::Int(35)),
+                        ]),
+                    )]),
+                )]),
+            )]),
+        ),
+        (
+            "life",
+            ImgValue::Object(vec![
+                (
+                    "0",
+                    ImgValue::Object(vec![
+                        ("type", ImgValue::String("m")),
+                        ("id", ImgValue::String("100100")),
+                        ("x", ImgValue::Int(10)),
+                        ("y", ImgValue::Int(20)),
+                    ]),
+                ),
+                (
+                    "1",
+                    ImgValue::Object(vec![
+                        ("type", ImgValue::String("n")),
+                        ("id", ImgValue::String("9010000")),
+                        ("x", ImgValue::Int(30)),
+                        ("y", ImgValue::Int(20)),
+                        ("f", ImgValue::Int(1)),
+                    ]),
+                ),
+            ]),
+        ),
+        (
+            "reactor",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![
+                    ("id", ImgValue::Int(2210000)),
+                    ("x", ImgValue::Int(40)),
+                    ("y", ImgValue::Int(20)),
+                ]),
+            )]),
+        ),
+        (
+            "particle",
+            ImgValue::Object(vec![(
+                "snow",
+                ImgValue::Object(vec![
+                    ("path", ImgValue::String("Effect/particle.img/snow")),
+                    ("x", ImgValue::Int(5)),
+                    ("y", ImgValue::Int(5)),
+                    (
+                        "0",
+                        ImgValue::Object(vec![("x", ImgValue::Int(5)), ("y", ImgValue::Int(5))]),
+                    ),
+                    (
+                        "1",
+                        ImgValue::Object(vec![
+                            ("x", ImgValue::Int(15)),
+                            ("y", ImgValue::Int(5)),
+                            ("startHidden", ImgValue::Int(1)),
+                        ]),
+                    ),
+                ]),
+            )]),
+        ),
+        (
+            "light",
+            ImgValue::Object(vec![
+                ("mode", ImgValue::Int(1)),
+                ("ambient_color", ImgValue::Int(0x8010_2030_u32 as i32)),
+                ("luminance_limit", ImgValue::Float(0.75)),
+                (
+                    "0",
+                    ImgValue::Object(vec![
+                        ("type", ImgValue::Int(2)),
+                        ("x", ImgValue::Int(25)),
+                        ("y", ImgValue::Int(25)),
+                        ("color", ImgValue::Int(0xFFFF_E000_u32 as i32)),
+                        ("inner_radius", ImgValue::Int(10)),
+                        ("outer_radius", ImgValue::Int(40)),
+                    ]),
+                ),
+            ]),
+        ),
+        (
+            "portal",
+            ImgValue::Object(vec![
+                (
+                    "0",
+                    ImgValue::Object(vec![
+                        ("pn", ImgValue::String("sp")),
+                        ("pt", ImgValue::Int(0)),
+                        ("x", ImgValue::Int(5)),
+                        ("y", ImgValue::Int(30)),
+                        ("tm", ImgValue::Int(100_000_000)),
+                    ]),
+                ),
+                (
+                    "1",
+                    ImgValue::Object(vec![
+                        ("pn", ImgValue::String("pt0")),
+                        ("pt", ImgValue::Int(2)),
+                        ("x", ImgValue::Int(50)),
+                        ("y", ImgValue::Int(30)),
+                        ("tm", ImgValue::Int(100_000_001)),
+                        ("tn", ImgValue::String("sp")),
+                    ]),
+                ),
+            ]),
+        ),
+    ]);
+    builder.finish()
+}
+
+fn build_map_slice2_canvas() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "miniMap",
+        ImgValue::Object(vec![(
+            "canvas",
+            ImgValue::Canvas {
+                width: 24,
+                height: 12,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &MAP_MINIMAP_PIXELS,
+            },
+        )]),
+    )]);
+    builder.finish()
+}
+
+fn build_map_slice2_animated_back() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "ani",
+        ImgValue::Object(vec![(
+            "0",
+            ImgValue::Object(vec![
+                (
+                    "0",
+                    ImgValue::CanvasWithChildren {
+                        width: 8,
+                        height: 8,
+                        format: 2,
+                        scale: 0,
+                        pages: 0,
+                        pixels: &MAP_ANI_FRAME_0,
+                        children: vec![
+                            ("origin", ImgValue::Vector(4, 8)),
+                            ("delay", ImgValue::Int(100)),
+                            ("a0", ImgValue::Int(0)),
+                            ("a1", ImgValue::Int(255)),
+                        ],
+                    },
+                ),
+                (
+                    "1",
+                    ImgValue::CanvasWithChildren {
+                        width: 8,
+                        height: 8,
+                        format: 2,
+                        scale: 0,
+                        pages: 0,
+                        pixels: &MAP_ANI_FRAME_1,
+                        children: vec![
+                            ("origin", ImgValue::Vector(4, 8)),
+                            ("delay", ImgValue::Int(200)),
+                            ("blend", ImgValue::Int(1)),
+                        ],
+                    },
+                ),
+            ]),
+        )]),
+    )]);
+    builder.finish()
+}
+
+fn build_map_slice2_screen_back() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "back",
+        ImgValue::Object(vec![(
+            "0",
+            ImgValue::CanvasWithChildren {
+                width: 8,
+                height: 8,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &MAP_SCREEN_PIXELS,
+                children: vec![("origin", ImgValue::Vector(0, 8))],
+            },
+        )]),
+    )]);
+    builder.finish()
+}
+
+fn build_map_slice2_moving_obj() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "m",
+        ImgValue::Object(vec![(
+            "a",
+            ImgValue::Object(vec![(
+                "b",
+                ImgValue::Object(vec![
+                    (
+                        "0",
+                        ImgValue::CanvasWithChildren {
+                            width: 4,
+                            height: 4,
+                            format: 2,
+                            scale: 0,
+                            pages: 0,
+                            pixels: &MAP_MOVING_OBJ_0,
+                            children: vec![
+                                ("origin", ImgValue::Vector(2, 4)),
+                                ("delay", ImgValue::Int(300)),
+                                ("moveType", ImgValue::Int(3)),
+                                ("moveW", ImgValue::Int(6)),
+                                ("moveH", ImgValue::Int(0)),
+                                ("moveP", ImgValue::Int(1000)),
+                            ],
+                        },
+                    ),
+                    (
+                        "1",
+                        ImgValue::CanvasWithChildren {
+                            width: 4,
+                            height: 4,
+                            format: 2,
+                            scale: 0,
+                            pages: 0,
+                            pixels: &MAP_MOVING_OBJ_1,
+                            children: vec![
+                                ("origin", ImgValue::Vector(2, 4)),
+                                ("delay", ImgValue::Int(300)),
+                            ],
+                        },
+                    ),
+                ]),
+            )]),
+        )]),
+    )]);
+    builder.finish()
+}
+
+fn build_map_slice2_life_image(
+    action: &str,
+    frame: i32,
+    pixels: &[u8],
+    width: i32,
+    height: i32,
+) -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        action,
+        ImgValue::Object(vec![(
+            "0",
+            ImgValue::CanvasWithChildren {
+                width,
+                height,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels,
+                children: vec![
+                    ("origin", ImgValue::Vector(width / 2, height)),
+                    ("delay", ImgValue::Int(180)),
+                    ("z", ImgValue::Int(frame - 1)),
+                ],
+            },
+        )]),
+    )]);
+    builder.finish()
+}
+
+fn build_map_slice2_reactor() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "0",
+        ImgValue::Object(vec![(
+            "0",
+            ImgValue::CanvasWithChildren {
+                width: 8,
+                height: 8,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &MAP_REACTOR_PIXELS,
+                children: vec![
+                    ("origin", ImgValue::Vector(4, 8)),
+                    ("delay", ImgValue::Int(120)),
+                ],
+            },
+        )]),
+    )]);
+    builder.finish()
+}
+
+fn build_map_slice2_graph() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "01",
+        ImgValue::Object(vec![(
+            "100000001",
+            ImgValue::Object(vec![(
+                "portal",
+                ImgValue::Object(vec![
+                    (
+                        "0",
+                        ImgValue::Object(vec![
+                            ("portalNum", ImgValue::Int(1)),
+                            ("targetMap", ImgValue::Int(100_000_002)),
+                        ]),
+                    ),
+                    (
+                        "1",
+                        ImgValue::Object(vec![
+                            ("portalNum", ImgValue::Int(1)),
+                            ("targetMap", ImgValue::Int(100_000_003)),
+                        ]),
+                    ),
+                ]),
+            )]),
+        )]),
+    )]);
+    builder.finish()
+}
+
+fn build_map_slice2_area_code() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[("100", ImgValue::String("헤네시스"))]);
+    builder.finish()
+}
+
+fn build_map_slice2_strings() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "100000000",
+        ImgValue::Object(vec![
+            ("mapName", ImgValue::String("헤네시스")),
+            ("streetName", ImgValue::String("빅토리아 아일랜드")),
+        ]),
+    )]);
+    builder.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MS_FILE_NAME, WZ_FILE_NAME, sample_ms_bytes, sample_wz_bytes};
