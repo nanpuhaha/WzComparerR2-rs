@@ -65,8 +65,9 @@ wcr-app::{maprender, tabs::maprender}   참조 키 → 캔버스 해석(캐시)�
 | 모듈 | 넣는 것 | 넣지 않는 것 |
 |---|---|---|
 | `wcr-core::map` (`mod.rs`, `items.rs`, `field.rs`, `minimap.rs`) | `MapData::from_node`/`from_image`, `MapRect`, `Layer`, `Back`, `Tile`, `Obj`, `Foothold`, `FootholdGroup`, `Portal`, `LadderRope`, `Life`, `MiniMapInfo`, `SpriteRef` | 그림 픽셀, WZ 경로 탐색, 카메라 |
-| `wcr-render::map` | `MapCamera`, `MapViewOptions`, `MapViewStats`, `SpriteFrame`, `SpriteSource` 트레이트, `render_map` | WZ 접근, egui, 파일 I/O |
-| `wcr-app::maprender` | `MapRenderState`, `SpriteCache`, `Resolver`(참조 키 → 캔버스, `_outlink`/`_inlink`), PNG 저장 | 합성 알고리즘(렌더에 있음) |
+| `wcr-core::map` (`foothold.rs`, `life_ai.rs`) | `FootholdGraph`(투영·연결·충돌), `LadderRide`, `LifeController`/`LifeSimulation`(결정적 AI) | 그림, 쓰레드, 프레임 시간(호출자가 준다) |
+| `wcr-render::map` | `MapCamera`, `MapViewOptions`(`life_poses`·`previews` 포함), `MapViewStats`, `SpriteFrame`, `SpriteSource` 트레이트, `render_map`, `PreviewPlacement` | WZ 접근, egui, 파일 I/O |
+| `wcr-app::maprender` | `MapRenderState`, `SpriteCache`, `Resolver`(참조 키 → 캔버스, `_outlink`/`_inlink`), AI 시뮬레이션 상태, 미리보기 배치, PNG 저장(현재 화면·전체 맵) | 합성 알고리즘(렌더에 있음) |
 | `wcr-app::tabs::maprender` | 레이어 토글, 끌기/휠, 맞춤/확대/축소, 상태 표시 | 상태 로직(위 모듈에 있음) |
 
 경계는 `cargo xtask verify-arch`가 강제한다(새 의존성 없음). `wcr-render::map`은 `--no-default-features`
@@ -152,7 +153,7 @@ pub fn render_minimap(mini, canvas, camera_rect, options) -> RasterImage;   // S
 |---|---|---|---|
 | **1 (완료)** | 데이터 모델·파서, 배경/타일/오브젝트 합성, 카메라, 참조 키 해석(`_outlink`), 레이어·포탈·발판 토글, PNG, MapRender 탭 | MAP-01(부분), MAP-02(부분), MAP-03(부분), MAP-04(부분) | 합성 골든 + 실데이터 10개 그룹 타일 렌더 + `egui_kittest` 5건 |
 | **2 (완료, 12-05)** | 몹/NPC·리액터·파티클·조명(물/빛 셰이더 제외), 애니메이션 프레임(back `ani`, obj `z`/`moveType`), 가산 혼합, `screenMode` 적응, 미니맵 오버레이, 포탈 툴팁·Graph 경로 | MAP-02(나머지), MAP-06, MAP-09, MAP-12(부분) | 몹/리액터·애니메이션 골든(`golden/map/slice2_report.txt`), 미니맵 축척 단위 테스트, `egui_kittest` 6건 |
-| 3 | 발판 충돌·이동(`FootholdManager`, seotbeo `BehaviorController` 몹 AI), 사다리·줄 이동, 스킬 프리뷰·드래그, 캡처 | MAP-07, MAP-13, MAP-14 | 발판 그래프 단위 테스트 + AI 상태 머신 골든 |
+| **3 (완료, 12-05)** | 발판 충돌·이동(`FootholdManager`, seotbeo `BehaviorController` 몹 AI), 사다리·줄 이동, 스킬 프리뷰·드래그, 캡처 | MAP-07, MAP-13, MAP-14 | 발판 그래프 단위 테스트 + AI 상태 머신 골든 |
 | 4 | 물·빛 셰이더(DXBC 23종), 파티클 컴퓨트, 스파인 v2/v4, 인게임 UI(채팅/툴팁/댄마쿠), 월드맵 | MAP-05, MAP-08, MAP-10, MAP-12 | 셰이더 파라미터 표 + 스파인 타임라인 골든 |
 
 Slice 1에서 **의도적으로 미룬 것**과 그 이유:
@@ -188,6 +189,20 @@ NPC 34·포탈 37·미니맵 364×73→320×64 합성·지역 이름 없는 포�
 2026-12-04 실측(로컬 `wz-real/Map`, 27,480 이미지/56 파일):
 헤네시스 `100000000.img` 노드 14,811개, 타일 1,439장(1:1 화면 104장), 미니맵 `_outlink` 364×73 해석
 성공. 배경 12·오브젝트 164는 `Back/_Canvas`·`Obj` 세트가 로컬에 없어 `missing`으로 집계된다.
+
+### Slice 3 검증 (12-05)
+
+* `wcr-core::map::foothold` 7건 — `prev`/`next` 해석(층 우선), 경사 높이·`try_get_y`, 수직 투영(아래
+  우선), 최근접 발판(임계값·벽 제외), 선분 교차·막는 접촉(벽 방향), 사다리 탑승·끝 하차.
+* `wcr-core::map::life_ai` 8건 — 시드 결정성, 900스텝 궤적(서기/걷기·좌우 이동·발판 유지), 이어진
+  발판 건너가기, 끝에서 낙하·아래 발판 착지, NPC 고정, 움직임 없는 몹.
+* `wcr-render::map` 2건 — 자세(`life_poses`)가 위치·애니메이션 그림을 바꾸고, 미리보기가 맨 위에
+  그려지며 없는 키는 `missing`에만 남는다.
+* `tests/maprender_slice3.rs` 6건 — 두 앱 상태의 90스텝 자세 동일, 재생/고정 스텝/사다리 통계,
+  전체 맵 PNG(200×120 IHDR), 미리보기 배치·끌기·삭제, kittest 접근성(`unnamed_widgets` 0),
+  골든 `golden/map/slice3_report.txt`(AI 자세·컨트롤러 상태·프레임/캡처 FNV-1a).
+* 실데이터 헤네시스: 발판 그룹 20·발판 353·벽 58·next 연결 304·사다리 4, 사다리 탑승→`Bottom` 하차,
+  AI 90스텝 경계 밖 0건, 전체 맵 5830×1764 PNG 41MB 생성.
 
 ---
 
