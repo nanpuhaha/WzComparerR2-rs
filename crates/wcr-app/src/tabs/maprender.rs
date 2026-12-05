@@ -26,6 +26,8 @@ const MIN_VIEWPORT_HEIGHT: f32 = 240.0;
 const MAX_VIEWPORT_HEIGHT: f32 = 900.0;
 /// 해상도 프리셋(원본 클라이언트가 쓰는 대표 크기).
 const RESOLUTIONS: [(u32, u32); 2] = [(800, 600), (1024, 768)];
+/// 재생 중 다시 그리는 간격(ms) — CPU 합성이라 60fps로 매 프레임 돌리지 않는다.
+const ANIMATION_REPAINT_MS: u64 = 33;
 
 /// MapRender 탭 내용.
 pub fn show(ui: &mut Ui, state: &mut AppState) {
@@ -36,7 +38,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     if state.maprender.playing {
         let delta_ms = ui.ctx().input(|input| input.stable_dt) * 1000.0;
         state.maprender.advance_animation(delta_ms);
-        ui.ctx().request_repaint();
+        // 애니메이션 프레임(≈30fps)에 맞춰 다시 그린다. 무제한 `request_repaint()`는 CPU 전체
+        // 합성·텍스처 업로드를 화면 주사율만큼 반복했다.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(ANIMATION_REPAINT_MS));
     }
 
     if state.maprender.is_loaded() {
@@ -82,6 +87,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let _ = access::label_a11y(response.clone(), egui::Role::Image, label);
 
     // 미니맵 오버레이는 결과 위 왼쪽 아래에 얹는다(원본 `UIMiniMap`의 배치와 같은 구석).
+    let mut minimap_area: Option<egui::Rect> = None;
     if minimap_shown && let Some(minimap) = state.maprender.minimap.as_ref() {
         let target_width = (minimap.width as f32).min(width * 0.5).max(1.0);
         let target_height = minimap.height as f32 * (target_width / minimap.width.max(1) as f32);
@@ -101,6 +107,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        minimap_area = Some(minimap_rect);
     }
 
     // 끌기·휠 입력은 결과를 본 뒤에 반영한다(텍스처가 화면에 올라간 뒤).
@@ -132,38 +139,54 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     }
 
     // 포탈 안내(커서가 포탈 위에 있을 때) — 미리보기 위에 작은 상자로 띄운다.
+    //
+    // 히트 테스트는 **화면 좌표**다(포탈 핀은 화면 `y - 16`에 그려진다). 미니맵 위에서는 맵
+    // 포탈을 집지 않는다(오버레이가 아래 지도를 가리므로).
     state.maprender.hovered_portal = None;
     if response.hovered()
         && let Some(pointer) = ui.ctx().input(|input| input.pointer.hover_pos())
-        && let Some(camera) = state.maprender.camera.as_ref()
     {
+        let over_minimap = minimap_area.is_some_and(|area| area.contains(pointer));
         let local = (
             (pointer.x - rect.left()).clamp(0.0, width),
             (pointer.y - rect.top()).clamp(0.0, height),
         );
-        let world = camera.screen_to_world(local.0, local.1);
-        if let Some((index, hint)) = state.maprender.portal_tooltip_at(world.0, world.1) {
+        if !over_minimap
+            && let Some((index, hint)) = state.maprender.portal_tooltip_at_screen(local)
+        {
             state.maprender.hovered_portal = Some(index);
             if !hint.is_empty() {
-                let position = pointer + egui::vec2(14.0, 14.0);
-                let text_position = position + egui::vec2(6.0, 4.0);
                 let galley = painter.layout_no_wrap(
                     hint.clone(),
                     FontId::proportional(12.0),
                     Color32::WHITE,
                 );
-                let box_rect =
-                    egui::Rect::from_min_size(position, galley.size() + egui::vec2(12.0, 8.0))
-                        .intersect(rect);
-                painter.rect_filled(box_rect, 3.0, Color32::from_rgba_unmultiplied(0, 0, 0, 210));
-                painter.galley(text_position, galley, Color32::WHITE);
+                let size = galley.size() + egui::vec2(12.0, 8.0);
+                // 결과 사각형의 오른쪽·아래 끝에서 상자가 넘치지 않게 안쪽으로 옮긴다
+                // (예전에는 상자만 잘려 글자가 밖으로 나갔다).
+                let mut position = pointer + egui::vec2(14.0, 14.0);
+                position.x = position
+                    .x
+                    .min(rect.right() - size.x - 2.0)
+                    .max(rect.left() + 2.0);
+                position.y = position
+                    .y
+                    .min(rect.bottom() - size.y - 2.0)
+                    .max(rect.top() + 2.0);
+                painter.rect_filled(
+                    egui::Rect::from_min_size(position, size),
+                    3.0,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 210),
+                );
+                painter.galley(position + egui::vec2(6.0, 4.0), galley, Color32::WHITE);
             }
         }
     }
 
-    // 카메라·통계를 결과 위에 겹쳐 보여 준다.
+    // 카메라·통계를 결과 위에 겹쳐 보여 준다. 포탈 문구는 방금 계산한 `hovered_portal`을 그대로
+    // 쓴다 — 상태 줄(`status`)은 미리보기 전에 그려서 예전에는 1프레임 늦게 나왔다.
     if let Some(camera) = state.maprender.camera.as_ref() {
-        let label = format!(
+        let mut label = format!(
             "중심 {:.0},{:.0} · 배율 {:.0}% · 시각 {:.2}s{}",
             camera.center().0,
             camera.center().1,
@@ -175,6 +198,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 ""
             }
         );
+        if let Some(index) = state.maprender.hovered_portal
+            && let Some(hint) = state.maprender.portal_hint(index)
+            && !hint.is_empty()
+        {
+            label.push_str(&format!(" · 포탈: {hint}"));
+        }
         ui.weak(label);
     }
 }
@@ -244,6 +273,8 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
         };
         if ui.button(play_label).clicked() {
             state.maprender.playing = !state.maprender.playing;
+            // 일시정지 상태에서는 repaint 요청이 없으므로, 누른 프레임에 직접 요청한다.
+            ui.ctx().request_repaint();
         }
         if ui.button("시간 초기화").clicked() {
             state.maprender.reset_animation();
@@ -309,6 +340,18 @@ fn status(ui: &mut Ui, state: &AppState) {
         ui.weak(note);
     }
     if state.maprender.is_loaded() {
+        // `MapRenderState::map_names`/`areas`를 읽어 맵 이름과 지역을 보여 준다(예전에는 쓰기만
+        // 하고 아무도 읽지 않았다).
+        let mut identity: Vec<String> = Vec::new();
+        if let Some(name) = state.maprender.map_name() {
+            identity.push(name.to_owned());
+        }
+        if let Some(area) = state.maprender.area_label() {
+            identity.push(format!("지역 {area}"));
+        }
+        if !identity.is_empty() {
+            ui.weak(format!("맵: {}", identity.join(" · ")));
+        }
         let stats = &state.maprender.stats;
         ui.label(format!(
             "배경 {} · 앞배경 {} · 오브젝트 {} · 타일 {} · 몹 {} · NPC {} · 리액터 {} · 화면 밖 {} · 그림 없음 {}",
@@ -333,13 +376,6 @@ fn status(ui: &mut Ui, state: &AppState) {
                 "그림을 찾지 못한 키: {}",
                 stats.missing_keys.join(", ")
             ));
-        }
-        // 포탈 안내(커서가 포탈 위에 있을 때만).
-        if let Some(index) = state.maprender.hovered_portal
-            && let Some(hint) = state.maprender.portal_hint(index)
-            && !hint.is_empty()
-        {
-            ui.label(format!("포탈: {hint}"));
         }
     }
 }

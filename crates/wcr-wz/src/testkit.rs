@@ -1143,6 +1143,41 @@ fn build_link_target_image() -> Vec<u8> {
                 ("VRBottom", ImgValue::Int(30)),
             ]),
         ),
+        // 미니맵 canvas는 같은 이미지 안 `_inlink`다 — 링크 대상을 그릴 때 기준 이미지가
+        // 링크 맵으로 바뀌지 않으면 해석에 실패한다.
+        (
+            "miniMap",
+            ImgValue::Object(vec![
+                ("width", ImgValue::Int(40)),
+                ("height", ImgValue::Int(30)),
+                ("centerX", ImgValue::Int(0)),
+                ("centerY", ImgValue::Int(0)),
+                ("mag", ImgValue::Int(1)),
+                (
+                    "canvas",
+                    ImgValue::CanvasWithChildren {
+                        width: 1,
+                        height: 1,
+                        format: 2,
+                        scale: 0,
+                        pages: 0,
+                        pixels: &MAP_PLACEHOLDER_PIXELS,
+                        children: vec![("_inlink", ImgValue::String("miniMap/canvasData"))],
+                    },
+                ),
+                (
+                    "canvasData",
+                    ImgValue::Canvas {
+                        width: 24,
+                        height: 12,
+                        format: 2,
+                        scale: 0,
+                        pages: 0,
+                        pixels: &MAP_MINIMAP_PIXELS,
+                    },
+                ),
+            ]),
+        ),
         (
             "foothold",
             ImgValue::Object(vec![(
@@ -1527,12 +1562,12 @@ const fn solid<const N: usize>(rgba: [u8; 4], count: usize) -> [u8; N] {
 /// Map/Map1/_Canvas/100000001.img  miniMap/canvas (24×12)
 /// Map/Graph.img                   01/100000001/portal/0 → targetMap 100000002
 /// Map/AreaCode.img                100 → 헤네시스
-/// String/Map.img                  100000000 → mapName 헤네시스
+/// String/Map.img                  100/100000000 → mapName 헤네시스 (실제와 같은 2단계)
 /// Back/aniA.img/ani/0/0,1         프레임 2장(delay 100/200, 첫 장 a0=0→a1=255)
 /// Back/wide.img/back/0            8×8 회색(screenMode 2는 맵 노드에 있다)
 /// Obj/objB.img/m/a/b/0,1          0에 moveType 3(원)·moveW 6·moveP 1000
-/// Mob/0100100.img/stand/0         몹 그림
-/// Npc/9010000.img/stand/0         NPC 그림
+/// Mob/0100100.img/stand/0,1        몹 그림(1은 `Uol("../0")`)
+/// Npc/9010000.img/stand/0         NPC 그림(`_inlink` `stand\real`)
 /// Reactor/2210000.img/0/0         리액터 그림
 /// Tile/tsA.img/bsc/0              10×10 초록
 /// ```
@@ -1543,8 +1578,8 @@ pub fn sample_maprender_slice2_bytes() -> Vec<u8> {
     let ani = build_map_slice2_animated_back();
     let wide = build_map_slice2_screen_back();
     let obj = build_map_slice2_moving_obj();
-    let mob = build_map_slice2_life_image("stand", 1, &MAP_MOB_PIXELS, 6, 6);
-    let npc = build_map_slice2_life_image("stand", 1, &MAP_NPC_PIXELS, 6, 6);
+    let mob = build_map_slice2_animated_mob();
+    let npc = build_map_slice2_inlinked_npc();
     let reactor = build_map_slice2_reactor();
     let tile = build_map_tile_image();
     let graph = build_map_slice2_graph();
@@ -2038,32 +2073,70 @@ fn build_map_slice2_moving_obj() -> Vec<u8> {
     builder.finish()
 }
 
-fn build_map_slice2_life_image(
-    action: &str,
-    frame: i32,
-    pixels: &[u8],
-    width: i32,
-    height: i32,
-) -> Vec<u8> {
+/// 몹 그림 — 둘째 프레임이 `Uol("../0")`이다(실데이터에서 흔한 반복 프레임).
+///
+/// UOL 프레임을 실패로 보면 애니메이션 전체가 `missing`이 되어 몹이 사라진다.
+fn build_map_slice2_animated_mob() -> Vec<u8> {
     let mut builder = ImgBuilder::new(KeyKind::Kms);
     builder.property(&[(
-        action,
-        ImgValue::Object(vec![(
-            "0",
-            ImgValue::CanvasWithChildren {
-                width,
-                height,
-                format: 2,
-                scale: 0,
-                pages: 0,
-                pixels,
-                children: vec![
-                    ("origin", ImgValue::Vector(width / 2, height)),
-                    ("delay", ImgValue::Int(180)),
-                    ("z", ImgValue::Int(frame - 1)),
-                ],
-            },
-        )]),
+        "stand",
+        ImgValue::Object(vec![
+            (
+                "0",
+                ImgValue::CanvasWithChildren {
+                    width: 6,
+                    height: 6,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_MOB_PIXELS,
+                    children: vec![
+                        ("origin", ImgValue::Vector(3, 6)),
+                        ("delay", ImgValue::Int(180)),
+                        ("z", ImgValue::Int(0)),
+                    ],
+                },
+            ),
+            ("1", ImgValue::Uol("../0")),
+        ]),
+    )]);
+    builder.finish()
+}
+
+/// Npc/9010000.img/stand/0         NPC 그림(`_inlink` `stand\real`)
+fn build_map_slice2_inlinked_npc() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "stand",
+        ImgValue::Object(vec![
+            (
+                "0",
+                ImgValue::CanvasWithChildren {
+                    width: 1,
+                    height: 1,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_PLACEHOLDER_PIXELS,
+                    children: vec![
+                        ("_inlink", ImgValue::String("stand\\real")),
+                        ("origin", ImgValue::Vector(3, 6)),
+                        ("delay", ImgValue::Int(180)),
+                    ],
+                },
+            ),
+            (
+                "real",
+                ImgValue::Canvas {
+                    width: 6,
+                    height: 6,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &MAP_NPC_PIXELS,
+                },
+            ),
+        ]),
     )]);
     builder.finish()
 }
@@ -2129,12 +2202,16 @@ fn build_map_slice2_area_code() -> Vec<u8> {
 
 fn build_map_slice2_strings() -> Vec<u8> {
     let mut builder = ImgBuilder::new(KeyKind::Kms);
+    // 실제 배포본과 같은 2단계 구조(`<지역그룹>/<맵ID>/mapName`).
     builder.property(&[(
-        "100000000",
-        ImgValue::Object(vec![
-            ("mapName", ImgValue::String("헤네시스")),
-            ("streetName", ImgValue::String("빅토리아 아일랜드")),
-        ]),
+        "100",
+        ImgValue::Object(vec![(
+            "100000000",
+            ImgValue::Object(vec![
+                ("mapName", ImgValue::String("헤네시스")),
+                ("streetName", ImgValue::String("빅토리아 아일랜드")),
+            ]),
+        )]),
     )]);
     builder.finish()
 }

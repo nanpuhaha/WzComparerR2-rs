@@ -244,6 +244,13 @@ fn link_map_is_followed_when_document_root_is_a_map_group() {
     assert_eq!(data.portals.len(), 1);
     let note = state.maprender.note.clone().unwrap_or_default();
     assert!(note.contains("링크 100020500 (100020500.img)"), "{note}");
+    // 기준 이미지(`SpriteRef::Inlink의 해석 기준)도 링크 맵으로 바뀐다.
+    assert_eq!(state.maprender.base_image, "100020500.img");
+    // 링크 맵의 미니맵 canvas는 `_inlink`라 그 이미지 안에서 풀려야 한다.
+    assert!(
+        state.maprender.minimap_canvas_loaded(),
+        "링크 맵 미니맵 캔버스 해석 실패: {note}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

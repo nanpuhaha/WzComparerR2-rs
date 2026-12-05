@@ -145,16 +145,33 @@ fn parses_reactors_particles_light_and_portal_hints() {
         .to_owned();
     assert!(town.contains("#1 pt0"), "{town}");
     assert!(town.contains("→ 100000001"), "{town}");
-    assert!(town.contains("Graph: 100000002, 100000003"), "{town}");
+    // `Graph:` 대상에는 맵 이름(없으면 지역)이 붙는다.
+    assert!(
+        town.contains("Graph: 100000002 (헤네시스), 100000003 (헤네시스)"),
+        "{town}"
+    );
 
-    // 커서가 포탈 위에 있으면 그 포탈의 안내를 돌려준다(원본 Tooltip).
+    // 커서가 포탈 핀 위에 있으면 그 포탈의 안내를 돌려준다(원본 Tooltip). 히트 테스트는 화면
+    // 좌표다 — 포탈 (50,30)은 160×120 화면(fit_all 1배, 중심 30,20)에서 (100,70), 핀은 (100,54).
     let (index, hint) = state
         .maprender
-        .portal_tooltip_at(50.5, 30.2)
+        .portal_tooltip_at_screen((100.0, 54.0))
         .expect("포탈 위");
     assert_eq!(index, 1);
     assert!(hint.contains("Graph: 100000002"), "{hint}");
-    assert!(state.maprender.portal_tooltip_at(0.0, 0.0).is_none());
+    // 핀에서 10px 넘게 떨어진 곳은 집지 않는다.
+    assert!(
+        state
+            .maprender
+            .portal_tooltip_at_screen((100.0, 20.0))
+            .is_none()
+    );
+    assert!(
+        state
+            .maprender
+            .portal_tooltip_at_screen((0.0, 0.0))
+            .is_none()
+    );
 }
 
 #[test]
@@ -337,6 +354,38 @@ fn animation_frames_advance_with_alpha_and_additive_blend() {
     state.maprender.advance_animation(5_000.0);
     assert_eq!(state.maprender.options.time_ms, 150);
     state.maprender.playing = false;
+}
+
+#[test]
+fn animation_uol_frames_and_backslash_inlinks_resolve() {
+    // 몹 그림의 둘째 프레임은 `Uol("../0")`, NPC 그림은 `_inlink`(`stand\real`)다. 둘 다 예전에는
+    // `texture_node`가 실패해 그 스프라이트(몹·NPC)가 통째로 `missing`이 됐다.
+    let (_fixture, mut state) = selected_state();
+    let context = egui::Context::default();
+    state.refresh_maprender(&context, (160.0, 120.0));
+    let stats = state.maprender.stats.clone();
+    assert_eq!((stats.mobs, stats.npcs), (1, 1), "{stats:?}");
+    assert_eq!(stats.missing, 0, "{stats:?}");
+
+    // 둘째 프레임 시점(첫 프레임 delay 180ms)에도 몹이 그려진다 — UOL 프레임이 풀렸다는 뜻이다.
+    state.maprender.options.time_ms = 200;
+    state.maprender.mark_dirty();
+    state.refresh_maprender(&context, (160.0, 120.0));
+    let image = state
+        .maprender
+        .preview
+        .as_ref()
+        .expect("미리보기")
+        .image
+        .clone();
+    assert!(
+        find_color(&image, [240, 140, 40, 255]).is_some(),
+        "몹(UOL 프레임)"
+    );
+    assert!(
+        find_color(&image, [40, 210, 210, 255]).is_some(),
+        "NPC(_inlink)"
+    );
 }
 
 #[test]

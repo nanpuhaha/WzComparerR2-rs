@@ -372,6 +372,14 @@ impl AppState {
         self.document.as_ref().map(Document::image_cache_stats)
     }
 
+    /// 테스트 전용: 문서 내용 리비전을 올린다(맵이 다시 로드되는지 확인).
+    #[cfg(test)]
+    pub(crate) fn bump_document_revision(&mut self) {
+        if let Some(document) = self.document.as_mut() {
+            document.bump_revision();
+        }
+    }
+
     /// 펼치기/접기. 이미지 노드를 펼칠 때는 이미지를 연다.
     pub fn toggle(&mut self, path: &NodePath) {
         if self.expanded.remove(path) {
