@@ -256,6 +256,7 @@ fn run_worker(
         document.root(),
         &NodePath::root(),
         &request.folder,
+        cancel,
         &mut images,
         8,
     );
@@ -277,11 +278,11 @@ fn run_worker(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        progress.processed.store(index + 1, Ordering::Relaxed);
         if cards >= request.max_items {
             truncated = true;
             break;
         }
+        progress.processed.store(index + 1, Ordering::Relaxed);
         let image_name = image_path
             .last()
             .map_or(String::new(), |step| step.name.clone());
@@ -330,10 +331,8 @@ fn run_worker(
             let card = match build_tooltip(&mut document, &mut charsim, &path, area, &title) {
                 Ok((card, title_text, kind, grade)) => (card, title_text, kind, grade),
                 Err(error) => {
-                    // 모델이 없는 이미지는 오류가 아니다(건너뛴다). 모델을 찾았는데 읽지 못하면 오류.
-                    if error.contains("모델을 찾지 못했다") {
-                        skipped += 1;
-                    } else {
+                    // 모델이 없는 이미지는 오류가 아니다(이미지 단위로 한 번만 건너뛴다).
+                    if !error.contains("모델을 찾지 못했다") {
                         push_error(
                             &mut errors,
                             &mut error_count,
@@ -366,9 +365,6 @@ fn run_worker(
         }
         document.release_images();
     }
-    progress
-        .processed
-        .store(progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
 
     Ok(BatchDone {
         elapsed_ms: started.elapsed().as_millis(),
@@ -479,43 +475,82 @@ pub fn sanitize(name: &str) -> String {
         })
         .collect();
     out = out.trim().trim_matches('.').to_owned();
+    if out.chars().count() > 80 {
+        out = out.chars().take(80).collect();
+        out = out.trim_end_matches([' ', '.']).to_owned();
+    }
     if out.is_empty() {
         "tooltip".to_owned()
-    } else if out.chars().count() > 80 {
-        out.chars().take(80).collect()
+    } else if is_windows_device(&out) {
+        format!("{out}_")
     } else {
         out
     }
 }
 
+/// 윈도에서 파일 이름으로 쓸 수 없는 **예약 장치 이름**인가(`CON`, `NUL`, `COM1` …).
+///
+/// 예약 이름은 확장자가 붙어도(`CON.png`) 만들 수 없다. 뒤에 `_`를 붙여 피한다.
+fn is_windows_device(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let bytes = upper.as_bytes();
+    bytes.len() == 4
+        && (bytes[..3] == *b"COM" || bytes[..3] == *b"LPT")
+        && bytes[3].is_ascii_digit()
+        && bytes[3] != b'0'
+}
+
 /// 폴더 접두 아래의 이미지 노드를 모은다(전위 순회).
+///
+/// `folder`는 **경로 마디 단위** 접두다 — `Cap`은 `Cap/01002000.img`를 넣고
+/// `Cape/01003000.img`는 넣지 않는다(예전에는 문자열 접두라 `Cap`이 `Cape`까지 잡았다).
+/// `cancel`이 켜지면 순회도 곷 멈춘다(큰 폴더에서 취소가 즉시 먹히도록).
 fn collect_images(
     node: &WzNode,
     path: &NodePath,
     folder: &str,
+    cancel: &AtomicBool,
     out: &mut Vec<NodePath>,
     depth_limit: usize,
 ) {
-    if out.len() >= 1_000_000 {
+    if out.len() >= 1_000_000 || cancel.load(Ordering::Relaxed) {
         return;
     }
     for (index, child) in node.children.iter().enumerate() {
+        if index % 256 == 0 && cancel.load(Ordering::Relaxed) {
+            return;
+        }
         let child_path = path.join(index, child.name.clone());
         if matches!(child.value, WzValue::Image(_) | WzValue::MsImage(_)) {
-            if folder.is_empty() || child_path.name_path().starts_with(folder) {
+            if matches_folder(&child_path.name_path(), folder) {
                 out.push(child_path);
             }
             continue;
         }
         if child_path.len() <= depth_limit {
-            collect_images(child, &child_path, folder, out, depth_limit);
+            collect_images(child, &child_path, folder, cancel, out, depth_limit);
         }
     }
 }
 
+/// `name_path`가 `folder` 아래인가(경로 마디 단위 접두).
+#[must_use]
+fn matches_folder(name_path: &str, folder: &str) -> bool {
+    let folder = folder.trim_matches('/');
+    if folder.is_empty() {
+        return true;
+    }
+    name_path
+        .strip_prefix(folder)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BatchFilter, sanitize};
+    use super::{BatchFilter, matches_folder, sanitize};
     use crate::charsim::CharaSimKind;
 
     #[test]
@@ -525,12 +560,38 @@ mod tests {
         assert!(!BatchFilter::Mob.matches(CharaSimKind::Npc));
     }
 
+    /// 폴더 접두는 경로 마디 단위다 — `Cap`이 `Cape`까지 잡으면 안 된다.
+    #[test]
+    fn folder_prefix_stops_at_a_path_segment() {
+        assert!(matches_folder("Cap/01002000.img", "Cap"));
+        assert!(matches_folder("Cap/01002000.img", "Cap/"));
+        assert!(matches_folder("Cap/01002000.img", ""));
+        assert!(matches_folder(
+            "Character/Cap/01002000.img",
+            "Character/Cap"
+        ));
+        assert!(!matches_folder("Cape/01003000.img", "Cap"));
+        assert!(matches_folder("Cape/01003000.img", "Cape/"));
+        assert!(!matches_folder("Cap/01002000.img", "Ca"));
+    }
+
     #[test]
     fn sanitize_removes_path_separators() {
         assert_eq!(sanitize("빨간 모자"), "빨간 모자");
         assert_eq!(sanitize("a/b\\c:d*e?f"), "a_b_c_d_e_f");
         assert_eq!(sanitize("  "), "tooltip");
         assert_eq!(sanitize("..."), "tooltip");
+    }
+
+    /// 윈도 예약 이름(`CON`, `NUL`, `COM1` …)은 `.png`이 붙어도 파일을 만들 수 없다.
+    #[test]
+    fn sanitize_escapes_windows_device_names() {
+        for name in ["CON", "nul", "Com1", "lpt9", "PRN", "AUX"] {
+            let out = sanitize(name);
+            assert_ne!(out, name, "{name}이 그대로 남았다");
+            assert!(!out.is_empty());
+        }
+        assert_eq!(sanitize("CONSOLE"), "CONSOLE");
     }
 }
 
