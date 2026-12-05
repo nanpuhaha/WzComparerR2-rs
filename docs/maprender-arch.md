@@ -203,6 +203,10 @@ NPC 34·포탈 37·미니맵 364×73→320×64 합성·지역 이름 없는 포�
   골든 `golden/map/slice3_report.txt`(AI 자세·컨트롤러 상태·프레임/캡처 FNV-1a).
 * 실데이터 헤네시스: 발판 그룹 20·발판 353·벽 58·next 연결 304·사다리 4, 사다리 탑승→`Bottom` 하차,
   AI 90스텝 경계 밖 0건, 전체 맵 5830×1764 PNG 41MB 생성.
+* **교차 리뷰 뒤(12-05)**: 전체 맵 캡처가 블록마다 `camera.center()`를 시차 기준으로 써서 배경이
+  블록마다 다시 놓이는 결함을 고쳤다(`MapViewOptions::parallax_center`). 미리보기 끌기 히트는
+  실제 그린 사각형(`MapViewStats::preview_rects`)으로, 사다리 `climb`는 NaN/∞를 무시하고,
+  `MapRect::intersects`는 XNA처럼 엄격한 부등호로 맞췄다.
 
 ---
 

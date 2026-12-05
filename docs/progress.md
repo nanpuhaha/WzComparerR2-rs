@@ -57,7 +57,7 @@
 | MAP-11 | 오디오/BGM | wcr-render::audio | 완료 | **완료(12-04, ADR 0011)**: 실제 스피커로 재생된다. `symphonia`(0.6, 순수 Rust)가 MP3를 f32 PCM으로 풀고(손상 패킷은 건너뛰고, 잘린 파일은 앞부분까지), `mix`가 채널·샘플레이트를 장치에 맞춘다(선형 보간; 8kHz 80프레임 ↔ 48kHz 480프레임, 1kHz 사인 주파수 유지 테스트). `cpal`(0.18) 백엔드는 스트림을 전용 스레드가 소유하고(`Stream`은 `Send`가 아님) 명령 채널로 재생/일시정지/정지/볼륨을 받으며, 스트림은 항상 `play` 상태로 `playing` 플래그로 소리를 낸다. 장치 없음·초기화 실패는 `None`→`NullBackend` 폴백(초기화 3초 타임아웃, 헤드리스 CI 안전). 엔진·`AudioBackend` 트레이트(0010)는 그대로, 트레이트에 `description()` 추가. 실제 `Sound.wz` 3건(44.1k 스테레오 2,403ms·44.1k 모노 444ms·22.05k 모노 3,291ms)에서 메타=디코드=변환 시간 일치·무음 아님 확인. `wcr-render` 단위 40건·`egui_kittest` 2건. 남은 것: 핫플러그 재열기·장치 클럭 위치 보정·샘플 캐시/크로스페이드 |
 | MAP-12 | 스파인 오브젝트/선택기 | wcr-render::map | 부분 | **Slice 2(12-05, 부분)**: `Graph.img`의 포탈→건너가는 맵(`portalNum`/`targetMap`), `AreaCode.img` 지역 이름, 문서 안 `String/Map.img`의 맵 이름으로 포탈 안내 문구를 만들고, 미리보기에서 커서가 포탈 위에 오면 그 문구를 띄운다(상태 줄에도 남는다). 스파인 v2/v4 애니메이션·선택기는 Slice 4 |
 | MAP-13 | 스킬 프리뷰/드래그 아이템 | wcr-render::map + wcr-app | 부분 | **Slice 3(12-05)**: `MapViewOptions::previews`(`PreviewPlacement` — 월드 좌표·키·뒤집기·알파)를 `render_map`이 맨 위에 결정적으로 합성하고 통계 `previews`로 센다. 탭은 키 입력(예: `Skill/50000.img/summon/0`) + `배치` 모드(지도 클릭으로 놓기) + 놓은 그림 끌기(지도 끌기와 구분) + 지우기를 제공한다. 남음: 스킬 ID→이펙트 경로 자동 해석(원본 `/skill` 명령), CharaSim 아바타 합성 미리보기 |
-| MAP-14 | 캡처(스크린샷/녹화) | wcr-app::maprender | 완료 | **Slice 3(12-05)**: 현재 화면 PNG(`export_map_png` — 기존)와 **전체 맵 PNG**(`export_map_full_png`)를 둔다. 원본 `FrmMapRender2.Capture`처럼 화면 크기 블록(2048)으로 나누어 1:1로 그린 뒤 이어 붙이고, 픽셀이 `CAPTURE_MAX_PIXELS`(16M)를 넘으면 같은 비율로 줄여 한 장으로 그린다(배경은 원본 기본값인 불투명 검정). 실데이터 헤네시스 5830×1764/41MB PNG 생성 확인. 남음: 녹화(APNG/GIF/MP4 — EXP-03), 캡처 사각형 직접 지정 |
+| MAP-14 | 캡처(스크린샷/녹화) | wcr-app::maprender | 완료 | **Slice 3(12-05)**: 현재 화면 PNG(`export_map_png` — 기존)와 **전체 맵 PNG**(`export_map_full_png`)를 둔다. 원본 `FrmMapRender2.Capture`처럼 화면 크기 블록(2048)으로 나누어 1:1로 그린 뒤 이어 붙이고, 픽셀이 `CAPTURE_MAX_PIXELS`(16M)를 넘으면 같은 비율로 줄여 한 장으로 그린다(배경은 원본 기본값인 불투명 검정). **교차 리뷰 뒤**: 블록 카메라마다 달라지던 시차 배경 기준을 `MapViewOptions::parallax_center` 하나로 고정해 이음매를 없앴다. 실데이터 헤네시스 5830×1764/41MB PNG 생성 확인. 남음: 녹화(APNG/GIF/MP4 — EXP-03), 캡처 사각형 직접 지정 |
 | AVT-01 | 아바타 캔버스(부품/ZMap) | wcr-core::avatar | TODO | |
 | AVT-02 | 본/스킨 리깅 | wcr-core::avatar | TODO | |
 | AVT-03 | 프리즘 염색 | wcr-core::avatar | TODO | 16비트 판정 |
@@ -162,6 +162,24 @@ real_wz_map -- --ignored`. 새 테스트: `wcr-core` 발판 그래프 7건·AI 8
 **남은 위험**: `life/cy`가 0인 데이터는 `y`로 대체한다(원본은 0을 그대로 써서 발판을 못 찾는다).
 몹의 `move`/`jump` 그림 유무를 읽지 않으므로 그림이 `stand`뿐인 몹도 걷는 상태로 표시된다
 (그림은 `stand`로 물러난다). 플레이어 아바타·추격/공격·비행은 범위 밖이다.
+
+**독립 적대적 교차 리뷰(`/interrogate`) 뒤 수정(2026-12-05)**:
+
+* **전체 맵 캡처의 시차 배경 이음매(Major)** — 캡처가 2048px 블록마다 새 카메라를 만들어
+  `draw_back`의 시차 기준(`camera.center()`)이 블록마다 달라졌다. 화면 고정 배경(`rx=0`)은
+  블록마다 한 번씩(4200폭 맵에서 3중), 다른 `rx`는 위치가 어긋나 **PNG 한가운데 세로 이음매**가
+  생겼다. 원본 `FrmMapRender2.Capture`처럼 `MapViewOptions::parallax_center`를 한 번(캡처 중심)만
+  정해 모든 블록이 같은 기준을 쓰게 고쳤다. 회귀 테스트: `tests/maprender_slice3.rs::
+  full_map_capture_draws_parallax_back_once`(수정 전 192px → 64px로 실패), `wcr-render`
+  `parallax_center_keeps_back_fixed_across_tiled_cameras`.
+* **미리보기 끌기 히트 판정(Minor)** — 기준점 반경 14px만 보아, 기준점(origin)이 아래·가운데인
+  40px 이상 그림은 보이는 부분을 눌러도 잡히지 않았다. 렌더가 실제로 그린 화면 사각형
+  (`MapViewStats::preview_rects`)으로 판정하고, 없으면 기준점 반경으로 물러난다.
+* **사다리 `climb(NaN)`(Minor)** — 유한하지 않은 이동량이 `y`를 NaN으로 오염시켜 이후 비교가
+  모두 거짓이 됐다(영영 하차 불가). 유한하지 않으면 상태를 바꾸지 않는다.
+* **`MapRect::intersects`(Minor)** — 원본 `Rectangle.Intersects`는 엄격한 부등호(경계만 닿으면
+  거짓)인데 `<=`로 넓게 판정하고 주석도 반대로 적혀 있었다. 원본과 같게 고쳤다(여백 20을 두는
+  호출부라 궤적·골든은 불변).
 
 ## 미해결 결정 (feature-map §10)
 
