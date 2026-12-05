@@ -26,7 +26,10 @@ pub use audio::{
     AudioClip, AudioEngine, AudioError, AudioFormat, ClipInfo, PlaybackState, decode_clip,
     decode_pcm_wav, to_device_format,
 };
-pub use map::{MapCamera, MapViewOptions, MapViewStats, SpriteFrame, SpriteSource, render_map};
+pub use map::{
+    MapCamera, MapViewOptions, MapViewStats, MinimapOptions, SpriteFrame, SpriteSequence,
+    SpriteSource, render_map, render_minimap,
+};
 pub use painter::{Painter, RasterImage, Rect};
 pub use scene::{Scene, SceneLayer};
 pub use tooltip::{AbGlyphSource, GlyphSource, PaintOptions, Rgba8Image, paint_card};
