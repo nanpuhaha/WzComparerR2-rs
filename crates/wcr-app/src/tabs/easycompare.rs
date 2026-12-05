@@ -20,6 +20,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     ui.heading("EasyComparer");
     ui.add_space(2.0);
     ui.label("A(구버전)를 고정한 뒤 다른 노드를 골라 B(신버전)로 고정하면 차이를 보여 준다.");
+    if let Some(error) = state.charsim.font_error.clone() {
+        ui.colored_label(
+            Color32::from_rgb(220, 160, 60),
+            format!("한글 폰트를 읽지 못했다 — 글자가 네모로 보인다: {error}"),
+        );
+    }
 
     ui.horizontal(|ui| {
         if ui.button("A(구버전)로 고정").clicked()

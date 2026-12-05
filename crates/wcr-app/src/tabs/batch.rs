@@ -13,6 +13,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     ui.heading("일괄 내보내기");
     ui.add_space(2.0);
     ui.label("지금 연 문서의 카드(장비·아이템·스킬·몹·NPC)를 PNG로 저장한다. UI는 멈추지 않는다.");
+    // 카드는 시스템 한글 폰트로 글자를 그린다 — 없으면 PNG가 네모가 되므로 미리 알린다.
+    state.charsim.ensure_font();
+    if let Some(error) = state.charsim.font_error.clone() {
+        ui.colored_label(
+            Color32::from_rgb(220, 160, 60),
+            format!("한글 폰트를 읽지 못했다 — PNG 글자가 네모가 된다: {error}"),
+        );
+    }
 
     let running = state.batch.running();
     ui.add_enabled_ui(!running, |ui| {

@@ -470,3 +470,48 @@ fn cross_skill_reference_uses_the_referenced_master_level() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// 한글 폰트가 없으면 카드·비교 PNG의 글자가 네모가 된다 — 비교·배치 탭이 그 사실을 알려야 한다.
+#[test]
+fn compare_and_batch_tabs_warn_when_the_korean_font_is_missing() {
+    let missing = "시스템에 한글 폰트가 없다";
+
+    let (mut easy_state, _fixture) = gear_pair_state();
+    easy_state.charsim.font_error = Some(missing.to_owned());
+    let mut easy = Harness::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::easycompare::show(ui, state),
+            easy_state,
+        );
+    easy.run();
+    assert!(
+        easy.query_by_label(&format!(
+            "한글 폰트를 읽지 못했다 — 글자가 네모로 보인다: {missing}"
+        ))
+        .is_some(),
+        "비교 탭에 폰트 경고가 없다"
+    );
+
+    let (mut batch_state, _fixture) = gear_pair_state();
+    // 탭이 `ensure_font`를 부르므로 먼저 한 번 돌려 두고 오류를 넣는다(환경 폰트 유무와 무관하게 검사).
+    batch_state.charsim.ensure_font();
+    batch_state.charsim.font_error = Some(missing.to_owned());
+    let mut batch = Harness::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::batch::show(ui, state),
+            batch_state,
+        );
+    batch.run();
+    assert!(
+        batch
+            .query_by_label(&format!(
+                "한글 폰트를 읽지 못했다 — PNG 글자가 네모가 된다: {missing}"
+            ))
+            .is_some(),
+        "배치 탭에 폰트 경고가 없다"
+    );
+}
