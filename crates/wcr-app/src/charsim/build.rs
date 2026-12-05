@@ -295,11 +295,12 @@ fn model_root<'a>(image: &'a WzImage, model_path: &str) -> Result<&'a WzNode, St
 /// `#[스킬ID]속성` 참조(`docs/charasim-arch.md` §4 Slice 3).
 ///
 /// 원본 `SkillPropertyResolver.TryResolve(name, skillId, …)`는 `SourceWzNode`에서 참조 스킬을
-/// 찾아 그 속성 식을 돌려준다. 여기서는 그 식만 모아 두고, 계산은 `wcr-core::summary`가
-/// **지금 레벨**로 한다(원본 `EvaluationLevel ?? Level`).
+/// 찾아 그 속성 식을 돌려준다. 다른 스킬 참조는 **그 스킬의 마스터 레벨**로 계산한다
+/// (`target.GetCommon(target.MaxLevel)` — 원본 주석: 어느 레벨을 쓸지 알 수 없어 항상 마스터
+/// 레벨). 자기 참조만 지금 레벨을 쓴다([`super::build::build`]의 `SkillSources`).
 #[derive(Debug, Default)]
 pub(crate) struct CrossSkills {
-    expressions: BTreeMap<(i32, String), String>,
+    properties: BTreeMap<(i32, String), ResolvedProperty>,
 }
 
 impl SkillPropertySource for CrossSkills {
@@ -307,8 +308,8 @@ impl SkillPropertySource for CrossSkills {
         None
     }
 
-    fn resolve_skill(&self, _level: i32, skill_id: i32, name: &str) -> Option<String> {
-        self.expressions
+    fn resolve_skill(&self, _level: i32, skill_id: i32, name: &str) -> Option<ResolvedProperty> {
+        self.properties
             .get(&(skill_id, name.to_ascii_lowercase()))
             .cloned()
     }
@@ -318,8 +319,21 @@ impl CrossSkills {
     /// 모은 참조 수(진단·테스트).
     #[must_use]
     pub(crate) fn len(&self) -> usize {
-        self.expressions.len()
+        self.properties.len()
     }
+}
+
+/// 참조 스킬의 속성을 **마스터 레벨**에서 읽는다(원본 다른-스킬 분기).
+///
+/// 원본은 `target.MaxLevel > 0`일 때만 풀고, 그 레벨의 `GetCommon`을 쓴다.
+fn referenced_property(skill: &Skill, name: &str) -> Option<ResolvedProperty> {
+    let level = skill.max_level();
+    if level <= 0 {
+        return None;
+    }
+    skill
+        .property(level, name)
+        .map(|expression| ResolvedProperty { expression, level })
 }
 
 /// 참조 스킬을 문서에서 찾아 식을 모은다.
@@ -345,14 +359,14 @@ pub(crate) fn cross_skills(
     }
     for (skill_id, property) in wanted {
         let key = (skill_id, property.to_ascii_lowercase());
-        if cross.expressions.contains_key(&key) {
+        if cross.properties.contains_key(&key) {
             continue;
         }
         let Some(skill) = linked_skill(document, skill_id) else {
             continue;
         };
-        if let Some(expression) = skill.property(1, &property) {
-            cross.expressions.insert(key, expression);
+        if let Some(property) = referenced_property(&skill, &property) {
+            cross.properties.insert(key, property);
         }
     }
     cross

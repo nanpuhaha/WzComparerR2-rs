@@ -27,7 +27,8 @@
 //! * 값 뒤의 `%`를 **지우지 않는다**(원본은 강조 모드가 아니면 `addPercent`를 버려 `#x%`가
 //!   `5`가 된다 — 문구가 어색해진다).
 //! * `#[스킬ID]속성#`(다른 스킬 참조)은 참조 스킬을 찾는 함수를 넘겼을 때만 치환한다.
-//!   없으면 원문을 남긴다.
+//!   없으면 원문을 남긴다. 값은 원본 `SkillPropertyResolver`처럼 **참조 스킬의 마스터 레벨**로
+//!   계산한다(자기 참조만 지금 레벨).
 //! * 인라인 이미지(`#@id/w/h@`)는 [`RichText::dropped_images`]로 세기만 하고 넣지 않는다
 //!   (퀘스트 보상 아이콘은 Slice 3의 퀘스트 렌더러 몫).
 //! * `#t<id>#`(아이템 이름)는 [`NameResolver`]를 넘겼을 때만 치환한다.
@@ -63,12 +64,15 @@ pub trait SkillPropertySource {
     /// `_level` 인자가 무시됐다(교차 리뷰 결함).
     fn resolve(&self, level: i32, name: &str) -> Option<ResolvedProperty>;
 
-    /// 다른 스킬의 속성 식(`#[스킬ID]속성` 참조 — 원본 `TryResolve(candidate, skillId, null)`).
+    /// 다른 스킬의 속성(`#[스킬ID]속성` 참조 — 원본 `TryResolve(candidate, skillId, null)`).
     ///
-    /// 원본은 참조 스킬의 속성을 **지금 레벨**로 계산한다(`EvaluationLevel ?? Level`).
-    /// 그래서 여기서는 식만 돌려주고 [`substitute`]가 `level`로 계산한다.
+    /// 원본 `SkillPropertyResolver.TryResolve`는 **다른 스킬** 참조를 그 스킬의 마스터 레벨로
+    /// 계산한다(`target.GetCommon(target.MaxLevel)` — "어느 레벨을 쓸지 알 수 없어 항상 마스터
+    /// 레벨"). 그래서 식만이 아니라 **평가 레벨**까지 돌려준다. 자기 참조는 원본처럼 지금 레벨을
+    /// 쓴다(구현체가 판단한다).
+    ///
     /// 기본 구현은 참조를 풀지 않는다(원문 유지).
-    fn resolve_skill(&self, _level: i32, _skill_id: i32, _name: &str) -> Option<String> {
+    fn resolve_skill(&self, _level: i32, _skill_id: i32, _name: &str) -> Option<ResolvedProperty> {
         None
     }
 }
@@ -246,6 +250,9 @@ pub fn substitute(
 }
 
 /// `#[스킬ID]속성` 참조를 값으로 푼다. 해석기가 없거나 계산이 실패하면 `None`(원문 유지).
+///
+/// 계산 레벨은 **해석기가 돌려준 레벨**이다 — 원본은 참조 스킬의 마스터 레벨
+/// (`ResolvedSkillProperty.EvaluationLevel`)로 계산하고, 자기 참조만 지금 레벨이다.
 fn resolve_reference(
     level: i32,
     source: Option<&dyn SkillPropertySource>,
@@ -253,8 +260,8 @@ fn resolve_reference(
     property: &str,
     options: SummaryOptions,
 ) -> Option<String> {
-    let expression = source?.resolve_skill(level, skill_id, property)?;
-    let value = evaluate(&expression, level)?;
+    let resolved = source?.resolve_skill(level, skill_id, property)?;
+    let value = evaluate(&resolved.expression, resolved.level)?;
     Some(format_value(value, property, options))
 }
 

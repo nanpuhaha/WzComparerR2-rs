@@ -927,6 +927,120 @@ pub fn sample_skill_cross_wz_bytes() -> Vec<u8> {
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
 
+/// 교차 스킬 참조의 **레벨 의미** 픽스처 — `Skill/100.img`에 두 스킬.
+///
+/// * `1001002` — `common/x = 5`, `level/10/x = 32` (참조 대상)
+/// * `1001003` — `common/x = 2`, `level/10/x = 7`, 요약문이 `#[1001002]x`(남)와
+///   `#[1001003]x`(자기 참조)를 쓴다
+///
+/// 원본 `SkillPropertyResolver.TryResolve`는 **다른 스킬** 참조를 그 스킬의 마스터 레벨
+/// (`target.GetCommon(target.MaxLevel)`)로 계산하고, **자기** 참조만 지금 레벨을 쓴다.
+/// 이 픽스처는 두 값이 갈리도록(참조 대상 레벨 1 = 5 vs 마스터 32) 만들었다.
+#[must_use]
+pub fn sample_skill_cross_levels_wz_bytes() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "skill",
+            ImgValue::Object(vec![
+                (
+                    "1001002",
+                    ImgValue::Object(vec![
+                        (
+                            "common",
+                            ImgValue::Object(vec![
+                                ("maxLevel", ImgValue::Int(10)),
+                                ("x", ImgValue::Int(5)),
+                            ]),
+                        ),
+                        (
+                            "level",
+                            ImgValue::Object(vec![
+                                ("1", ImgValue::Object(vec![("x", ImgValue::Int(5))])),
+                                ("2", ImgValue::Object(vec![("x", ImgValue::Int(5))])),
+                                ("3", ImgValue::Object(vec![("x", ImgValue::Int(5))])),
+                                ("4", ImgValue::Object(vec![("x", ImgValue::Int(5))])),
+                                ("5", ImgValue::Object(vec![("x", ImgValue::Int(5))])),
+                                ("6", ImgValue::Object(vec![("x", ImgValue::Int(5))])),
+                                ("7", ImgValue::Object(vec![("x", ImgValue::Int(5))])),
+                                ("8", ImgValue::Object(vec![("x", ImgValue::Int(5))])),
+                                ("9", ImgValue::Object(vec![("x", ImgValue::Int(5))])),
+                                ("10", ImgValue::Object(vec![("x", ImgValue::Int(32))])),
+                            ]),
+                        ),
+                    ]),
+                ),
+                (
+                    "1001003",
+                    ImgValue::Object(vec![
+                        (
+                            "common",
+                            ImgValue::Object(vec![
+                                ("maxLevel", ImgValue::Int(10)),
+                                ("x", ImgValue::Int(2)),
+                            ]),
+                        ),
+                        (
+                            "level",
+                            ImgValue::Object(vec![
+                                ("1", ImgValue::Object(vec![("x", ImgValue::Int(2))])),
+                                ("2", ImgValue::Object(vec![("x", ImgValue::Int(2))])),
+                                ("3", ImgValue::Object(vec![("x", ImgValue::Int(2))])),
+                                ("4", ImgValue::Object(vec![("x", ImgValue::Int(2))])),
+                                ("5", ImgValue::Object(vec![("x", ImgValue::Int(2))])),
+                                ("6", ImgValue::Object(vec![("x", ImgValue::Int(2))])),
+                                ("7", ImgValue::Object(vec![("x", ImgValue::Int(2))])),
+                                ("8", ImgValue::Object(vec![("x", ImgValue::Int(2))])),
+                                ("9", ImgValue::Object(vec![("x", ImgValue::Int(2))])),
+                                ("10", ImgValue::Object(vec![("x", ImgValue::Int(7))])),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+        ("type", ImgValue::Int(1)),
+    ]);
+    let image = builder.finish();
+    let entries = vec![Spec::Image {
+        name: "100.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+/// [`sample_skill_cross_levels_wz_bytes`]의 `String.wz` — `Skill.img` 두 항목.
+#[must_use]
+pub fn sample_string_skill_cross_levels_wz_bytes() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "1001002",
+            ImgValue::Object(vec![("name", ImgValue::String("기준 스킬"))]),
+        ),
+        (
+            "1001003",
+            ImgValue::Object(vec![
+                ("name", ImgValue::String("참조 스킬")),
+                (
+                    "h",
+                    ImgValue::String("남 #[1001002]x / 자기 #[1001003]x 증가"),
+                ),
+            ]),
+        ),
+    ]);
+    let image = builder.finish();
+    let entries = vec![Spec::Image {
+        name: "Skill.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
 /// [`sample_skill_cross_wz_bytes`]의 `String.wz` — `Skill.img` 두 항목.
 #[must_use]
 pub fn sample_string_skill_cross_wz_bytes() -> Vec<u8> {

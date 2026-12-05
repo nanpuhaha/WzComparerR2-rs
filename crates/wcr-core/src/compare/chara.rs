@@ -865,22 +865,33 @@ mod tests {
     }
 
     #[test]
-    fn summary_reference_uses_the_cross_resolver_at_the_current_level() {
+    fn summary_reference_uses_the_resolvers_evaluation_level() {
         use crate::summary::{ResolvedProperty, SkillPropertySource, SummaryOptions, substitute};
 
+        // 원본 `SkillPropertyResolver`의 다른-스킬 분기는 참조 스킬의 마스터 레벨로 계산한다.
         struct Cross;
         impl SkillPropertySource for Cross {
             fn resolve(&self, _level: i32, _name: &str) -> Option<ResolvedProperty> {
                 None
             }
-            fn resolve_skill(&self, _level: i32, skill_id: i32, name: &str) -> Option<String> {
-                (skill_id == 1_001_002 && name.eq_ignore_ascii_case("damage"))
-                    .then(|| "x * 4".to_owned())
+            fn resolve_skill(
+                &self,
+                _level: i32,
+                skill_id: i32,
+                name: &str,
+            ) -> Option<ResolvedProperty> {
+                (skill_id == 1_001_002 && name.eq_ignore_ascii_case("damage")).then(|| {
+                    ResolvedProperty {
+                        expression: "x * 4".to_owned(),
+                        level: 10,
+                    }
+                })
             }
         }
 
         let text = "#[1001002]damage 피해";
         let resolved = substitute(text, 5, Some(&Cross), SummaryOptions::default());
-        assert_eq!(resolved, "#c20# 피해");
+        // 요청 레벨(5)이 아니라 해석기가 준 레벨(10)로 계산한다.
+        assert_eq!(resolved, "#c40# 피해");
     }
 }

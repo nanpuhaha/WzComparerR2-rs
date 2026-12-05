@@ -430,3 +430,43 @@ fn linked_mob_portrait_uses_the_linked_image() {
     );
     let _ = fixture;
 }
+
+/// 교차 참조(`#[스킬ID]속성`)는 원본 `SkillPropertyResolver.TryResolve`처럼
+/// **참조 스킬의 마스터 레벨**로 계산하고, 자기 참조만 지금 레벨을 쓴다.
+#[test]
+fn cross_skill_reference_uses_the_referenced_master_level() {
+    let (fixture, path) = Fixture::new("Skill.wz", &testkit::sample_skill_cross_levels_wz_bytes());
+    fixture.write(
+        "String/String.wz",
+        &testkit::sample_string_skill_cross_levels_wz_bytes(),
+    );
+    let mut state = AppState::empty();
+    state.open_path(&path).expect("스킬 픽스처 열기");
+    expand_everything(&mut state);
+    wait_for_linker(&mut state, &path);
+    let skill = find_row(&state, "1001003");
+    state.select(&skill);
+    state.charsim.skill_level_chosen = true;
+    state.charsim.skill_level = 10;
+    let context = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        state.refresh_charsim(&context);
+        if let Some(preview) = state.charsim.preview.as_ref() {
+            // 참조 대상(1001002)의 마스터 레벨 값 = 32, 자기 참조(1001003)의 10레벨 값 = 7.
+            assert!(
+                preview.plain.contains("남 32 / 자기 7 증가"),
+                "교차 참조가 원본과 다른 레벨로 계산됐다:\n{}",
+                preview.plain
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "카드가 나오지 않았다: {:?} / {:?}",
+            state.charsim.error,
+            state.charsim.linker_error
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

@@ -216,8 +216,9 @@ pub enum CardBlock {
   열어야 한다"는 메시지로 끝난다(넘겨짚지 않는다).
 * **대량 내보내기는 이미지 수를 진행률의 분모로 센다.** 이미지 하나가 여러 카드를 낼 수 있는
   배포 구조(분류 이미지 안 아이템)가 있어 분모와 저장 수가 다를 수 있다(문서화한 의도).
-* `#[스킬ID]속성` 참조는 **참조 스킬의 속성 식**만 모아 두고 값은 지금 레벨로 계산한다
-  (`summary::referenced_skills` + `wcr-app::charsim::build::cross_skills`). `wcr-core`는 다른
+* `#[스킬ID]속성` 참조는 **참조 스킬의 속성 식**만 모아 두고, 다른 스킬은 원본
+  `SkillPropertyResolver`처럼 **참조 스킬의 마스터 레벨**로 계산한다(자기 참조만 지금 레벨).
+  `summary::referenced_skills` + `wcr-app::charsim::build::cross_skills`. `wcr-core`는 다른
   WZ를 열지 않는다는 경계를 지킨다.
 
 Slice 1에서 **의도적으로 미룬 것**: 잠재능력/에디셔널/플레임/스타포스 시뮬레이션, 세트·제네시스·

@@ -42,7 +42,13 @@ impl SkillPropertySource for SkillSources<'_> {
         self.own.resolve(level, name)
     }
 
-    fn resolve_skill(&self, level: i32, skill_id: i32, name: &str) -> Option<String> {
+    fn resolve_skill(&self, level: i32, skill_id: i32, name: &str) -> Option<ResolvedProperty> {
+        // 자기 참조(`#[내ID]속성`)는 원본처럼 지금 레벨의 값이다.
+        if skill_id == self.own.skill.id {
+            let mut resolved = self.own.resolve(level, name)?;
+            resolved.level = self.own.level;
+            return Some(resolved);
+        }
         self.cross?.resolve_skill(level, skill_id, name)
     }
 }
@@ -616,5 +622,51 @@ mod tests {
         let mob = mob_with(&[]);
         let card = mob_card(&mob, &StringLinker::new(), None, &[]);
         assert!(!card.plain_text().contains("고정 데미지"));
+    }
+
+    /// 자기 참조(`#[내ID]속성`)는 원본처럼 **지금 레벨**의 값을 쓴다.
+    #[test]
+    fn self_reference_uses_the_current_level() {
+        use crate::chara::Skill;
+        use crate::string_linker::SkillText;
+        use crate::summary::{ResolvedProperty, SkillPropertySource};
+
+        // 참조 스킬을 풀지 않는 해석기(자기 참조는 이 해석기 없이도 풀려야 한다).
+        struct Never;
+        impl SkillPropertySource for Never {
+            fn resolve(&self, _level: i32, _name: &str) -> Option<ResolvedProperty> {
+                None
+            }
+        }
+
+        let mut skill = Skill {
+            id: 1_001_002,
+            ..Skill::default()
+        };
+        skill.common.insert("maxLevel".to_owned(), "10".to_owned());
+        skill.common.insert("x".to_owned(), "2".to_owned());
+        for level in 1..=10 {
+            let value = if level == 10 { 7 } else { 2 };
+            skill
+                .level_common
+                .push([("x".to_owned(), value.to_string())].into_iter().collect());
+        }
+        let text = SkillText {
+            name: "자기 참조".to_owned(),
+            h: vec!["공격력 #[1001002]x 증가".to_owned()],
+            ..SkillText::default()
+        };
+        let card = super::skill_card_with_cross(
+            &skill,
+            Some(&text),
+            10,
+            &StringLinker::new(),
+            Some(&Never),
+        );
+        let plain = card.plain_text();
+        assert!(
+            plain.contains("공격력 7 증가"),
+            "자기 참조가 지금 레벨로 계산되지 않았다:\n{plain}"
+        );
     }
 }
