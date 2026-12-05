@@ -30,6 +30,13 @@
 //! * **미니맵**: [`render_minimap`]이 캔버스와 카메라 사각형을 한 장으로 합성한다.
 //! * **`screenMode`**: 비트 2(1024×768)를 실제 화면 크기로 판정한다(원본 `IsBackVisible`).
 //!
+//! # Slice 3에서 더한 것
+//!
+//! * **생명체 자세**: `MapViewOptions::life_poses`(`life` 인덱스 → 위치·뒤집기·애니메이션)가 있으면
+//!   그 자리에 `stand`/`move`/`jump` 그림을 그린다(없으면 `fly`→`stand` 순으로 물러난다).
+//! * **스킬·아바타 미리보기**: `MapViewOptions::previews`를 맨 위에 그린다(MAP-13).
+//! * **사다리 디버그**: `show_ladders`가 사다리·줄을 선으로 보여 준다.
+//!
 //! # 아직 없는 것
 //!
 //! 스파인, 물·조명 셰이더, 실제 파티클 시스템(MAP-06/05/12 — Slice 4).
@@ -39,7 +46,7 @@ use std::sync::Arc;
 
 use wcr_core::Color;
 use wcr_core::map::{
-    Back, Life, LifeKind, MapData, MapRect, MiniMapInfo, Obj, ObjMotion, Tile, TileMode,
+    Back, Life, LifeKind, LifePose, MapData, MapRect, MiniMapInfo, Obj, ObjMotion, Tile, TileMode,
 };
 
 use crate::painter::RasterImage;
@@ -404,6 +411,37 @@ impl MapCamera {
     }
 }
 
+/// 맵 위에 얹는 미리보기 그림(스킬 이펙트·아바타 등, MAP-13).
+///
+/// 렌더는 키를 해석하지 않는다 — 앱이 고른 키를 그대로 물어본다([`SpriteSource::frame`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewPlacement {
+    /// 월드 x(그림 기준점이 온다).
+    pub x: i32,
+    /// 월드 y.
+    pub y: i32,
+    /// 스프라이트 키(`Skill/...`, `Mob/...` 등).
+    pub key: String,
+    /// 좌우 뒤집기.
+    pub flip: bool,
+    /// 투명도(0~255).
+    pub alpha: u8,
+}
+
+impl PreviewPlacement {
+    /// 그림 하나를 배치한다(불투명, 뒤집지 않음).
+    #[must_use]
+    pub fn new(key: impl Into<String>, x: i32, y: i32) -> Self {
+        Self {
+            x,
+            y,
+            key: key.into(),
+            flip: false,
+            alpha: 255,
+        }
+    }
+}
+
 /// 무엇을 그릴지.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapViewOptions {
@@ -433,6 +471,8 @@ pub struct MapViewOptions {
     pub show_portals: bool,
     /// 발판 선(디버그).
     pub show_footholds: bool,
+    /// 사다리·줄(디버그 — 원본은 게임 클라이언트가 그린다).
+    pub show_ladders: bool,
     /// 지도 경계 사각형(디버그).
     pub show_bounds: bool,
     /// 배경색(기본 투명 — 앱이 어두운 배경 위에 얹는다).
@@ -445,6 +485,10 @@ pub struct MapViewOptions {
     pub screen: Option<(u32, u32)>,
     /// 애니메이션 시각(ms).
     pub time_ms: u32,
+    /// 몹·NPC 자세(`life` 인덱스 → 위치·그림). 비어 있으면 맵 데이터의 `x`/`y`와 `stand`다.
+    pub life_poses: BTreeMap<u32, LifePose>,
+    /// 스킬·아바타 미리보기(맨 위에 그린다, MAP-13).
+    pub previews: Vec<PreviewPlacement>,
 }
 
 impl Default for MapViewOptions {
@@ -463,6 +507,7 @@ impl Default for MapViewOptions {
             show_minimap: true,
             show_portals: false,
             show_footholds: false,
+            show_ladders: false,
             show_bounds: false,
             background: Color {
                 r: 0,
@@ -473,6 +518,8 @@ impl Default for MapViewOptions {
             display_mode: 0,
             screen: None,
             time_ms: 0,
+            life_poses: BTreeMap::new(),
+            previews: Vec::new(),
         }
     }
 }
@@ -500,6 +547,8 @@ pub struct MapViewStats {
     pub portals: usize,
     /// 발판 선 수.
     pub footholds: usize,
+    /// 사다리·줄 선 수.
+    pub ladders: usize,
     /// 화면 밖이라 건너뛴 항목 수.
     pub culled: usize,
     /// 스프라이트를 찾지 못한 항목 수.
@@ -518,6 +567,8 @@ pub struct MapViewStats {
     pub particles: usize,
     /// 그린 조명 표식 수.
     pub lights: usize,
+    /// 그린 미리보기(스킬·아바타) 수.
+    pub previews: usize,
 }
 
 /// 맵을 그린다.
@@ -644,6 +695,8 @@ impl FramePainter<'_> {
         }
         // 원본 `Effect` 컨테이너 — Slice 2는 위치 표식만 그린다(실제 시스템은 MAP-06/05).
         self.draw_effects(data, options);
+        // 스킬·아바타 미리보기(원본 `Fly.Skill`/`DraggableItem`) — 맵 위에 가장 나중에 얹는다.
+        self.draw_previews(sprites, options);
         if options.show_footholds {
             for group in &data.footholds {
                 for foothold in &group.footholds {
@@ -667,6 +720,29 @@ impl FramePainter<'_> {
                     );
                     self.stats.footholds += 1;
                 }
+            }
+        }
+        if options.show_ladders {
+            for rope in &data.ladder_ropes {
+                let (x, y1) = self
+                    .camera
+                    .world_to_screen(rope.x as f32, rope.top() as f32);
+                let (_, y2) = self
+                    .camera
+                    .world_to_screen(rope.x as f32, rope.bottom() as f32);
+                self.frame.draw_line(
+                    x.round() as i32,
+                    y1.round() as i32,
+                    x.round() as i32,
+                    y2.round() as i32,
+                    Color {
+                        r: 120,
+                        g: 200,
+                        b: 255,
+                        a: 220,
+                    },
+                );
+                self.stats.ladders += 1;
             }
         }
         if options.show_portals {
@@ -885,9 +961,23 @@ impl FramePainter<'_> {
             if !visible {
                 continue;
             }
-            let sprite = life
-                .sprite_key()
-                .and_then(|key| self.fetch(&key, sprites, options.time_ms));
+            // 자세가 있으면 그 위치·그림을, 없으면 맵 데이터의 `x`/`y`와 `stand`를 쓴다(Slice 2 동작).
+            let sprite = match options.life_poses.get(&life.index) {
+                Some(pose) => {
+                    let mut keys = life.sprite_keys_for(pose.animation);
+                    // 상태 그림이 하나도 없으면 `stand`로 물러난다(원본은 애니메이션 목록으로
+                    // 움직임 자체를 막지만, 우리 컨트롤러는 그림 목록을 읽지 않는다).
+                    if let Some(key) = life.sprite_key()
+                        && !keys.contains(&key)
+                    {
+                        keys.push(key);
+                    }
+                    self.fetch_any(&keys, sprites, options.time_ms)
+                }
+                None => life
+                    .sprite_key()
+                    .and_then(|key| self.fetch(&key, sprites, options.time_ms)),
+            };
             items.push((life, sprite));
         }
         items.sort_by_key(|(life, sprite)| (sprite.as_ref().map(|s| s.z).unwrap_or(0), life.index));
@@ -895,13 +985,20 @@ impl FramePainter<'_> {
             let Some(sprite) = sprite else {
                 continue;
             };
-            let (x, y) = self.camera.world_to_screen(life.x as f32, life.y as f32);
-            let (left, top) = self.sprite_topleft(x, y, &sprite, life.flip);
+            let pose = options.life_poses.get(&life.index);
+            let ((x, y), flip) = match pose {
+                Some(pose) => (self.camera.world_to_screen(pose.x, pose.y), pose.flip),
+                None => (
+                    self.camera.world_to_screen(life.x as f32, life.y as f32),
+                    life.flip,
+                ),
+            };
+            let (left, top) = self.sprite_topleft(x, y, &sprite, flip);
             if !self.sprite_visible(left, top, &sprite) {
                 self.stats.culled += 1;
                 continue;
             }
-            self.blit(&sprite, left, top, life.flip, 255);
+            self.blit(&sprite, left, top, flip, 255);
             match life.kind {
                 LifeKind::Mob => self.stats.mobs += 1,
                 LifeKind::Npc => self.stats.npcs += 1,
@@ -1056,6 +1153,52 @@ impl FramePainter<'_> {
                 }
                 None
             }
+        }
+    }
+
+    /// 후보 키를 차례로 물어보고 처음 오는 그림을 쓴다(원본 `Prefer`). 모두 없으면 **첫 키만**
+    /// `missing`에 남긴다(대체 그림을 시도했다고 통계가 부풀지 않게).
+    fn fetch_any(
+        &mut self,
+        keys: &[String],
+        sprites: &mut dyn SpriteSource,
+        time_ms: u32,
+    ) -> Option<SpriteFrame> {
+        for key in keys {
+            if let Some(sprite) = sprites.frame(key, time_ms) {
+                return Some(sprite);
+            }
+        }
+        if let Some(key) = keys.first() {
+            self.stats.missing += 1;
+            if self.stats.missing_keys.len() < 8
+                && !self.stats.missing_keys.iter().any(|seen| seen == key)
+            {
+                self.stats.missing_keys.push(key.clone());
+            }
+        }
+        None
+    }
+
+    /// 스킬·아바타 미리보기(원본 `SkillItem`/`DraggableItem`의 화면 표시).
+    ///
+    /// 원본은 `Fly.Skill` 컨테이너에 넣어 층·앞배경 뒤에 그리지만, 드래그하며 놓는 테스트
+    /// 그림이라 맨 위(디버그 표식 앞)에 얹는 쪽이 보기 쉽다.
+    fn draw_previews(&mut self, sprites: &mut dyn SpriteSource, options: &MapViewOptions) {
+        for preview in &options.previews {
+            let Some(sprite) = self.fetch(&preview.key, sprites, options.time_ms) else {
+                continue;
+            };
+            let (x, y) = self
+                .camera
+                .world_to_screen(preview.x as f32, preview.y as f32);
+            let (left, top) = self.sprite_topleft(x, y, &sprite, preview.flip);
+            if !self.sprite_visible(left, top, &sprite) {
+                self.stats.culled += 1;
+                continue;
+            }
+            self.blit(&sprite, left, top, preview.flip, preview.alpha);
+            self.stats.previews += 1;
         }
     }
 
@@ -2169,13 +2312,13 @@ mod slice2_tests {
 
     use wcr_core::Color;
     use wcr_core::map::{
-        Back, Layer, Life, LifeKind, Light2D, MapData, MapLight, MapRect, MiniMapInfo, Obj,
-        ObjMotion, ObjMoveNode, Particle, ParticlePlacement, Reactor, Tile,
+        Back, Layer, Life, LifeAnimation, LifeKind, LifePose, Light2D, MapData, MapLight, MapRect,
+        MiniMapInfo, Obj, ObjMotion, ObjMoveNode, Particle, ParticlePlacement, Reactor, Tile,
     };
 
     use super::{
-        MapCamera, MapViewOptions, MinimapOptions, SpriteFrame, SpriteSequence, SpriteSource,
-        render_map, render_minimap,
+        MapCamera, MapViewOptions, MinimapOptions, PreviewPlacement, SpriteFrame, SpriteSequence,
+        SpriteSource, render_map, render_minimap,
     };
     use crate::painter::RasterImage;
 
@@ -2692,6 +2835,76 @@ mod slice2_tests {
         assert_ne!(image.pixel(20, 17), Some([0, 0, 0, 0]));
         assert_eq!(image.pixel(20, 20), Some([0, 0, 0, 0]));
         assert_ne!(image.pixel(50, 47), Some([0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn life_pose_moves_sprite_and_uses_animation_key() {
+        let mut map = empty_map();
+        map.life.push(Life {
+            index: 0,
+            kind: LifeKind::Mob,
+            id: 100_100,
+            x: 10,
+            y: 10,
+            ..Life::default()
+        });
+        let mut sprites = Scripted::default();
+        sprites.add("Mob/0100100.img/stand/0", [0, 0, 220, 255], (2, 2));
+        sprites.add("Mob/0100100.img/move/0", [220, 0, 0, 255], (2, 2));
+        let camera = MapCamera::new((50.0, 50.0), 1.0, 100, 100, MapRect::new(0, 0, 100, 100));
+
+        // 자세가 없으면 맵 데이터 위치의 `stand` 그림(Slice 2 동작).
+        let (image, stats) = render_map(&map, &camera, &mut sprites, &MapViewOptions::default());
+        assert_eq!(image.pixel(10, 10), Some([0, 0, 220, 255]));
+        assert_eq!(stats.mobs, 1);
+
+        // 자세가 있으면 그 위치·그림(`move`)으로 그린다.
+        let mut options = MapViewOptions::default();
+        options.life_poses.insert(
+            0,
+            LifePose {
+                x: 40.0,
+                y: 40.0,
+                flip: false,
+                animation: LifeAnimation::Move,
+            },
+        );
+        let (image, stats) = render_map(&map, &camera, &mut sprites, &options);
+        assert_eq!(
+            image.pixel(10, 10),
+            Some([0, 0, 0, 0]),
+            "예전 위치에 남았다"
+        );
+        assert_eq!(image.pixel(40, 40), Some([220, 0, 0, 255]));
+        assert_eq!(stats.mobs, 1);
+        assert_eq!(stats.missing, 0);
+    }
+
+    #[test]
+    fn preview_is_drawn_on_top_and_counted() {
+        let mut map = empty_map();
+        map.layers[0].tile_set = Some("ts".to_owned());
+        map.layers[0].tiles.push(tile_at(48, 48));
+        let mut sprites = Scripted::default();
+        sprites.add("Map/Tile/ts.img/bsc/0", [10, 10, 10, 255], (10, 10));
+        sprites.add("Skill/50000.img/summon/0", [0, 220, 0, 255], (4, 4));
+        let camera = MapCamera::new((50.0, 50.0), 1.0, 100, 100, MapRect::new(0, 0, 100, 100));
+        let mut options = MapViewOptions::default();
+        options
+            .previews
+            .push(PreviewPlacement::new("Skill/50000.img/summon/0", 50, 50));
+        let (image, stats) = render_map(&map, &camera, &mut sprites, &options);
+        assert_eq!(image.pixel(50, 50), Some([0, 220, 0, 255]));
+        assert_eq!(stats.previews, 1);
+
+        // 없는 키는 `missing`에 남고 그려지지 않는다.
+        options
+            .previews
+            .push(PreviewPlacement::new("Skill/none.img/0", 20, 20));
+        let (image, stats) = render_map(&map, &camera, &mut sprites, &options);
+        assert_eq!(stats.previews, 1);
+        assert_eq!(stats.missing, 1);
+        assert_eq!(image.pixel(20, 20), Some([0, 0, 0, 0]));
     }
 
     #[test]
