@@ -483,7 +483,7 @@ mod tests {
     fn max_index_part_keeps_its_description() {
         let mut node = setitem_node();
         let mut item_ids = WzNode::directory("ItemID");
-        let mut mixed = WzNode::directory(&i32::MAX.to_string());
+        let mut mixed = WzNode::directory(i32::MAX.to_string());
         mixed.push(WzNode::string("representName", "빨간 모자"));
         mixed.push(WzNode::string("typeName", "모자"));
         mixed.push(WzNode::int("0", 1_002_000));
