@@ -262,6 +262,33 @@ fn batch_tab_widgets_are_labelled() {
     }
 }
 
+/// 취소·`max_items` 상한으로 멈춘 작업은 전량 처리한 것처럼 보이면 안 된다(Minor 2).
+#[test]
+fn batch_tab_reports_processed_not_total_when_the_run_stopped_early() {
+    let (mut state, _fixture) = gear_pair_state();
+    state.batch.progress = (1, 3, 1, 0);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::batch::show(ui, state),
+            state,
+        );
+    harness.run();
+    assert!(
+        harness
+            .query_by_label("마지막 작업: 처리 1/3 · 저장 1 · 오류 0")
+            .is_some(),
+        "완료 문구가 실제 처리 수를 쓰지 않는다"
+    );
+    assert!(
+        harness
+            .query_by_label("마지막 작업: 처리 3/3 · 저장 1 · 오류 0")
+            .is_none(),
+        "남은 이미지를 처리한 것처럼 보인다"
+    );
+}
+
 #[test]
 fn catalog_locates_items_inside_category_images_and_skills_inside_skill_images() {
     // 아이템 배포 구조: `0200.img/02000000`(분류 이미지 안쪽 노드).
