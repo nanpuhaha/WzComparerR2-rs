@@ -181,6 +181,36 @@ real_wz_map -- --ignored`. 새 테스트: `wcr-core` 발판 그래프 7건·AI 8
   거짓)인데 `<=`로 넓게 판정하고 주석도 반대로 적혀 있었다. 원본과 같게 고쳤다(여백 20을 두는
   호출부라 궤적·골든은 불변).
 
+**2차 교차 리뷰(`head 24b0e04`, 2026-12-05) 뒤 수정**:
+
+* **축소 전체 맵 캡처의 카메라 중심(Major)** — 16M 픽셀을 넘는 맵은 `zoom < 1.0`으로 한 장에
+  줄여 그리는데, 블록 카메라 중심을 `world.left + left + width/2`(출력 픽셀)로 계산해 월드 중심이
+  아니게 됐다(8000×3000에서 중심이 `(4000,1500)` 대신 `(3344,1254)`, 오른쪽·아래가 잘리고
+  왼쪽·위에 검은 여백). 화면 픽셀을 배율로 나눈 `(left + width/2) / zoom`으로 환산해 고쳤다
+  (`zoom == 1.0`이면 이전과 같은 값 — 골든 불변). 회귀 테스트: `tests/maprender_slice3.rs::
+  downscaled_full_map_capture_keeps_the_world_center`(8000×3000 합성 맵, 수정 전 왼쪽 위 마커가
+  `(548,205)`로 밀리고 오른쪽 아래 마커가 그림 밖으로 사라져 실패).
+* **`init_move_x_limit`의 뒤집힌 이동 범위(Major)** — `else if`로 묶여 있어 `rx0 > rx1`(경사 발판)이나
+  `rx1 < available.left` 데이터에서 `min_x > max_x`가 남았고, 궤적 판정의 `f32::clamp(min_x, max_x)`가
+  `min <= max` 단언으로 패닉했다. 두 한계를 **각각** 기준 위치를 포함하게 넓히고(`min_x.min(base.0)`,
+  `max_x.max(base.0)`), `has_possible_foothold`의 `clamp`도 넘친 경우 순서를 바로잡아 라이브러리가
+  어떤 데이터에서도 패닉하지 않게 했다. 회귀 테스트: `wcr-core` `sloped_foothold_with_inverted_rx_…`,
+  `rx_below_map_bounds_…`, `jump_trajectory_with_inverted_limits_does_not_panic`(수정 전 각각
+  `60.0..50.0`, `0.0..-50.0`으로 범위가 뒤집히고 `min > max, or either was NaN`으로 패닉).
+* **점프·낙하 보조 상태 미초기화(Minor)** — `pos_guard`/NaN 복구로 시작 위치에 돌아갈 때
+  `down_jump_start_y`·`down_jump_foothold`·`fall_start_foothold`·`last_vertical_wall`·`jump_start_index`가
+  남았다. 특히 `down_jump_start_y`가 `Some`이면 `move_on_ground`가 매 프레임 조기 반환해 영구 정지
+  한다. `reset_auxiliary_state()`로 두 경로 모두 비운다(테스트 2건).
+* **맵 전환·미리보기 삭제의 잔류 상태(Minor)** — 같은 문서에서 맵을 바꿀 때는 `load_map`이
+  `MapRenderState::clear`를 먼저 부르므로 미리보기·끌기·시뮬레이션 시간이 함께 비워진다(그 동작을
+  `switching_maps_clears_preview_and_simulation_state`로 고정). `preview_at_screen`은 지난 합성의
+  `preview_rects` 인덱스가 지금 목록 밖이면 무시하고, `미리보기 모두 지우기`는
+  `MapRenderState::clear_previews`로 끌기·사각형까지 함께 비운다. `clear()`의 중복 대입
+  (`sim_accumulator_ms = 0.0` 두 번)도 제거.
+* **`FootholdGraph` 개체별 복제(Minor)** — NPC까지 컨트롤러마다 그래프를 통째로 `clone()`했다.
+  `LifeController::new`가 `Arc<FootholdGraph>`를 받고 `LifeSimulation::from_map`이 맵당 하나를
+  만들어 공유한다(`simulation_shares_one_foothold_graph`).
+
 ## 미해결 결정 (feature-map §10)
 
 * [ ] 설정 파일을 기존 INI와 호환할 것인가
