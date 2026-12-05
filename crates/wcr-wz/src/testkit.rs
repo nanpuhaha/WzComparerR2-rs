@@ -216,6 +216,62 @@ fn build_gear_image() -> Vec<u8> {
     builder.finish()
 }
 
+/// EasyComparer 테스트용 **두 버전** 장비 WZ — 같은 분류의 장비 두 개.
+///
+/// * `01002000.img` — `incSTR 3`, `incPAD 7`, `tuc 7`
+/// * `01002010.img` — `incSTR 5`, `incPAD 9`, `tuc 6` (같은 ID 대역·다른 수치)
+///
+/// 한 문서 안에서 A/B를 골라 차이를 만들 수 있다(EasyComparer UI 테스트).
+#[must_use]
+pub fn sample_gear_pair_wz_bytes() -> Vec<u8> {
+    let old = build_gear_stats_image(3, 7, 7);
+    let new = build_gear_stats_image(5, 9, 6);
+    let entries = vec![
+        Spec::Image {
+            name: "01002000.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &old,
+        },
+        Spec::Image {
+            name: "01002010.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &new,
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_gear_stats_image(inc_str: i32, inc_pad: i32, tuc: i32) -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("reqLevel", ImgValue::Int(10)),
+                ("reqSTR", ImgValue::Int(20)),
+                ("incSTR", ImgValue::Int(inc_str)),
+                ("incPAD", ImgValue::Int(inc_pad)),
+                ("tuc", ImgValue::Int(tuc)),
+                (
+                    "iconRaw",
+                    ImgValue::Canvas {
+                        width: 2,
+                        height: 2,
+                        format: 2,
+                        scale: 0,
+                        pages: 0,
+                        pixels: &ITEM_ICON_PIXELS,
+                    },
+                ),
+            ]),
+        ),
+        ("sample", ImgValue::Int(1)),
+    ]);
+    builder.finish()
+}
+
 /// 실제 `Character.wz`처럼 아이콘을 `_Canvas` 세트로 넘긴(`_outlink`) 장비 이미지.
 ///
 /// `info/iconRaw`는 1×1 자리표시자 + `_outlink = "Character/Cap/_Canvas/01002002.img/info/iconRaw"`.
@@ -674,6 +730,46 @@ fn build_mob_tooltip_image() -> Vec<u8> {
     builder.finish()
 }
 
+/// `info/link`가 있는 몹 픽스처 — 그림은 **연결된 몹**에만 있다.
+///
+/// * `0100100.img` — `info/level 10`, `info/link 0100200`, 그림 없음
+/// * `0100200.img` — `info/level 12`, `stand/0` 캔버스
+///
+/// 원본 `Mob.CreateFromNode`는 `link`의 그림을 쓰므로 카드에 그림이 나와야 한다.
+#[must_use]
+pub fn sample_mob_link_wz_bytes() -> Vec<u8> {
+    let link_only = build_mob_link_only_image();
+    let target = build_mob_tooltip_image();
+    let entries = vec![
+        Spec::Image {
+            name: "0100100.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &link_only,
+        },
+        Spec::Image {
+            name: "0100200.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &target,
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_mob_link_only_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "info",
+        ImgValue::Object(vec![
+            ("level", ImgValue::Int(10)),
+            ("maxHP", ImgValue::Int(100)),
+            ("link", ImgValue::Int(100200)),
+        ]),
+    )]);
+    builder.finish()
+}
+
 /// CharaSim Slice 2 NPC WZ — 실제 `Npc.wz` 모양(`Npc/0200000.img`)이다.
 #[must_use]
 pub fn sample_npc_wz_bytes() -> Vec<u8> {
@@ -761,6 +857,104 @@ fn build_skill_tooltip_image() -> Vec<u8> {
         ("type", ImgValue::Int(1)),
     ]);
     builder.finish()
+}
+
+/// 교차 스킬 참조(`#[스킬ID]속성`) 픽스처 — `Skill/100.img`에 두 스킬.
+///
+/// * `1001002` — `common/x = 5` (참조 대상)
+/// * `1001003` — 참조하는 스킬(문자열 요약문이 `#[1001002]x`를 쓴다)
+#[must_use]
+pub fn sample_skill_cross_wz_bytes() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "skill",
+            ImgValue::Object(vec![
+                (
+                    "1001002",
+                    ImgValue::Object(vec![
+                        (
+                            "common",
+                            ImgValue::Object(vec![
+                                ("maxLevel", ImgValue::Int(10)),
+                                ("x", ImgValue::Int(5)),
+                            ]),
+                        ),
+                        (
+                            "icon",
+                            ImgValue::Canvas {
+                                width: 2,
+                                height: 2,
+                                format: 2,
+                                scale: 0,
+                                pages: 0,
+                                pixels: &ITEM_ICON_PIXELS,
+                            },
+                        ),
+                    ]),
+                ),
+                (
+                    "1001003",
+                    ImgValue::Object(vec![
+                        (
+                            "common",
+                            ImgValue::Object(vec![("maxLevel", ImgValue::Int(10))]),
+                        ),
+                        (
+                            "icon",
+                            ImgValue::Canvas {
+                                width: 2,
+                                height: 2,
+                                format: 2,
+                                scale: 0,
+                                pages: 0,
+                                pixels: &ITEM_ICON_PIXELS,
+                            },
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+        ("type", ImgValue::Int(1)),
+    ]);
+    let image = builder.finish();
+    let entries = vec![Spec::Image {
+        name: "100.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+/// [`sample_skill_cross_wz_bytes`]의 `String.wz` — `Skill.img` 두 항목.
+#[must_use]
+pub fn sample_string_skill_cross_wz_bytes() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "1001002",
+            ImgValue::Object(vec![
+                ("name", ImgValue::String("기준 스킬")),
+                ("h", ImgValue::String("값 #x")),
+            ]),
+        ),
+        (
+            "1001003",
+            ImgValue::Object(vec![
+                ("name", ImgValue::String("참조 스킬")),
+                ("h", ImgValue::String("공격력 #[1001002]x 증가")),
+            ]),
+        ),
+    ]);
+    let image = builder.finish();
+    let entries = vec![Spec::Image {
+        name: "Skill.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
 
 /// CharaSim Slice 2 세트 WZ — 실제 모양(`Etc.wz`의 `SetItemInfo.img`)이다.
