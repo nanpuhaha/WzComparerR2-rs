@@ -432,13 +432,13 @@ mod tests {
 
     /// 임시 폴더에 트리를 만든다.
     fn tree(tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // 시각만으로는 병렬 테스트가 같은 폴더를 받아 서로의 픽스처를 지울 수 있다(맥 해상도 ~1µs).
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "wcr-dialog-{tag}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_nanos())
-                .unwrap_or_default()
+            COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(root.join("Data")).expect("하위 폴더");
         std::fs::write(root.join("String.wz"), b"wz").expect("wz");

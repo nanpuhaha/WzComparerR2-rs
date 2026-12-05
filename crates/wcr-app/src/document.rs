@@ -728,13 +728,16 @@ mod tests {
     use wcr_wz::testkit;
 
     fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // 시각(나노초)만으로는 병렬로 도는 테스트들이 같은 값을 받을 수 있다(맥 시계 해상도가
+        // ~1µs라 `cargo test` 스레드 둘이 같은 눈금에 걸린다). 그때는 같은 폴더를 함께 쓰다
+        // 한쪽의 `remove_dir_all`이 다른 쪽 픽스처를 지워 `0바이트` 파일이 된다(CI 실패).
+        // 프로세스 안에서 절대 겹치지 않게 카운터를 섞는다.
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "wcr-app-doc-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_nanos())
-                .unwrap_or_default()
+            COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join(name);
