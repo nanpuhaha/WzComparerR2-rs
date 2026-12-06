@@ -31,6 +31,12 @@ use wcr_wz::WzNode;
 use super::{int_of, text_of};
 use crate::map::SpriteRef;
 
+/// 이미터 하나가 동시에 살릴 수 있는 파티클 수 상한.
+///
+/// 손상된 `max_particle_count`·`totalParticle`(예: `1e9`, `Inf`)이 그대로 오면 첫 스텝에서
+/// 메모리가 터진다. 원본 데이터의 실제 상한(수백~수천)보다 넉넉한 값을 둔다.
+pub const MAX_PARTICLES_PER_EMITTER: usize = 4096;
+
 /// 고전 파티클의 혼합 함수(원본 `ParticleBlendFunc`, D3D11 값).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BlendFunc {
@@ -501,7 +507,9 @@ impl ParticleDesc {
 
 fn read_legacy(node: &WzNode) -> LegacyDesc {
     let mut desc = LegacyDesc {
-        texture: node.find("texture").and_then(sprite_ref),
+        texture: node
+            .find("texture")
+            .and_then(|node| sprite_ref_at(node, "texture")),
         ..LegacyDesc::default()
     };
     for child in &node.children {
@@ -574,22 +582,35 @@ fn read_modular(node: &WzNode) -> Result<ModularDesc, String> {
     let initializers = read_modules(node.find("init_modules"), shared);
     let updaters = read_modules(node.find("update_modules"), shared);
     let mut material = ParticleMaterial {
-        texture: node.find("texture").and_then(sprite_ref),
+        texture: node
+            .find("texture")
+            .and_then(|node| sprite_ref_at(node, "texture")),
         blend_src: BlendFunc::from_code(int_of(node.find("blend_src")).unwrap_or(5)),
-        blend_dst: BlendFunc::from_code(int_of(node.find("blend_dst")).unwrap_or(1)),
+        // 기본은 표준 알파 혼합(SrcAlpha/InvSrcAlpha)이다. 1(`Zero`)을 쓰면 그리지 않는 것과 같다.
+        blend_dst: BlendFunc::from_code(int_of(node.find("blend_dst")).unwrap_or(6)),
         modules: read_modules(node.find("output_modules"), shared),
     };
     // `renderers/0`이 있으면 그쪽 텍스처·혼합이 우선이다(원본 `ReadParticleMaterial`).
+    // 없는 값은 부모 값을 그대로 둔다(예전에는 `renderers/0`이 늘 덮어써 부모 설정을 잃었다).
     if let Some(renderer) = node
         .find("renderers")
         .and_then(|renderers| renderers.children.first())
     {
-        if let Some(texture) = renderer.find("texture").and_then(sprite_ref) {
+        if let Some(texture) = renderer
+            .find("texture")
+            .and_then(|node| sprite_ref_at(node, "renderers/0/texture"))
+        {
             material.texture = Some(texture);
         }
-        material.blend_src = BlendFunc::from_code(int_of(renderer.find("blend_src")).unwrap_or(5));
-        material.blend_dst = BlendFunc::from_code(int_of(renderer.find("blend_dst")).unwrap_or(1));
-        material.modules = read_modules(renderer.find("output_modules"), shared);
+        if let Some(code) = int_of(renderer.find("blend_src")) {
+            material.blend_src = BlendFunc::from_code(code);
+        }
+        if let Some(code) = int_of(renderer.find("blend_dst")) {
+            material.blend_dst = BlendFunc::from_code(code);
+        }
+        if renderer.find("output_modules").is_some() {
+            material.modules = read_modules(renderer.find("output_modules"), shared);
+        }
     }
     let longest = float_of(node.find("longest_lifetime"));
     let mut desc = ModularDesc {
@@ -750,12 +771,16 @@ impl ParticleRandom {
         min + (max - min) * self.next_f32()
     }
 
-    /// 원본 `NextVar(value, var)` — `value ± var`.
+    /// 원본 `NextVar(value, var)` — `value ± var`. 음수·비유한 분산은 0으로 본다.
     #[must_use]
     pub fn var(&mut self, value: f32, variance: f32) -> f32 {
-        if variance == 0.0 {
+        if !value.is_finite() {
+            return 0.0;
+        }
+        if !variance.is_finite() || variance == 0.0 {
             return value;
         }
+        let variance = variance.abs();
         self.range(value - variance, value + variance)
     }
 
@@ -777,6 +802,9 @@ impl ParticleRandom {
 struct LiveParticle {
     x: f32,
     y: f32,
+    /// 이미터 원점(방사 가속 기준).
+    origin_x: f32,
+    origin_y: f32,
     dir_x: f32,
     dir_y: f32,
     angle: f32,
@@ -795,6 +823,8 @@ struct LiveParticle {
     alpha_points: Vec<([f32; 2], [f32; 2])>,
     texture: SpriteRef,
     additive: bool,
+    /// 이 파티클만의 난수 하나 — 매 프레임 다시 뽑지 않도록 저장한다(떨림 방지).
+    sample_seed: f32,
 }
 
 /// 고전 이미터 하나(배치 = 그룹).
@@ -816,6 +846,8 @@ struct ModularEmitter {
     particles: Vec<LiveParticle>,
     offset_x: f32,
     offset_y: f32,
+    /// `start_hidden` 배치인가 — 숨김 배치는 발생하지 않는다.
+    active: bool,
 }
 
 /// 파티클 시스템 하나(맵의 파티클 배치 하나에 대응).
@@ -826,29 +858,27 @@ pub struct ParticleSystem {
     legacy_groups: Vec<LegacyGroup>,
     modular: Vec<ModularEmitter>,
     legacy_particles: Vec<LiveParticle>,
-    despawned: bool,
+    prewarmed: bool,
 }
 
 impl ParticleSystem {
-    /// 설명과 시드로 만든다.
+    /// 설명과 시드로 만든다. 이미터는 [`Self::add_placement`]에서 배치마다 만든다.
     #[must_use]
     pub fn new(desc: ParticleDesc, seed: u64) -> Self {
-        let mut random = ParticleRandom::new(seed);
-        let mut modular = Vec::new();
-        collect_emitters(&desc, None, &mut random, &mut modular);
-        let mut system = Self {
+        Self {
             desc,
-            random,
+            random: ParticleRandom::new(seed),
             legacy_groups: Vec::new(),
-            modular,
+            modular: Vec::new(),
             legacy_particles: Vec::new(),
-            despawned: false,
-        };
-        system.prewarm();
-        system
+            prewarmed: false,
+        }
     }
 
     /// 배치 하나를 더한다(고전 방식은 그룹, 모듈 방식은 이미터 오프셋).
+    ///
+    /// 같은 시스템에 여러 번 부르면 배치마다 이미터 한 벌이 생긴다. `start_hidden` 배치는
+    /// 만들어 두되 발생시키지 않는다.
     pub fn add_placement(&mut self, x: f32, y: f32, start_hidden: bool) {
         match &self.desc {
             ParticleDesc::Legacy(_) => {
@@ -861,16 +891,13 @@ impl ParticleSystem {
                 });
             }
             _ => {
-                for emitter in &mut self.modular {
-                    if emitter.offset_x == 0.0 && emitter.offset_y == 0.0 {
-                        emitter.offset_x = x;
-                        emitter.offset_y = y;
-                    }
+                let mut emitters = Vec::new();
+                collect_emitters(&self.desc, Some((x, y)), &mut self.random, &mut emitters);
+                for emitter in &mut emitters {
+                    emitter.active = !start_hidden;
                 }
+                self.modular.extend(emitters);
             }
-        }
-        if start_hidden {
-            self.despawned = true;
         }
     }
 
@@ -895,6 +922,10 @@ impl ParticleSystem {
     pub fn step(&mut self, dt_seconds: f32) {
         if !dt_seconds.is_finite() || dt_seconds <= 0.0 {
             return;
+        }
+        if !self.prewarmed {
+            self.prewarm();
+            self.prewarmed = true;
         }
         let dt = dt_seconds.min(0.25);
         self.step_legacy(dt);
@@ -933,22 +964,27 @@ impl ParticleSystem {
     }
 
     fn prewarm(&mut self) {
-        let mut longest = 0.0_f32;
-        for emitter in &self.modular {
-            if emitter.desc.prewarm {
-                longest = longest
-                    .max(emitter.desc.prewarm_time)
-                    .max(emitter.desc.emitter_life);
-            }
-        }
-        if longest <= 0.0 {
-            return;
-        }
+        let Self {
+            modular, random, ..
+        } = self;
         let step = 1.0 / 30.0;
-        let mut elapsed = 0.0;
-        while elapsed < longest && elapsed < 10.0 {
-            self.step_modular(step);
-            elapsed += step;
+        for emitter in modular.iter_mut() {
+            if !emitter.desc.prewarm || !emitter.active {
+                continue;
+            }
+            let longest = emitter
+                .desc
+                .prewarm_time
+                .max(emitter.desc.emitter_life)
+                .min(10.0);
+            if !longest.is_finite() || longest <= 0.0 {
+                continue;
+            }
+            let mut elapsed = 0.0;
+            while elapsed < longest {
+                step_emitter(emitter, step, random);
+                elapsed += step;
+            }
         }
     }
 
@@ -961,25 +997,33 @@ impl ParticleSystem {
             None => return,
         };
         let additive = desc.blend_src.is_additive(desc.blend_dst);
+        let total = desc.total_particle.max(0) as f32;
         let rate = if desc.duration > 0.0 {
-            f32::from(i16::try_from(desc.total_particle).unwrap_or(0)) / desc.duration.min(1.0)
+            total / desc.duration.min(1.0)
         } else {
-            let life = desc.life.max(1.0);
-            f32::from(i16::try_from(desc.total_particle).unwrap_or(0)) / life
+            total / desc.life.max(1.0)
         };
-        let max_particles = desc.total_particle.max(0) as usize;
+        // 손상된 값(`Inf`·`NaN`·음수)이 누적 루프를 무한히 돌지 않도록 막는다.
+        let rate = if rate.is_finite() {
+            rate.clamp(0.0, MAX_PARTICLES_PER_EMITTER as f32)
+        } else {
+            0.0
+        };
+        let max_particles = (desc.total_particle.max(0) as usize).min(MAX_PARTICLES_PER_EMITTER);
         for group_index in 0..self.legacy_groups.len() {
             let group = self.legacy_groups[group_index].clone();
             if !group.active && group.time <= 0.0 {
                 continue;
             }
-            // 발생.
+            // 발생 — `accum -= 1.0` 무한 루프 대신 이번 스텝에 만들 개수를 상한 안에서 계산한다.
             if group.active && self.legacy_particles.len() < max_particles {
-                self.legacy_groups[group_index].emitted += rate * dt;
-                while self.legacy_groups[group_index].emitted >= 1.0
-                    && self.legacy_particles.len() < max_particles
-                {
-                    self.legacy_groups[group_index].emitted -= 1.0;
+                let accum = self.legacy_groups[group_index].emitted + rate * dt;
+                let budget = max_particles - self.legacy_particles.len();
+                let to_spawn = accum.floor().min(budget as f32) as usize;
+                // 남은 잔여는 1 미만으로 자른다(예산에 막힌 몫은 버린다).
+                self.legacy_groups[group_index].emitted =
+                    (accum - to_spawn as f32).clamp(0.0, 0.999);
+                for _ in 0..to_spawn {
                     if let Some(particle) =
                         emit_legacy(desc, &mut self.random, &group, &texture, additive)
                         && particle.life > 0.0
@@ -1009,10 +1053,13 @@ impl ParticleSystem {
             let (gravity_x, gravity_y) = desc.gravity.map_or((0.0, 0.0), |g| (g.x, g.y));
             let mut acc_x = gravity_x;
             let mut acc_y = gravity_y;
-            let length = (particle.x * particle.x + particle.y * particle.y).sqrt();
+            // 방사 가속은 이미터 원점 기준이다(월드 원점이 아니다).
+            let rel_x = particle.x - particle.origin_x;
+            let rel_y = particle.y - particle.origin_y;
+            let length = (rel_x * rel_x + rel_y * rel_y).sqrt();
             if length > 0.0 {
-                let nx = particle.x / length;
-                let ny = particle.y / length;
+                let nx = rel_x / length;
+                let ny = rel_y / length;
                 acc_x += nx * particle.radial_acc;
                 acc_y += ny * particle.radial_acc;
             }
@@ -1034,71 +1081,97 @@ impl ParticleSystem {
     }
 
     fn step_modular(&mut self, dt: f32) {
-        for emitter in &mut self.modular {
-            emitter.elapsed += dt;
-            let desc = emitter.desc.clone();
-            let max = desc.max_particles.max(0) as usize;
-            if max == 0 {
-                continue;
-            }
-            let rate = emitter_spawn_rate(&desc, max);
-            if desc.looped || emitter.elapsed <= desc.emitter_life.max(dt) {
-                emitter.spawn_accum += rate * dt;
-                while emitter.spawn_accum >= 1.0 && emitter.particles.len() < max {
-                    emitter.spawn_accum -= 1.0;
-                    if let Some(particle) = emit_modular(&desc, &mut self.random) {
-                        emitter.particles.push(particle);
-                    }
-                }
-            }
-            for particle in &mut emitter.particles {
-                particle.time += dt;
-                let normalized = if particle.life <= 0.0 {
-                    1.0
-                } else {
-                    (particle.time / particle.life).clamp(0.0, 1.0)
-                };
-                if normalized >= 1.0 {
-                    continue;
-                }
-                // update_modules: move·rotate·gravity.
-                let mut speed_scale = 1.0;
-                let mut gravity = (0.0_f32, 0.0_f32);
-                for module in &desc.updaters {
-                    match module.name.as_str() {
-                        "move" => {
-                            if let Some(velocity) = module.parameters.get("velocity") {
-                                let value = velocity.sample(normalized, self.random.next_f32());
-                                particle.dir_x = value[0];
-                                particle.dir_y = value[1];
-                            }
-                        }
-                        "gravity" => {
-                            let value = module.sample("acceleration", normalized, 0.5, [0.0; 4]);
-                            gravity = (value[0], value[1]);
-                        }
-                        "speed_over_lifetime" => {
-                            let value = module.sample("speed", normalized, 0.5, [1.0; 4]);
-                            speed_scale = value[0];
-                        }
-                        _ => {}
-                    }
-                }
-                particle.dir_x += gravity.0 * dt;
-                particle.dir_y += gravity.1 * dt;
-                particle.x += particle.dir_x * dt * speed_scale;
-                particle.y += particle.dir_y * dt * speed_scale;
-                particle.angle += particle.rotate_per_second * dt;
-                let rotation = rotation_over_lifetime(&desc, normalized, &mut self.random);
-                if let Some(rotation) = rotation {
-                    particle.angle = rotation;
-                }
-            }
-            emitter
-                .particles
-                .retain(|particle| particle.life > 0.0 && particle.time / particle.life < 1.0);
+        let Self {
+            modular, random, ..
+        } = self;
+        for emitter in modular.iter_mut() {
+            step_emitter(emitter, dt, random);
         }
     }
+}
+
+/// 모듈 이미터 하나를 한 스텝 진행한다(프리웜도 같은 함수를 쓴다).
+fn step_emitter(emitter: &mut ModularEmitter, dt: f32, random: &mut ParticleRandom) {
+    emitter.elapsed += dt;
+    let desc = emitter.desc.clone();
+    let max = (desc.max_particles.max(0) as usize).min(MAX_PARTICLES_PER_EMITTER);
+    if max > 0 && emitter.particles.len() < max {
+        let rate = emitter_spawn_rate(&desc, max);
+        // 손상된 `burst_count`·`burst_rate`가 `Inf`/`NaN`이면 발생시키지 않는다.
+        let rate = if rate.is_finite() {
+            rate.clamp(0.0, MAX_PARTICLES_PER_EMITTER as f32)
+        } else {
+            0.0
+        };
+        if emitter.active
+            && rate > 0.0
+            && (desc.looped || emitter.elapsed <= desc.emitter_life.max(dt))
+        {
+            let accum = emitter.spawn_accum + rate * dt;
+            let budget = max - emitter.particles.len();
+            let to_spawn = accum.floor().min(budget as f32) as usize;
+            emitter.spawn_accum = (accum - to_spawn as f32).clamp(0.0, 0.999);
+            for _ in 0..to_spawn {
+                let Some(particle) = emit_modular(&desc, random) else {
+                    emitter.spawn_accum = 0.0;
+                    break;
+                };
+                emitter.particles.push(particle);
+            }
+        }
+    }
+    update_particles(emitter, &desc, dt);
+}
+
+/// 살아 있는 파티클을 갱신하고 수명이 다한 것을 걷어낸다.
+fn update_particles(emitter: &mut ModularEmitter, desc: &ModularDesc, dt: f32) {
+    for particle in &mut emitter.particles {
+        particle.time += dt;
+        let normalized = if particle.life <= 0.0 {
+            1.0
+        } else {
+            (particle.time / particle.life).clamp(0.0, 1.0)
+        };
+        if normalized >= 1.0 {
+            continue;
+        }
+        // update_modules: move·rotate·gravity.
+        let mut speed_scale = 1.0;
+        let mut gravity = (0.0_f32, 0.0_f32);
+        for module in &desc.updaters {
+            match module.name.as_str() {
+                "move" => {
+                    if let Some(velocity) = module.parameters.get("velocity") {
+                        // 파티클마다 고정된 난수로 표본한다(매 프레임 새 난수면 떨린다).
+                        let value = velocity.sample(normalized, particle.sample_seed);
+                        particle.dir_x = value[0];
+                        particle.dir_y = value[1];
+                    }
+                }
+                "gravity" => {
+                    let value = module.sample("acceleration", normalized, 0.5, [0.0; 4]);
+                    gravity = (value[0], value[1]);
+                }
+                "speed_over_lifetime" => {
+                    let value = module.sample("speed", normalized, 0.5, [1.0; 4]);
+                    speed_scale = value[0];
+                }
+                _ => {}
+            }
+        }
+        particle.dir_x += gravity.0 * dt;
+        particle.dir_y += gravity.1 * dt;
+        particle.x += particle.dir_x * dt * speed_scale;
+        particle.y += particle.dir_y * dt * speed_scale;
+        particle.angle += particle.rotate_per_second * dt;
+        let rotation = rotation_over_lifetime(desc, normalized, particle.sample_seed);
+        if let Some(rotation) = rotation {
+            particle.angle = rotation;
+        }
+    }
+    emitter
+        .particles
+        .retain(|particle| particle.life > 0.0 && particle.time / particle.life < 1.0);
 }
 
 fn emitter_spawn_rate(desc: &ModularDesc, max: usize) -> f32 {
@@ -1126,6 +1199,7 @@ fn collect_emitters(
                 particles: Vec::new(),
                 offset_x,
                 offset_y,
+                active: true,
             });
         }
         ParticleDesc::Group(tracks) => {
@@ -1166,6 +1240,7 @@ fn emit_legacy(
     let rotate_per_second = desc.radius.map_or(0.0, |r| {
         random.var_positive(r.rotate_per_second, r.rotate_per_second_var)
     });
+    let sample_seed = random.next_f32();
     let mut alpha_points = Vec::new();
     if desc.middle_point0 > 0 {
         alpha_points.push((
@@ -1182,6 +1257,8 @@ fn emit_legacy(
     Some(LiveParticle {
         x: group.x + desc.pos_x + random.var(0.0, desc.pos_var_x),
         y: group.y + desc.pos_y + random.var(0.0, desc.pos_var_y),
+        origin_x: group.x,
+        origin_y: group.y,
         dir_x: radians.cos() * speed,
         dir_y: -radians.sin() * speed,
         angle,
@@ -1202,6 +1279,7 @@ fn emit_legacy(
         alpha_points,
         texture: texture.clone(),
         additive,
+        sample_seed,
     })
 }
 
@@ -1283,8 +1361,10 @@ fn emit_modular(desc: &ModularDesc, random: &mut ParticleRandom) -> Option<LiveP
                 if let Some(parameter) = module.parameter("radius") {
                     let radius = parameter.sample(0.0, random.next_f32())[0].abs();
                     let theta = random.next_f32() * std::f32::consts::TAU;
-                    x = theta.cos() * radius * random.next_f32().sqrt();
-                    y = theta.sin() * radius * random.next_f32().sqrt();
+                    // 반지름 분포는 한 번만 뽑아 x·y에 같이 쓴다(따로 뽑으면 모서리가 두꺼워진다).
+                    let distance = radius * random.next_f32().sqrt();
+                    x = theta.cos() * distance;
+                    y = theta.sin() * distance;
                 }
             }
             _ => {}
@@ -1294,9 +1374,12 @@ fn emit_modular(desc: &ModularDesc, random: &mut ParticleRandom) -> Option<LiveP
         return None;
     }
     let additive = desc.material.blend_src.is_additive(desc.material.blend_dst);
+    let sample_seed = random.next_f32();
     Some(LiveParticle {
         x,
         y,
+        origin_x: 0.0,
+        origin_y: 0.0,
         dir_x: direction.cos() * speed,
         dir_y: direction.sin() * speed,
         angle: rotation,
@@ -1315,6 +1398,7 @@ fn emit_modular(desc: &ModularDesc, random: &mut ParticleRandom) -> Option<LiveP
         alpha_points: Vec::new(),
         texture,
         additive,
+        sample_seed,
     })
 }
 
@@ -1326,16 +1410,12 @@ impl ParticleModule {
     }
 }
 
-fn rotation_over_lifetime(
-    desc: &ModularDesc,
-    normalized: f32,
-    random: &mut ParticleRandom,
-) -> Option<f32> {
+fn rotation_over_lifetime(desc: &ModularDesc, normalized: f32, seed: f32) -> Option<f32> {
     for module in &desc.material.modules {
         if module.name == "rotation_over_lifetime"
             && let Some(parameter) = module.parameter("rotation")
         {
-            return Some(parameter.sample(normalized, random.next_f32())[0]);
+            return Some(parameter.sample(normalized, seed)[0]);
         }
     }
     None
@@ -1432,15 +1512,18 @@ fn lerp(from: f32, to: f32, amount: f32) -> f32 {
     from + (to - from) * amount.clamp(0.0, 1.0)
 }
 
-/// 캔버스 노드의 그림 위치 — `_outlink`/`_inlink`(없으면 같은 이미지 안).
-fn sprite_ref(node: &WzNode) -> Option<SpriteRef> {
+/// 캔버스 노드의 그림 위치 — `_outlink`/`_inlink`(없으면 같은 이미지 안 `fallback` 경로).
+///
+/// 링크가 없는 인라인 캔버스는 그 캔버스 자신을 가리켜야 한다. 빈 경로(`Inlink("")`)를
+/// 돌려주면 이미지 루트(디렉터리)를 열어 그림이 사라진다.
+fn sprite_ref_at(node: &WzNode, fallback: &str) -> Option<SpriteRef> {
     if let Some(link) = text_of(node.find("_outlink")) {
         return Some(SpriteRef::Outlink(link));
     }
     if let Some(link) = text_of(node.find("_inlink")) {
         return Some(SpriteRef::Inlink(link));
     }
-    Some(SpriteRef::Inlink(String::new()))
+    matches!(node.value, wcr_wz::WzValue::Canvas(_)).then(|| SpriteRef::Inlink(fallback.to_owned()))
 }
 
 fn float_of(node: Option<&WzNode>) -> f32 {
@@ -1600,6 +1683,42 @@ mod tests {
             .collect();
         assert!(samples.iter().all(|value| (2.0..=4.0).contains(value)));
         assert_ne!(samples[0], samples[2]);
+    }
+
+    #[test]
+    fn hostile_emission_rate_does_not_hang() {
+        // `totalParticle = i32::MAX`이면 누적값이 2^24를 넘어 `accum -= 1.0`이 무효가 된다.
+        // 상한·개수 기반 루프로 바꾼 뒤에는 몇 스텝 만에 돌아와야 한다.
+        let mut node = legacy_node();
+        if let Some(total) = node.find_mut("totalParticle") {
+            total.value = WzValue::Int(i32::MAX);
+        }
+        let desc = ParticleDesc::from_node(&node).expect("desc");
+        let mut system = ParticleSystem::new(desc, 5);
+        system.add_placement(0.0, 0.0, false);
+        for _ in 0..10 {
+            system.step(1.0 / 30.0);
+        }
+        assert!(system.particle_count() <= super::MAX_PARTICLES_PER_EMITTER);
+    }
+
+    #[test]
+    fn nan_life_does_not_spawn() {
+        let mut node = legacy_node();
+        if let Some(life) = node.find_mut("life") {
+            value_f32(life, f32::NAN);
+        }
+        let desc = ParticleDesc::from_node(&node).expect("desc");
+        let mut system = ParticleSystem::new(desc, 5);
+        system.add_placement(0.0, 0.0, false);
+        for _ in 0..10 {
+            system.step(1.0 / 30.0);
+        }
+        assert_eq!(system.particle_count(), 0);
+    }
+
+    fn value_f32(node: &mut WzNode, value: f32) {
+        node.value = WzValue::Float(value);
     }
 
     #[test]
