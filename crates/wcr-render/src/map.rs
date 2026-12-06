@@ -980,15 +980,18 @@ impl FramePainter<'_> {
         if width == 0 || height == 0 {
             return;
         }
+        let Some(pixels) = width.checked_mul(height) else {
+            return;
+        };
         // 라이트맵: back_color로 채우고 스포트 라이트를 더한다(원본 `PrepareLightMap`).
-        let mut map = vec![[0.0_f32; 3]; width * height];
-        for pixel in &mut map {
-            *pixel = [
+        let mut map = vec![
+            [
                 settings.back_color[0],
                 settings.back_color[1],
                 settings.back_color[2],
             ];
-        }
+            pixels
+        ];
         for light in &settings.lights {
             let (left, top) = self
                 .camera
@@ -1026,8 +1029,19 @@ impl FramePainter<'_> {
                 let Some(sprite) = self.fetch(&key, sprites, options.time_ms) else {
                     continue;
                 };
-                let (center_x, center_y) = self.camera.world_to_screen(obj.x as f32, obj.y as f32);
-                let origin_x = if obj.flip {
+                let (mut center_x, mut center_y) =
+                    self.camera.world_to_screen(obj.x as f32, obj.y as f32);
+                let mut flip = obj.flip;
+                let mut alpha = 1.0_f32;
+                // 그리기 경로와 같게 이동(motion)·뒤집기·추가 알파를 반영한다.
+                if let Some(motion) = sprite.motion.as_deref() {
+                    let (dx, dy) = motion.offset(options.time_ms);
+                    center_x += dx * self.camera.zoom();
+                    center_y += dy * self.camera.zoom();
+                    flip = motion.flip(options.time_ms, obj.flip);
+                    alpha = motion.alpha(options.time_ms) as f32 / 255.0;
+                }
+                let origin_x = if flip {
                     sprite.image.width() as f32 - sprite.origin.0 as f32
                 } else {
                     sprite.origin.0 as f32
@@ -1035,30 +1049,48 @@ impl FramePainter<'_> {
                 let zoom = self.camera.zoom();
                 let left = center_x - origin_x * zoom;
                 let top = center_y - sprite.origin.1 as f32 * zoom;
-                let screen_w = (sprite.image.width() as f32 * zoom).round().max(1.0) as i32;
-                let screen_h = (sprite.image.height() as f32 * zoom).round().max(1.0) as i32;
+                let screen_w = (sprite.image.width() as f32 * zoom).round().max(1.0) as i64;
+                let screen_h = (sprite.image.height() as f32 * zoom).round().max(1.0) as i64;
+                let left = left.round() as i64;
+                let top = top.round() as i64;
+                // 화면 밖이면 루프를 돌리지 않는다.
+                if left + screen_w <= 0
+                    || top + screen_h <= 0
+                    || left >= width as i64
+                    || top >= height as i64
+                {
+                    continue;
+                }
+                let image_width = sprite.image.width() as f32;
+                let image_height = sprite.image.height() as f32;
                 for dy in 0..screen_h {
-                    let y = top.round() as i32 + dy;
-                    if y < 0 || y >= height as i32 {
+                    let y = top + dy;
+                    if y < 0 || y >= height as i64 {
+                        continue;
+                    }
+                    let source_y = ((dy as f32 + 0.5) / zoom).floor();
+                    if !(0.0..image_height).contains(&source_y) {
                         continue;
                     }
                     for dx in 0..screen_w {
-                        let x = left.round() as i32 + dx;
-                        if x < 0 || x >= width as i32 {
+                        let x = left + dx;
+                        if x < 0 || x >= width as i64 {
                             continue;
                         }
-                        let source_x = ((dx as f32 + 0.5) / zoom).floor() as u32;
-                        let source_y = ((dy as f32 + 0.5) / zoom).floor() as u32;
-                        let source_x = if obj.flip {
-                            sprite.image.width().saturating_sub(1 + source_x)
+                        let source_x = ((dx as f32 + 0.5) / zoom).floor();
+                        if !(0.0..image_width).contains(&source_x) {
+                            continue;
+                        }
+                        let source_x = if flip {
+                            sprite.image.width() - 1 - source_x as u32
                         } else {
-                            source_x
+                            source_x as u32
                         };
                         let Some(source) = sprite.image.pixel(source_x as i32, source_y as i32)
                         else {
                             continue;
                         };
-                        let alpha = f32::from(source[3]) / 255.0;
+                        let alpha = f32::from(source[3]) / 255.0 * alpha;
                         if alpha <= 0.0 {
                             continue;
                         }
@@ -1110,33 +1142,36 @@ impl FramePainter<'_> {
         }
         for y in 0..height {
             let (_, world_y) = self.camera.screen_to_world(0.0, y as f32);
-            if world_y < water.min_y || world_y > water.max_y {
+            if world_y < water.min_y {
                 continue;
             }
+            // 아래로 벗어난 화면은 마지막 깊이 색으로 이어진다(예전에는 여기서 물이 끈겼다).
+            let world_y = world_y.min(water.max_y);
+            // 같은 행의 모든 열이 같은 물 색을 쓴다 — 행마다 한 번만 계산한다.
+            let water_pixel = water.pixel(world_y, options.time_ms, y as f32, height as f32);
+            if water_pixel[3] <= 0.0 {
+                continue;
+            }
+            let source = [
+                (water_pixel[0].clamp(0.0, 1.0) * 255.0) as u8,
+                (water_pixel[1].clamp(0.0, 1.0) * 255.0) as u8,
+                (water_pixel[2].clamp(0.0, 1.0) * 255.0) as u8,
+                (water_pixel[3].clamp(0.0, 1.0) * 255.0) as u8,
+            ];
             for x in 0..width {
-                let water_pixel = water.pixel(world_y, options.time_ms, y as f32, height as f32);
-                if water_pixel[3] <= 0.0 {
-                    continue;
-                }
-                if let Some(dest) = self.frame.pixel(x as i32, y as i32) {
-                    let source = [
-                        (water_pixel[0].clamp(0.0, 1.0) * 255.0) as u8,
-                        (water_pixel[1].clamp(0.0, 1.0) * 255.0) as u8,
-                        (water_pixel[2].clamp(0.0, 1.0) * 255.0) as u8,
-                        (water_pixel[3].clamp(0.0, 1.0) * 255.0) as u8,
-                    ];
-                    if let Some(blended) = blend(dest, source, 255) {
-                        self.frame.set_pixel(
-                            x as i32,
-                            y as i32,
-                            Color {
-                                r: blended[0],
-                                g: blended[1],
-                                b: blended[2],
-                                a: blended[3],
-                            },
-                        );
-                    }
+                if let Some(dest) = self.frame.pixel(x as i32, y as i32)
+                    && let Some(blended) = blend(dest, source, 255)
+                {
+                    self.frame.set_pixel(
+                        x as i32,
+                        y as i32,
+                        Color {
+                            r: blended[0],
+                            g: blended[1],
+                            b: blended[2],
+                            a: blended[3],
+                        },
+                    );
                 }
             }
         }
@@ -1678,8 +1713,13 @@ impl FramePainter<'_> {
                 let Some((u, v)) = interpolate_uv(&corners, &uvs, point) else {
                     continue;
                 };
-                let source_x = (u * image.width() as f32).floor() as i32;
-                let source_y = (v * image.height() as f32).floor() as i32;
+                // uv가 1.0(오른쪽·아래 경계)이면 `width`가 되어 마지막 열·행이 빠진다 — 안쪽으로 당긴다.
+                let max_x = image.width().saturating_sub(1);
+                let max_y = image.height().saturating_sub(1);
+                let source_x =
+                    ((u * image.width() as f32).floor() as i64).clamp(0, max_x as i64) as i32;
+                let source_y =
+                    ((v * image.height() as f32).floor() as i64).clamp(0, max_y as i64) as i32;
                 let Some(source) = image.pixel(source_x, source_y) else {
                     continue;
                 };

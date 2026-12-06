@@ -345,26 +345,38 @@ fn fs_light(@location(0) uv: vec2<f32>, @location(1) world: vec2<f32>) -> @locat
     let falloff = 1.0 - clamp((distance - light.light_inner_radius)
         / max(light.light_outer_radius - light.light_inner_radius, 0.001), 0.0, 1.0);
     let height = clamp((world.y - light.min_y) / max(light.max_y - light.min_y, 0.001), 0.0, 1.0);
-    let base = mix(light.bottom_color, light.top_color, height);
-    return vec4<f32>(base.rgb * (1.0 - light.player_light_color.a * falloff), base.a);
+    // y는 아래로 증가하므로 `min_y`가 위다 — height 0이 위쪽 색이어야 한다.
+    let base = mix(light.top_color, light.bottom_color, height);
+    // 플레이어 빛은 어둠을 더하는 것이 아니라 밝힌다.
+    let lit = base.rgb + light.player_light_color.rgb * (light.player_light_color.a * falloff);
+    return vec4<f32>(lit, base.a);
 }
 ";
 
 /// `waterBack` — 깊이 띠 그라데이션.
+///
+/// WGSL의 uniform 배열 원소는 16바이트 스트라이드를 갖는다. `array<vec3<f32>, 10>`은
+/// vec3 정렬(16) 위반이고 `array<f32, 10>`도 스트라이드 위반이라 검증에서 거부된다.
+/// 색은 `vec4`(rgb + 여유), 레벨은 3개의 `vec4`(10개 중 2칸 여유)로 패킹한다.
 const WATER_BACK_WGSL: &str = r"
 struct WaterBackParams {
     min_y: f32,
     max_y: f32,
-    color: array<vec3<f32>, 10>,
-    level: array<f32, 10>,
+    _pad0: f32,
+    _pad1: f32,
+    color: array<vec4<f32>, 10>,
+    level: array<vec4<f32>, 3>,
 };
 @group(0) @binding(0) var<uniform> water: WaterBackParams;
+fn water_level(index: u32) -> f32 {
+    return water.level[index / 4u][index % 4u];
+}
 fn water_color(t: f32) -> vec3<f32> {
-    var color = water.color[0];
+    var color = water.color[0].rgb;
     for (var i = 1u; i < 10u; i = i + 1u) {
-        if (t >= water.level[i - 1u]) {
-            let span = max(water.level[i] - water.level[i - 1u], 0.0001);
-            color = mix(water.color[i - 1u], water.color[i], clamp((t - water.level[i - 1u]) / span, 0.0, 1.0));
+        if (t >= water_level(i - 1u)) {
+            let span = max(water_level(i) - water_level(i - 1u), 0.0001);
+            color = mix(water.color[i - 1u].rgb, water.color[i].rgb, clamp((t - water_level(i - 1u)) / span, 0.0, 1.0));
         }
     }
     return color;
@@ -592,16 +604,31 @@ impl WaterSettings {
 /// 360을 더해 감싸는 부채꼴로 만든다(원본과 같다).
 #[must_use]
 pub fn spot_falloff(light: &SpotLight, x: f32, y: f32) -> f32 {
+    // NaN/무한 입력은 빛 없음으로 처리한다(예전에는 `minNum`을 거쳐 최대 밝기로 튀었다).
+    if !(x.is_finite()
+        && y.is_finite()
+        && light.x.is_finite()
+        && light.y.is_finite()
+        && light.inner_radius.is_finite()
+        && light.outer_radius.is_finite()
+        && light.inner_angle.is_finite()
+        && light.outer_angle.is_finite()
+        && light.direction_angle.is_finite())
+    {
+        return 0.0;
+    }
     let dx = x - light.x;
     let dy = y - light.y;
     let distance = (dx * dx + dy * dy).sqrt();
     if distance > light.outer_radius {
         return 0.0;
     }
-    let radial = if light.inner_radius <= 0.0 || distance <= light.inner_radius {
+    // 안쪽 반경이 0이면 중심부터 바깥까지 부드럽게 준이어야 한다.
+    let inner_radius = light.inner_radius.max(0.0);
+    let radial = if distance <= inner_radius {
         1.0
     } else {
-        1.0 - (distance - light.inner_radius) / (light.outer_radius - light.inner_radius).max(0.001)
+        1.0 - (distance - inner_radius) / (light.outer_radius - inner_radius).max(0.001)
     };
     let is_circle = (light.inner_angle - light.outer_angle).abs() < f32::EPSILON;
     if is_circle {
@@ -615,7 +642,13 @@ pub fn spot_falloff(light: &SpotLight, x: f32, y: f32) -> f32 {
     let mut angle = dx.atan2(-dy).to_degrees() - light.direction_angle;
     angle = angle.rem_euclid(360.0);
     let start = light.outer_angle.rem_euclid(360.0);
-    let span = (inner - light.outer_angle).rem_euclid(360.0);
+    // 360° 부채(inner - outer == 360)는 `rem_euclid`가 0이 되어 전부 꾼다.
+    let raw_span = inner - light.outer_angle;
+    let span = if raw_span >= 360.0 {
+        360.0
+    } else {
+        raw_span.rem_euclid(360.0)
+    };
     let relative = (angle - start).rem_euclid(360.0);
     if span <= 0.0 || relative > span {
         return 0.0;
