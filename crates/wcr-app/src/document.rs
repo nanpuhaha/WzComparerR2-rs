@@ -272,8 +272,12 @@ impl Document {
     }
 
     /// 축출하면 안 되는 키를 지정한다(펼쳐 둔 이미지·선택 경로).
+    ///
+    /// 고정이 **풀린** 이미지가 남아 상한을 넘기면 여기서 바로 축출한다. 예전에는 고정을 풀어도
+    /// 다음 이미지를 열 때까지 상한을 넘긴 채로 남았다(모두 접기 직후가 그 상태다).
     pub fn set_pinned(&mut self, keys: impl IntoIterator<Item = String>) {
         self.pinned = keys.into_iter().collect();
+        self.evict_images(None);
     }
 
     /// 고정되지 않은 이미지를 모두 놓아준다(백그라운드 순회가 이미지마다 부른다).
@@ -821,6 +825,43 @@ mod tests {
         document.release_images();
         assert_eq!(document.opened_image_count(), 1);
         assert!(document.is_open(&mob));
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    /// 모두 접기처럼 고정이 한꺼번에 풀리면, 다음 이미지를 열 때까지 기다리지 않고
+    /// 지금 상한까지 축출한다(정형 검증 `[Toggle(0), Toggle(1), Budget(1), CollapseAll]` 반례).
+    #[test]
+    fn unpinning_evicts_back_to_the_budget() {
+        let path = temp_file(testkit::WZ_FILE_NAME, &testkit::sample_wz_bytes());
+        let mut document = Document::open(&path).expect("open WZ");
+        document.set_image_budget(super::ImageBudget {
+            max_images: 1,
+            max_bytes: usize::MAX,
+        });
+
+        let mob = mob_image_path(&document);
+        let item = {
+            let root = document.root();
+            let index = root
+                .children
+                .iter()
+                .position(|child| child.name == "Item.img")
+                .expect("Item.img");
+            NodePath::root().join(index, "Item.img")
+        };
+
+        // 둘 다 고정하면 상한(1)을 넘어도 남는다. 그게 "펼친 이미지는 접히지 않는다"의 뜻이다.
+        document.set_pinned([mob.key(), item.key()]);
+        document.ensure_open(&mob).expect("Mob.img");
+        document.ensure_open(&item).expect("Item.img");
+        assert_eq!(document.opened_image_count(), 2);
+
+        // 고정이 풀리면(모두 접기) 더 이상 지킬 이유가 없으므로 상한까지 줄어야 한다.
+        document.set_pinned(Vec::new());
+        assert_eq!(document.opened_image_count(), 1);
+        assert!(document.is_open(&item), "가장 최근에 연 것이 남는다");
+        assert!(!document.is_open(&mob));
 
         std::fs::remove_dir_all(path.parent().expect("parent")).ok();
     }

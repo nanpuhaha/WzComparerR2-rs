@@ -86,6 +86,7 @@ fn image_paths(document: &Document, limit: usize) -> Vec<NodePath> {
 }
 
 #[test]
+#[ignore = "실제 게임 자산이 필요하다(WCR_REAL_WZ_DIR)"]
 fn document_opens_real_sets_and_decodes_first_canvas_and_sound() {
     let Some(root) = real_root() else {
         println!("WCR_REAL_WZ_DIR가 없어 건너뛴다");
@@ -206,6 +207,7 @@ fn run_search(panel: &mut SearchPanel, budget: std::time::Duration) -> bool {
 }
 
 #[test]
+#[ignore = "실제 게임 자산이 필요하다(WCR_REAL_WZ_DIR)"]
 fn real_search_finds_nodes_inside_images_of_string_wz() {
     let Some(root) = real_root() else {
         println!("WCR_REAL_WZ_DIR가 없어 건너뛴다");
@@ -257,6 +259,7 @@ fn real_search_finds_nodes_inside_images_of_string_wz() {
 }
 
 #[test]
+#[ignore = "실제 게임 자산이 필요하다(WCR_REAL_WZ_DIR)"]
 fn real_search_throughput_on_quest_data() {
     let Some(root) = real_root() else {
         println!("WCR_REAL_WZ_DIR가 없어 건너뛴다");
@@ -293,6 +296,7 @@ fn real_search_throughput_on_quest_data() {
 }
 
 #[test]
+#[ignore = "실제 게임 자산이 필요하다(WCR_REAL_WZ_DIR)"]
 fn real_quest_data_expand_all_keeps_frames_short() {
     let Some(root) = real_root() else {
         println!("WCR_REAL_WZ_DIR가 없어 건너뛴다");
@@ -374,6 +378,7 @@ fn real_quest_data_expand_all_keeps_frames_short() {
 }
 
 #[test]
+#[ignore = "실제 게임 자산이 필요하다(WCR_REAL_WZ_DIR)"]
 fn real_ms_tree_stays_responsive_with_expand_all() {
     let Some(root) = real_root() else {
         println!("WCR_REAL_WZ_DIR가 없어 건너뛴다");
@@ -444,6 +449,7 @@ fn first_image_path(document: &Document) -> Option<NodePath> {
 /// 임시 폴더에 붙인다(unix만 — Windows에서는 건너뛴다).
 #[cfg(unix)]
 #[test]
+#[ignore = "실제 게임 자산이 필요하다(WCR_REAL_WZ_DIR)"]
 fn charsim_names_come_from_the_real_string_wz() {
     let Some(root) = real_root() else {
         return;
@@ -536,6 +542,7 @@ fn charsim_names_come_from_the_real_string_wz() {
 /// 이름은 루트의 `String/String.wz`(상위 폴더 탐색), 아이콘은 옆 `_Canvas` 세트의 `_outlink`에서
 /// 온다. 실제 세트가 없으면 즉시 반환한다.
 #[test]
+#[ignore = "실제 게임 자산이 필요하다(WCR_REAL_WZ_DIR)"]
 fn charsim_renders_a_real_cap_card_with_name_and_icon() {
     let Some(root) = real_root() else {
         return;
