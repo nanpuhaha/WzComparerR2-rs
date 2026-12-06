@@ -26,7 +26,10 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 
-use super::{AudioClip, AudioError, AudioFormat, PcmAudio};
+use super::{
+    AudioClip, AudioError, AudioFormat, MAX_AUDIO_CHANNELS, MAX_AUDIO_SAMPLE_RATE,
+    MAX_AUDIO_SAMPLES, PcmAudio,
+};
 
 /// 디코드 상한(프레임). 48kHz 기준 10분 분량.
 ///
@@ -36,7 +39,7 @@ pub const MAX_DECODED_FRAMES: u64 = 28_800_000;
 
 /// 클립을 재생 가능한 PCM으로 푼다.
 ///
-/// * WAV → [`super::decode_pcm_wav`](crate::audio::decode_pcm_wav)가 먼저, 실패하면 symphonia.
+/// * WAV → [`super::decode_pcm_wav`](crate::audio::decode_pcm_wav)가 먼저, 미지원 WAVE 변형이면 symphonia.
 /// * MP3 → symphonia.
 /// * 그 밖의 바이너리 → [`AudioError::Unsupported`].
 ///
@@ -47,8 +50,10 @@ pub fn decode_clip(clip: &AudioClip) -> Result<PcmAudio, AudioError> {
     match clip.format() {
         AudioFormat::Wav => match super::decode_pcm_wav(clip.bytes()) {
             Ok(audio) => Ok(audio),
-            // 수동 디코더가 모르는 WAVE 변형(float64·이상한 extensible)은 symphonia에 맡긴다.
-            Err(_) => decode_with_symphonia(clip.bytes()),
+            // 수동 디코더가 모르는 WAVE 변형(float64 등)만 symphonia에 맡긴다.
+            // 크기/포맷 오류는 큰 파일을 다시 복사하지 않도록 그대로 돌려준다.
+            Err(AudioError::Unsupported(_)) => decode_with_symphonia(clip.bytes()),
+            Err(error) => Err(error),
         },
         AudioFormat::Mp3 => decode_with_symphonia(clip.bytes()),
         AudioFormat::Other => Err(AudioError::Unsupported(
@@ -121,8 +126,20 @@ fn decode_with_symphonia(bytes: &[u8]) -> Result<PcmAudio, AudioError> {
 
         let spec = buffer.spec();
         let buffer_rate = spec.rate();
-        // `u16`은 장치·PCM 표현과 같은 폭이다. 채널이 65,535개를 넘는 사운드는 없다.
+        // `u16`은 장치·PCM 표현과 같은 폭이다. 채널 상한을 넘는 사운드는 거부한다.
         let buffer_channels = u16::try_from(spec.channels().count()).unwrap_or(0);
+        if buffer_rate == 0
+            || buffer_rate > MAX_AUDIO_SAMPLE_RATE
+            || buffer_channels == 0
+            || buffer_channels > MAX_AUDIO_CHANNELS
+        {
+            if sample_rate == 0 {
+                return Err(AudioError::Format(
+                    "지원하지 않는 오디오 샘플레이트 또는 채널 수다".to_owned(),
+                ));
+            }
+            continue;
+        }
         if sample_rate == 0 {
             sample_rate = buffer_rate;
             channels = buffer_channels;
@@ -131,15 +148,30 @@ fn decode_with_symphonia(bytes: &[u8]) -> Result<PcmAudio, AudioError> {
         if buffer_rate != sample_rate || buffer_channels != channels {
             continue;
         }
-        if channels == 0 {
+
+        let chunk_len = buffer.samples_interleaved();
+        if chunk_len == 0 {
             continue;
         }
+        if samples.len().saturating_add(chunk_len) > MAX_AUDIO_SAMPLES {
+            if samples.is_empty() {
+                return Err(AudioError::Format(format!(
+                    "오디오 샘플 수가 상한({MAX_AUDIO_SAMPLES})을 넘는다"
+                )));
+            }
+            break;
+        }
 
-        let mut chunk = vec![f32::MID; buffer.samples_interleaved()];
+        let mut chunk = vec![f32::MID; chunk_len];
         buffer.copy_to_slice_interleaved(&mut chunk);
+        for sample in &mut chunk {
+            if !sample.is_finite() {
+                *sample = 0.0;
+            }
+        }
         frames = frames.saturating_add((chunk.len() / usize::from(channels)) as u64);
         samples.extend_from_slice(&chunk);
-        if frames >= MAX_DECODED_FRAMES {
+        if frames >= MAX_DECODED_FRAMES || samples.len() >= MAX_AUDIO_SAMPLES {
             break;
         }
     }
@@ -218,8 +250,8 @@ mod tests {
     /// 16비트 PCM WAV 바이트.
     fn wav_bytes(sample_rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {
         let bits = 16_u16;
-        let block_align = channels * bits / 8;
-        let byte_rate = sample_rate * u32::from(block_align);
+        let block_align = channels.saturating_mul(bits / 8);
+        let byte_rate = sample_rate.saturating_mul(u32::from(block_align));
         let data_len = (samples.len() * 2) as u32;
         let mut out = Vec::new();
         out.extend_from_slice(b"RIFF");
@@ -327,5 +359,18 @@ mod tests {
     /// 디코드된 PCM의 길이(ms) — 엔진의 프레임 합산 시간과 같은 식.
     fn audio_frames_ms(audio: &PcmAudio) -> u64 {
         (pcm_frames(audio) as u64) * 1000 / u64::from(audio.sample_rate.max(1))
+    }
+
+    #[test]
+    fn absurd_channel_count_wav_is_rejected_without_symphonia_oom() {
+        let clip = AudioClip::new(
+            "Sound/huge_channels.wav",
+            AudioFormat::Wav,
+            wav_bytes(48_000, u16::MAX, &[0; 4]),
+        );
+        assert!(matches!(
+            decode_clip(&clip).expect_err("비정상 채널 수 거부"),
+            AudioError::Format(_)
+        ));
     }
 }
