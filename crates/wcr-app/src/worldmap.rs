@@ -12,7 +12,7 @@ use std::sync::Arc;
 use egui::{Color32, FontId, Sense, TextureHandle, Ui};
 
 use crate::document::Document;
-use crate::maprender::split_at_image;
+use crate::maprender::{resolve_image_and_inner, split_at_image};
 use crate::path::NodePath;
 use crate::state::AppState;
 use wcr_core::map::{SpriteRef, WorldMapImage};
@@ -91,60 +91,72 @@ impl WorldMapState {
 
 impl AppState {
     /// 월드맵을 읽고 지금 크기로 본체 그림을 합성한다.
+    ///
+    /// 본체 그림이 없는 항목은 다음 항목으로 넘어간다. 재귀하지 않고 항목 수만큼만
+    /// 반복하며, 모두 실패하면 에러를 남기고 `texture_key`를 캐시해 멈춘다(예전에는
+    /// 본체 없는 항목이 둘 이상이면 무한 재귀했다).
     pub fn refresh_worldmap(&mut self, ctx: &egui::Context, viewport: (f32, f32)) {
+        let _ = viewport;
         if !self.worldmap.loaded {
             self.load_worldmaps();
         }
-        let Some(entry) = self.worldmap.current() else {
-            return;
-        };
-        let base = entry.map.base.clone();
-        let base_image = entry.path.clone();
-        let display_name = entry.display.clone();
-        let window = (viewport.0.max(32.0) as u32, viewport.1.max(32.0) as u32);
-        let key = format!("{}:{}x{}", base_image, window.0, window.1);
-        if self.worldmap.texture_key.as_deref() == Some(key.as_str()) {
+        let entry_count = self.worldmap.entries.len();
+        if entry_count == 0 {
             return;
         }
-        let Some(document) = self.document.as_ref() else {
-            return;
-        };
-        let canvas = base
-            .as_ref()
-            .and_then(|reference| load_canvas(document, reference, &base_image));
-        let Some(canvas) = canvas else {
-            // 본체 그림이 없는 월드맵(자산 일부만 있는 문서)은 다음 항목으로 넘어간다.
-            if self.worldmap.entries.len() > 1 {
-                let skipped = self.worldmap.selected;
-                self.worldmap.selected = (self.worldmap.selected + 1) % self.worldmap.entries.len();
+        for _ in 0..entry_count {
+            let Some(entry) = self.worldmap.current() else {
+                return;
+            };
+            let base = entry.map.base.clone();
+            let base_image = entry.path.clone();
+            let display_name = entry.display.clone();
+            // 텍스처는 캠버스 원해상도로 올린다 — 뷰포트 크기를 키에 넣으면 창을 조절할
+            // 때마다 `.img`를 다시 해석·업로드한다.
+            let key = base_image.clone();
+            if self.worldmap.texture_key.as_deref() == Some(key.as_str()) {
+                return;
+            }
+            let canvas = {
+                let Some(document) = self.document.as_ref() else {
+                    return;
+                };
+                base.as_ref()
+                    .and_then(|reference| load_canvas(document, reference, &base_image))
+            };
+            let Some(canvas) = canvas else {
+                // 본체 그림이 없는 월드맵(자산 일부만 있는 문서)은 다음 항목으로 넘어간다.
                 self.worldmap.error = Some(format!(
                     "{display_name}의 본체 그림을 찾지 못해 다음 월드맵을 연다"
                 ));
+                self.worldmap.selected = (self.worldmap.selected + 1) % entry_count;
                 self.worldmap.texture_key = None;
-                if self.worldmap.selected != skipped {
-                    self.refresh_worldmap(ctx, viewport);
-                }
-                return;
-            }
-            self.worldmap.error = Some(format!("{display_name}의 본체 그림을 찾지 못했다"));
-            self.worldmap.image = None;
-            self.worldmap.texture = None;
+                self.worldmap.image = None;
+                self.worldmap.texture = None;
+                continue;
+            };
+            self.worldmap.image = Some(canvas.clone());
+            let pixels = canvas.pixels().to_vec();
+            let handle = ctx.load_texture(
+                format!("wcr-worldmap:{}", base_image),
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [canvas.width() as usize, canvas.height() as usize],
+                    &pixels,
+                ),
+                egui::TextureOptions::NEAREST,
+            );
+            self.worldmap.texture = Some(handle);
             self.worldmap.texture_key = Some(key);
+            self.worldmap.error = None;
             return;
-        };
-        self.worldmap.image = Some(canvas.clone());
-        let pixels = canvas.pixels().to_vec();
-        let handle = ctx.load_texture(
-            format!("wcr-worldmap:{}", base_image),
-            egui::ColorImage::from_rgba_unmultiplied(
-                [canvas.width() as usize, canvas.height() as usize],
-                &pixels,
-            ),
-            egui::TextureOptions::NEAREST,
-        );
-        self.worldmap.texture = Some(handle);
-        self.worldmap.texture_key = Some(key);
-        self.worldmap.error = None;
+        }
+        // 모든 항목이 실패 — 같은 시도가 매 프레임 반복되지 않게 키를 캐시한다.
+        self.worldmap.image = None;
+        self.worldmap.texture = None;
+        if let Some(entry) = self.worldmap.current() {
+            self.worldmap.texture_key = Some(entry.path.clone());
+        }
+        self.worldmap.error = Some("본체 그림이 있는 월드맵이 없다".to_owned());
     }
 
     /// 문서에서 월드맵 이미지를 모두 읽는다.
@@ -280,7 +292,8 @@ impl AppState {
             let Some(path) = node_path_for(document, &candidate) else {
                 continue;
             };
-            self.selected = Some(path);
+            // 직접 대입하면 펼침·pin·오디오 정지 갱신을 건너뛴다 — `select`를 쓴다.
+            self.select(&path);
             self.pending_tab = Some(crate::tabs::Tab::MapRender);
             self.maprender.mark_dirty();
             self.worldmap.last_teleport = Some(id);
@@ -478,7 +491,7 @@ pub(crate) fn node_path_for(document: &Document, name_path: &str) -> Option<Node
     Some(path)
 }
 
-/// 본체 그림을 해석한다(`_outlink`/`_inlink` 한 단계).
+/// 본체 그림을 해석한다(`_outlink`/`_inlink`, 이미지 접두사 제거 포함).
 fn load_canvas(
     document: &Document,
     reference: &SpriteRef,
@@ -487,30 +500,45 @@ fn load_canvas(
     let (image_path, inner) = match reference {
         SpriteRef::Outlink(path) => split_at_image(path)?,
         SpriteRef::Inlink(path) if path.is_empty() => (base_image.to_owned(), String::new()),
-        SpriteRef::Inlink(path) => (base_image.to_owned(), path.clone()),
+        // `_inlink`는 이미지 안 상대 경로이거나, 접두사가 붙은 전체 경로일 수 있다.
+        SpriteRef::Inlink(path) => resolve_image_and_inner(document, base_image, path)?,
     };
-    let image = document.open_image_by_path(&image_path).ok()?;
-    let node = if inner.is_empty() {
-        &image.root
-    } else {
-        image.root.find_path(&inner)?
-    };
-    let mut target = node;
-    let mut target_image = None;
-    if let Some(link) = node.find("_outlink").and_then(|node| match &node.value {
-        wcr_wz::WzValue::String(text) => Some(text.clone()),
+    load_canvas_at(document, &image_path, &inner)
+}
+
+fn string_child(node: &wcr_wz::WzNode, name: &str) -> Option<String> {
+    match node.find(name).map(|node| &node.value) {
+        Some(wcr_wz::WzValue::String(text)) if !text.is_empty() => Some(text.clone()),
         _ => None,
-    }) {
-        let (path, inner) = split_at_image(&link)?;
-        target_image = Some(document.open_image_by_path(&path).ok()?);
-        target = target_image.as_ref()?.root.find_path(&inner)?;
     }
-    let wcr_wz::WzValue::Canvas(canvas) = &target.value else {
-        return None;
-    };
-    let image = target_image.as_ref().unwrap_or(&image);
-    let decoded = image.decode_canvas(canvas).ok()?;
-    RasterImage::from_rgba8(decoded.width, decoded.height, decoded.rgba8).map(Arc::new)
+}
+
+/// 이미지·경로의 캔버스를 꺼낸다. `_outlink`/`_inlink` 사슬은 몇 단계까지만 따라간다.
+fn load_canvas_at(document: &Document, image_path: &str, inner: &str) -> Option<Arc<RasterImage>> {
+    let mut image_path = image_path.to_owned();
+    let mut inner = inner.to_owned();
+    for _ in 0..4 {
+        let image = document.open_image_by_path(&image_path).ok()?;
+        let node = if inner.is_empty() {
+            &image.root
+        } else {
+            image.root.find_path(&inner)?
+        };
+        if let Some(link) = string_child(node, "_outlink") {
+            (image_path, inner) = split_at_image(&link)?;
+            continue;
+        }
+        if let Some(link) = string_child(node, "_inlink") {
+            (image_path, inner) = resolve_image_and_inner(document, &image_path, &link)?;
+            continue;
+        }
+        let wcr_wz::WzValue::Canvas(canvas) = &node.value else {
+            return None;
+        };
+        let decoded = image.decode_canvas(canvas).ok()?;
+        return RasterImage::from_rgba8(decoded.width, decoded.height, decoded.rgba8).map(Arc::new);
+    }
+    None
 }
 
 fn fit_scale(width: u32, height: u32, area: (f32, f32)) -> f32 {

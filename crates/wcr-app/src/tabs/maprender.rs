@@ -153,6 +153,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     {
         let _ = state.map_place_preview_at_screen(local);
     }
+    // 포탈을 누르면 그 포탈을 고정한다(마우스를 툴바 버튼으로 옮겨도 버튼이 사라지지 않게).
+    if response.clicked()
+        && !state.maprender.preview_armed
+        && let Some(local) = local
+        && let Some((index, _)) = state.maprender.portal_tooltip_at_screen(local)
+    {
+        state.maprender.selected_portal = Some(index);
+    }
     if response.hovered() {
         let scroll = ui.ctx().input(|input| input.smooth_scroll_delta.y);
         if scroll.abs() > 0.0 {
@@ -476,8 +484,8 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
             ui.weak(format!("{}개", state.maprender.spine_items.len()));
         });
     }
-    // 포탈 이동(MAP-08) — 커서가 포탈 위에 있으면 그 맵으로 갈 수 있다.
-    if let Some(index) = state.maprender.hovered_portal {
+    // 포탈 이동(MAP-08) — 캔버스에서 포탈을 누르면 그 포탈이 고정되고, 버튼으로 이동한다.
+    if let Some(index) = state.maprender.selected_portal {
         let destination = state.maprender.portal_destination(index);
         if let Some(destination) = destination {
             let hint = state.maprender.portal_hint(index).unwrap_or("").to_owned();
@@ -490,9 +498,12 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
                     .clicked()
                 {
                     match state.teleport_to_map(destination) {
-                        Ok(()) => {}
+                        Ok(()) => state.maprender.selected_portal = None,
                         Err(error) => state.status = error,
                     }
+                }
+                if ui.button("선택 해제").clicked() {
+                    state.maprender.selected_portal = None;
                 }
             });
         }
@@ -551,6 +562,14 @@ fn short_hint(hint: &str) -> String {
 
 /// 인게임 UI(MAP-10) — 채팅·옵션·단축키.
 fn overlays(ui: &mut Ui, state: &mut AppState) {
+    // 단축키: F1은 안내 창, Esc는 열린 창을 닫는다(안내 문구와 실제 동작을 맞춘다).
+    if ui.input(|input| input.key_pressed(egui::Key::F1)) {
+        state.maprender.show_hotkeys = true;
+    }
+    if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        state.maprender.show_hotkeys = false;
+        state.maprender.show_options = false;
+    }
     if state.maprender.show_chat {
         let mut open = true;
         egui::Window::new("채팅")
@@ -574,8 +593,10 @@ fn overlays(ui: &mut Ui, state: &mut AppState) {
                             .hint_text("명령(예: /map 100000000, /help)")
                             .desired_width(260.0),
                     );
-                    let _ = access::label_a11y(edit, egui::Role::TextInput, "채팅 입력");
-                    let pressed = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    let edit = access::label_a11y(edit, egui::Role::TextInput, "채팅 입력");
+                    // Enter는 이 입력칸이 포커스를 잃을 때만 명령을 실행한다(다른 칸 입력 중 실행 방지).
+                    let pressed =
+                        edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     let send = ui.button("보내기").clicked();
                     if pressed || send {
                         state.run_map_chat_command();

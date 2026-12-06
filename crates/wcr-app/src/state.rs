@@ -257,6 +257,11 @@ impl AppState {
         self.preview = None;
         self.preview_error = None;
         self.last_export = None;
+        // 다른 문서의 월드맵·맵 렌더가 남지 않게 비운다(같은 화면 경로가 이전 문서의 그림을
+        // 계속 보여 주던 결함).
+        self.worldmap.reset();
+        self.maprender.clear();
+        self.pending_tab = None;
         // 다른 문서의 CharaSim 카드가 남지 않게 캐시·미리보기를 비운다(같은 노드 경로가
         // 다른 문서에서 이전 카드를 보여 주던 결함).
         self.charsim = CharaSimState::default();

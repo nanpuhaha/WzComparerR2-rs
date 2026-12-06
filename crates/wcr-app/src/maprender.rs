@@ -293,6 +293,8 @@ pub struct MapRenderState {
     pub portal_hints: Vec<String>,
     /// 커서가 가리키는 포탈 index.
     pub hovered_portal: Option<usize>,
+    /// 캔버스에서 눌러 고정한 포탈(버튼으로 이동할 때 쓴다 — 호버를 벗어나도 유지된다).
+    pub selected_portal: Option<usize>,
     /// 미니맵 캔버스(해석 캐시, 없으면 배경만).
     minimap_canvas: Option<Arc<RasterImage>>,
     /// 지역 이름(`AreaCode.img`, 툴팁 보조).
@@ -369,6 +371,7 @@ impl Default for MapRenderState {
             minimap_key: None,
             portal_hints: Vec::new(),
             hovered_portal: None,
+            selected_portal: None,
             minimap_canvas: None,
             areas: Vec::new(),
             map_names: HashMap::new(),
@@ -430,6 +433,7 @@ impl MapRenderState {
         self.minimap_canvas = None;
         self.portal_hints.clear();
         self.hovered_portal = None;
+        self.selected_portal = None;
         self.areas.clear();
         self.map_names.clear();
         self.cache.clear();
@@ -500,18 +504,22 @@ impl MapRenderState {
                     .as_ref()
                     .map(|path| format!("{path}/{}", particle.name))
                     .unwrap_or_else(|| format!("Effect/particle.img/{}", particle.name));
-                let desc = with_resolved_node(document, &base_image, &key, |_image, node| {
+                let primary = with_resolved_node(document, &base_image, &key, |_image, node| {
                     ParticleDesc::from_node(node).ok()
                 })
-                .flatten()
-                .or_else(|| {
-                    let fallback = format!("Effect/particle.img/{}", particle.name);
-                    with_resolved_node(document, &base_image, &fallback, |_image, node| {
+                .flatten();
+                // 본문이 없으면 `Effect/particle.img`로 물러난다. 이때 실제로 연 키를
+                // `base`에 남겨야 그림(`SpriteRef::Inlink`)이 같은 이미지 안에서 풀린다.
+                let fallback = format!("Effect/particle.img/{}", particle.name);
+                let resolved = match primary {
+                    Some(desc) => Some((key, desc)),
+                    None => with_resolved_node(document, &base_image, &fallback, |_image, node| {
                         ParticleDesc::from_node(node).ok()
                     })
                     .flatten()
-                });
-                let Some(desc) = desc else {
+                    .map(|desc| (fallback, desc)),
+                };
+                let Some((base, desc)) = resolved else {
                     continue;
                 };
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -523,7 +531,7 @@ impl MapRenderState {
                 );
                 self.particle_systems.push(ParticleRuntime {
                     name: format!("{}/{placement_index}", particle.name),
-                    base: path.unwrap_or_else(|| "Effect/particle.img".to_owned()),
+                    base,
                     system,
                     seed,
                     placements: vec![(
@@ -669,6 +677,11 @@ impl MapRenderState {
             self.particle_systems.len(),
             self.spine_items.len()
         ));
+        // 채팅은 최근 200줄만 남긴다(명령 경로와 같은 상한).
+        if self.chat.len() > 200 {
+            let overflow = self.chat.len() - 200;
+            self.chat.drain(0..overflow);
+        }
     }
 
     /// 파티클 그림 목록(렌더 입력).
@@ -703,11 +716,20 @@ impl MapRenderState {
                 .asset
                 .pose(item.animation.as_deref(), time, Some("default"));
             for quad in pose.quads {
+                // `f = 1` 배치는 좌우 뒤집기다 — 배치 x를 축으로 `x' = 2x - x`로 반전한다.
+                let center = item.x as f32;
+                let mut corners = quad
+                    .corners
+                    .map(|corner| [corner[0] + center, corner[1] + item.y as f32]);
+                if item.flip {
+                    // 기하만 배치 x 기준으로 반전한다 — 같은 UV를 그대로 두므로 그림도 거울이 된다.
+                    for corner in &mut corners {
+                        corner[0] = 2.0 * center - corner[0];
+                    }
+                }
                 out.push(wcr_render::map::SpineDraw {
                     key: format!("{}/{}", item.key, quad.page),
-                    corners: quad
-                        .corners
-                        .map(|corner| [corner[0] + item.x as f32, corner[1] + item.y as f32]),
+                    corners,
                     uvs: quad.uvs,
                     color: quad.color,
                     additive: matches!(quad.blend, BlendMode::Additive),
@@ -779,14 +801,19 @@ impl MapRenderState {
     }
 
     /// 포탈의 이동 목적지 — `tm`이 없으면 `Graph.img`의 `targetMap`을 쓴다.
+    ///
+    /// `sp` 포탈처럼 `tm = 999999999`(이동 없음)를 쓰는 경우는 목적지가 아니다 — 걸러 내야
+    /// `Graph.img` 폴고가 쓰이고 `(999999999)` 이동 버튼이 생기지 않는다.
     #[must_use]
     pub fn portal_destination(&self, index: usize) -> Option<i32> {
         let portal = self.data.as_ref()?.portals.get(index)?;
-        portal.to_map.or_else(|| {
+        let valid = |id: i32| id > 0 && id != NO_DESTINATION_MAP;
+        portal.to_map.filter(|id| valid(*id)).or_else(|| {
             self.graph
                 .iter()
                 .find(|entry| entry.portal_num == portal.index as i32)
                 .map(|entry| entry.target_map)
+                .filter(|id| valid(*id))
         })
     }
 
@@ -1190,7 +1217,7 @@ fn join_relative(dir: &str, relative: &str) -> Option<String> {
 }
 
 /// 키를 (이미지 경로, 이미지 안 경로)로 바꾼다. 문서 배치에 따라 앞 조각을 떼어 본다.
-fn resolve_image_and_inner(
+pub(crate) fn resolve_image_and_inner(
     document: &Document,
     base_image: &str,
     key: &str,
@@ -1494,9 +1521,9 @@ impl crate::state::AppState {
                 ));
             }
             "/spine" => {
-                self.maprender.show_options = true;
+                // 선택기는 상단 컨트롤 바에 있다(옵션 창이 아니다).
                 self.map_chat_push(format!(
-                    "스파인 배경 {}개 — 옵션 창에서 고르세요",
+                    "스파인 배경 {}개 — 위쪽 '스파인' 컨트롤에서 고르세요",
                     self.maprender.spine_items.len()
                 ));
             }
