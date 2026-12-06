@@ -693,6 +693,10 @@ impl<'a> Reader<'a> {
                     }
                     Ok(color)
                 };
+                if frame_count == 0 {
+                    // 빈 타임라인은 첫 키 시각도 없다 — 읽으면 다음 타임라인 바이트를 먹는다.
+                    continue;
+                }
                 let mut keys: Vec<ColorKey> =
                     Vec::with_capacity((frame_count as usize).min(self.remaining_capacity(1)));
                 let mut time = self.read_f32()?;
@@ -743,6 +747,10 @@ impl<'a> Reader<'a> {
                         return Err(SpineError::Binary(format!("모르는 뼈 타임라인 {other}")));
                     }
                 };
+                if frame_count == 0 {
+                    // 빈 타임라인은 첫 키 시각이 없다.
+                    continue;
+                }
                 let mut keys: Vec<BoneKey> =
                     Vec::with_capacity((frame_count as usize).min(self.remaining_capacity(4)));
                 let default_values = match kind {
@@ -803,6 +811,9 @@ impl<'a> Reader<'a> {
             let _bezier = self.read_int()?;
             // 원본은 첫 키의 시각·값을 먼저 읽고, 프레임마다 (값 → 다음 키의 시각·값 → 커브) 순서다.
             // 커브를 다음 키 시각보다 먼저 읽으면 3바이트씩 어긋난다.
+            if frames == 0 {
+                continue;
+            }
             let _time = self.read_f32()?;
             let _mix = self.read_f32()?;
             let _softness = self.read_f32()?;
@@ -824,6 +835,9 @@ impl<'a> Reader<'a> {
             self.read_int()?;
             let frames = self.read_int()?.max(0);
             let _bezier = self.read_int()?;
+            if frames == 0 {
+                continue;
+            }
             // mixRotate·mixX·mixY·mixScaleX·mixScaleY·mixShearY = 6개.
             self.read_f32()?;
             for _ in 0..6 {
@@ -849,6 +863,9 @@ impl<'a> Reader<'a> {
                 let frames = self.read_int()?.max(0);
                 let _bezier = self.read_int()?;
                 let channels = if kind == 2 { 3 } else { 1 };
+                if frames == 0 {
+                    continue;
+                }
                 self.read_f32()?;
                 for _ in 0..channels {
                     self.read_f32()?;
@@ -879,6 +896,9 @@ impl<'a> Reader<'a> {
                     let frames = self.read_int()?.max(0);
                     if kind == 0 {
                         let _bezier = self.read_int()?;
+                        if frames == 0 {
+                            continue;
+                        }
                         let _time = self.read_f32()?;
                         for frame in 0..frames {
                             let end = self.read_int()?.max(0);
@@ -1252,6 +1272,63 @@ mod tests {
         // 본문 없이 끝 — 첫 키 시각을 읽을 수 없어 Err이면 된다(예전에는 8GB 할당 시도).
         let error = read(&out).expect_err("거대 프레임 수");
         assert!(matches!(error, super::SpineError::Binary(_)));
+    }
+
+    #[test]
+    fn zero_frame_timeline_keeps_the_stream_in_sync() {
+        // 프레임 수 0인 뼈 타임라인 뒤에 정상 타임라인이 와도 바이트가 어긋나지 않아야 한다.
+        let mut out = Vec::new();
+        out.extend_from_slice(&0_i32.to_be_bytes());
+        out.extend_from_slice(&0_i32.to_be_bytes());
+        push_string(&mut out, "4.1.24");
+        for value in [0.0_f32, 0.0, 100.0, 100.0] {
+            push_f32(&mut out, value);
+        }
+        out.push(0); // nonessential
+        out.push(0); // strings
+        out.push(1); // bones
+        push_string(&mut out, "root");
+        for value in [0.0_f32, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0] {
+            push_f32(&mut out, value);
+        }
+        out.push(0); // transform mode
+        out.push(0); // skinRequired
+        out.push(0); // slots
+        out.extend(std::iter::repeat_n(0, 3)); // ik, transform, path
+        out.push(0); // default skin
+        out.push(0); // named skins
+        out.push(0); // events
+        out.push(1); // animations
+        push_string(&mut out, "idle");
+        out.push(0); // timeline count
+        out.push(0); // slot timelines
+        out.push(1); // bone timelines
+        out.push(0); // bone 0
+        out.push(2); // kinds
+        out.push(0); // rotate (빈 타임라인)
+        out.push(0); // frame count 0
+        out.push(0); // bezier count
+        out.push(0); // rotate
+        out.push(1); // frame count 1
+        out.push(0); // bezier count
+        push_f32(&mut out, 0.0); // time
+        push_f32(&mut out, 5.0); // value
+        out.push(0); // ik
+        out.push(0); // transform
+        out.push(0); // path
+        out.push(0); // deform
+        out.push(0); // draw order
+        out.push(0); // events
+        let data = read(&out).expect("binary");
+        let animation = &data.animations["idle"];
+        assert_eq!(animation.timelines.len(), 1);
+        match &animation.timelines[0] {
+            super::Timeline::Bone { keys, .. } => {
+                assert_eq!(keys.len(), 1);
+                assert_eq!(keys[0].values[0], 5.0);
+            }
+            other => panic!("뼈 타임라인이 아니다: {other:?}"),
+        }
     }
 
     #[test]
