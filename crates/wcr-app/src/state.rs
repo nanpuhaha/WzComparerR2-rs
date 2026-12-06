@@ -124,6 +124,10 @@ pub struct AppState {
     pub batch: BatchPanel,
     /// MapRender 탭 상태(맵 합성·카메라 — MAP-01~04).
     pub maprender: MapRenderState,
+    /// 월드맵 탭 상태(MAP-08).
+    pub worldmap: crate::worldmap::WorldMapState,
+    /// 다음 프레임에 활성화할 탭(텔레포트 등).
+    pub pending_tab: Option<crate::tabs::Tab>,
     /// 마지막 비교 결과.
     pub differences: Vec<Difference>,
     /// 비교 탭에서 바뀐 항목만 볼지 여부.
@@ -175,6 +179,8 @@ impl AppState {
             catalog: CatalogState::default(),
             batch: BatchPanel::default(),
             maprender: MapRenderState::default(),
+            worldmap: crate::worldmap::WorldMapState::default(),
+            pending_tab: None,
             differences: Vec::new(),
             only_changes: true,
             scene: demo_scene(),

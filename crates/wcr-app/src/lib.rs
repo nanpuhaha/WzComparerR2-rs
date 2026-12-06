@@ -35,6 +35,7 @@ pub mod settings;
 pub mod state;
 pub mod tabs;
 pub mod tree;
+pub mod worldmap;
 
 pub use app::WcrApp;
 pub use batch::{BatchFilter, BatchPanel, BatchRequest, BatchSession};

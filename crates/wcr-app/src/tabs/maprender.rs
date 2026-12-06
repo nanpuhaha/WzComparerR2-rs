@@ -64,6 +64,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     state.refresh_maprender(ui.ctx(), (width, height));
 
     status(ui, state);
+    overlays(ui, state);
 
     let Some(preview) = state.maprender.preview.as_ref() else {
         if state.maprender.error.is_none() {
@@ -302,6 +303,32 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
         }
     });
     ui.horizontal_wrapped(|ui| {
+        let mut changed = false;
+        changed |= ui
+            .checkbox(&mut state.maprender.lightmap_enabled, "라이트맵")
+            .changed();
+        changed |= ui
+            .checkbox(&mut state.maprender.water_enabled, "물 효과")
+            .changed();
+        if changed {
+            state.maprender.mark_dirty();
+        }
+        ui.separator();
+        if let Some(data) = state.maprender.data.as_ref() {
+            let light = data.light.as_ref().map_or("없음".to_owned(), |light| {
+                format!("조명 {}개", light.lights.len())
+            });
+            ui.weak(format!(
+                "빛: {light} · 물: {}",
+                if state.maprender.water_enabled {
+                    "waterBack/Front 기본값"
+                } else {
+                    "끔"
+                }
+            ));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
         let play_label = if state.maprender.playing {
             "일시정지"
         } else {
@@ -348,6 +375,15 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
         if ui.button("축소").clicked() {
             state.map_zoom(0.8);
         }
+        if ui.button("옵션").clicked() {
+            state.maprender.show_options = !state.maprender.show_options;
+        }
+        if ui.button("단축키").clicked() {
+            state.maprender.show_hotkeys = !state.maprender.show_hotkeys;
+        }
+        if ui.button("채팅").clicked() {
+            state.maprender.show_chat = !state.maprender.show_chat;
+        }
         if ui.button("PNG 저장").clicked()
             && let Err(error) = state.export_map_png()
         {
@@ -387,6 +423,85 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
             state.maprender.sim_steps
         ));
     });
+    // 스파인 선택기(MAP-12) — 배경과 애니메이션을 고른다.
+    if !state.maprender.spine_items.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("스파인");
+            let mut selected = state.maprender.selected_spine;
+            let current = state
+                .maprender
+                .spine_items
+                .get(selected)
+                .map(|item| item.label.clone())
+                .unwrap_or_default();
+            egui::ComboBox::from_label("배경")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for (index, item) in state.maprender.spine_items.iter().enumerate() {
+                        ui.selectable_value(&mut selected, index, item.label.clone());
+                    }
+                });
+            if selected != state.maprender.selected_spine {
+                state.maprender.selected_spine = selected;
+                state.maprender.mark_dirty();
+            }
+            let names = state.maprender.spine_animation_names();
+            let mut chosen = state
+                .maprender
+                .spine_items
+                .get(state.maprender.selected_spine)
+                .and_then(|item| item.animation.clone());
+            egui::ComboBox::from_label("애니메이션")
+                .selected_text(chosen.clone().unwrap_or_else(|| "없음".to_owned()))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(chosen.is_none(), "없음(셋업 포즈)")
+                        .clicked()
+                    {
+                        chosen = None;
+                    }
+                    for name in &names {
+                        ui.selectable_value(&mut chosen, Some(name.clone()), name);
+                    }
+                });
+            if let Some(item) = state
+                .maprender
+                .spine_items
+                .get_mut(state.maprender.selected_spine)
+                && item.animation != chosen
+            {
+                item.animation = chosen;
+                state.maprender.mark_dirty();
+            }
+            ui.weak(format!("{}개", state.maprender.spine_items.len()));
+        });
+    }
+    // 포탈 이동(MAP-08) — 커서가 포탈 위에 있으면 그 맵으로 갈 수 있다.
+    if let Some(index) = state.maprender.hovered_portal {
+        let destination = state
+            .maprender
+            .data
+            .as_ref()
+            .and_then(|data| data.portals.get(index))
+            .and_then(|portal| portal.to_map);
+        if let Some(destination) = destination {
+            let hint = state.maprender.portal_hint(index).unwrap_or("").to_owned();
+            ui.horizontal(|ui| {
+                if ui
+                    .button(format!(
+                        "포탈로 이동: {} ({destination})",
+                        short_hint(&hint)
+                    ))
+                    .clicked()
+                {
+                    match state.teleport_to_map(destination) {
+                        Ok(()) => {}
+                        Err(error) => state.status = error,
+                    }
+                }
+            });
+        }
+    }
     // 캡처(MAP-14) — 현재 화면과 전체 맵.
     ui.horizontal_wrapped(|ui| {
         ui.label("캡처");
@@ -434,6 +549,113 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
     });
 }
 
+/// 포탈 안내의 첫 줄(버튼에 넣을 짧은 문구).
+fn short_hint(hint: &str) -> String {
+    hint.split('·').next().unwrap_or(hint).trim().to_owned()
+}
+
+/// 인게임 UI(MAP-10) — 채팅·옵션·단축키.
+fn overlays(ui: &mut Ui, state: &mut AppState) {
+    if state.maprender.show_chat {
+        let mut open = true;
+        egui::Window::new("채팅")
+            .id(egui::Id::unique("wcr-map-chat"))
+            .anchor(egui::Align2::LEFT_BOTTOM, [10.0, -10.0])
+            .default_width(360.0)
+            .max_height(220.0)
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(140.0)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for line in state.maprender.chat.iter().rev().take(40).rev() {
+                            ui.label(line);
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut state.maprender.chat_input)
+                            .hint_text("명령(예: /map 100000000, /help)")
+                            .desired_width(260.0),
+                    );
+                    let _ = access::label_a11y(edit, egui::Role::TextInput, "채팅 입력");
+                    let pressed = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    let send = ui.button("보내기").clicked();
+                    if pressed || send {
+                        state.run_map_chat_command();
+                    }
+                });
+            });
+        state.maprender.show_chat = open;
+    }
+    if state.maprender.show_hotkeys {
+        let mut open = true;
+        egui::Window::new("단축키")
+            .id(egui::Id::unique("wcr-map-hotkeys"))
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                for (key, action) in [
+                    ("끌기", "지도 이동"),
+                    ("휠", "확대·축소"),
+                    ("재생", "애니메이션·파티클 진행"),
+                    ("F1", "단축키 안내"),
+                    ("Esc", "안내 닫기"),
+                ] {
+                    ui.label(format!("{key} — {action}"));
+                }
+                ui.separator();
+                ui.weak(
+                    "채팅 명령: /map <ID> · /minimap · /spine · /light · /water · /reset · /help",
+                );
+            });
+        state.maprender.show_hotkeys = open;
+    }
+    if state.maprender.show_options {
+        let mut open = true;
+        egui::Window::new("옵션")
+            .id(egui::Id::unique("wcr-map-options"))
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                let mut changed = false;
+                changed |= ui
+                    .checkbox(&mut state.maprender.options.show_back, "배경")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut state.maprender.options.show_objects, "오브젝트")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut state.maprender.options.show_tiles, "타일")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut state.maprender.options.show_life, "몹/NPC")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut state.maprender.options.show_particles, "파티클 표식")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut state.maprender.options.show_minimap, "미니맵")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut state.maprender.lightmap_enabled, "라이트맵")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut state.maprender.water_enabled, "물 효과")
+                    .changed();
+                if changed {
+                    state.maprender.mark_dirty();
+                }
+                ui.separator();
+                ui.weak(format!(
+                    "파티클 시스템 {}개 · 스파인 {}개",
+                    state.maprender.particle_systems.len(),
+                    state.maprender.spine_items.len()
+                ));
+            });
+        state.maprender.show_options = open;
+    }
+}
+
 /// 해상도 프리셋 이름.
 fn resolution_label(screen: Option<(u32, u32)>) -> String {
     match screen {
@@ -476,11 +698,31 @@ fn status(ui: &mut Ui, state: &AppState) {
             stats.culled,
             stats.missing
         ));
-        if stats.particles > 0 || stats.lights > 0 {
+        if stats.particle_sprites > 0 || !state.maprender.particle_systems.is_empty() {
             ui.weak(format!(
-                "파티클 표식 {} · 조명 표식 {} (실제 시스템·빛 계산은 Slice 4)",
-                stats.particles, stats.lights
+                "파티클 {}개(시스템 {} · 표식 {}){}",
+                stats.particle_sprites,
+                state.maprender.particle_systems.len(),
+                stats.particles,
+                if stats.lightmap {
+                    " · 라이트맵 적용"
+                } else {
+                    ""
+                }
             ));
+        }
+        if stats.spine > 0 {
+            ui.weak(format!(
+                "스파인 사각형 {}개{}",
+                stats.spine,
+                if stats.water {
+                    " · 물 오버레이 적용"
+                } else {
+                    ""
+                }
+            ));
+        } else if stats.water {
+            ui.weak("물 오버레이 적용");
         }
         if stats.previews > 0 || !state.maprender.placed_previews.is_empty() {
             ui.weak(format!(
