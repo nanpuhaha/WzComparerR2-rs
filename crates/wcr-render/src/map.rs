@@ -44,6 +44,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::shader::{LightSettings, WaterSettings, spot_falloff};
 use wcr_core::Color;
 use wcr_core::map::{
     Back, Life, LifeKind, LifePose, MapData, MapRect, MiniMapInfo, Obj, ObjMotion, Tile, TileMode,
@@ -442,6 +443,42 @@ impl PreviewPlacement {
     }
 }
 
+/// 파티클 하나(앱이 시뮬레이션한 결과, MAP-06).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParticleDraw {
+    /// 텍스처 키(앱 해석기 기준).
+    pub key: String,
+    /// 월드 x.
+    pub x: f32,
+    /// 월드 y.
+    pub y: f32,
+    /// 그림 크기(px, 0이면 [`Self::scale`]을 쓴다 — 고전 방식).
+    pub size: f32,
+    /// 그림 배율(모듈 방식).
+    pub scale: f32,
+    /// 회전(도).
+    pub rotation: f32,
+    /// 색(RGBA, 0~1).
+    pub color: [f32; 4],
+    /// 가산 혼합.
+    pub additive: bool,
+}
+
+/// 스파인 사각형 하나(앱이 포즈를 평가해 넘긴다, MAP-12).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpineDraw {
+    /// 페이지 텍스처 키.
+    pub key: String,
+    /// 월드 좌표 네 꼭짓점(좌상·우상·우하·좌하).
+    pub corners: [[f32; 2]; 4],
+    /// UV.
+    pub uvs: [[f32; 2]; 4],
+    /// 색(RGBA, 0~1).
+    pub color: [f32; 4],
+    /// 가산 혼합.
+    pub additive: bool,
+}
+
 /// 무엇을 그릴지.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapViewOptions {
@@ -489,6 +526,17 @@ pub struct MapViewOptions {
     pub life_poses: BTreeMap<u32, LifePose>,
     /// 스킬·아바타 미리보기(맨 위에 그린다, MAP-13).
     pub previews: Vec<PreviewPlacement>,
+    /// 조명 라이트맵을 적용할지(MAP-05).
+    ///
+    /// 원본 `PrepareLightMap`/`ApplyLightMap`처럼 화면 전체를 곱셈 합성한다. 기본은 꺼 둔다
+    /// (map.light가 있는 맵에서 켜면 화면이 어두워진다).
+    pub apply_light: bool,
+    /// 물 오버레이(`waterBack`/`waterFront` CPU 폴백). `None`이면 그리지 않는다.
+    pub water: Option<WaterSettings>,
+    /// 파티클(MAP-06) — 앱이 시뮬레이션한 결과.
+    pub particles: Vec<ParticleDraw>,
+    /// 스파인 배경(MAP-12) — 앱이 포즈를 평가해 넘긴 사각형.
+    pub spine: Vec<SpineDraw>,
     /// 시차 배경(`rx`/`ry`)의 기준점 — 원본 `Camera.Center`.
     ///
     /// `None`이면 지금 카메라 중심을 쓴다(화면 미리보기). 전체 맵 캡처처럼 **여러 카메라로
@@ -527,6 +575,10 @@ impl Default for MapViewOptions {
             time_ms: 0,
             life_poses: BTreeMap::new(),
             previews: Vec::new(),
+            apply_light: false,
+            water: None,
+            particles: Vec::new(),
+            spine: Vec::new(),
             parallax_center: None,
         }
     }
@@ -579,6 +631,14 @@ pub struct MapViewStats {
     pub reactors: usize,
     /// 그린 파티클 표식 수.
     pub particles: usize,
+    /// 그린 파티클 그림 수(MAP-06).
+    pub particle_sprites: usize,
+    /// 그린 스파인 사각형 수(MAP-12).
+    pub spine: usize,
+    /// 라이트맵을 적용했는가.
+    pub lightmap: bool,
+    /// 물 오버레이를 적용했는가.
+    pub water: bool,
     /// 그린 조명 표식 수.
     pub lights: usize,
     /// 그린 미리보기(스킬·아바타) 수.
@@ -639,6 +699,10 @@ impl FramePainter<'_> {
                     self.stats.backs += 1;
                 }
             }
+        }
+        // 스파인 배경(MAP-12) — 배경 그림 뒤가 아니라 배경 다음·층 앞에 둔다(배경 스파인 용도).
+        if !options.spine.is_empty() {
+            self.draw_spine(sprites, options);
         }
         // 원본 `LoadLife`/`LoadReactor`는 생명체·반응기를 층 컨테이너에 넣는다. 층 번호가
         // `data.layers`에만 있는 것은 아니다 — 발판 층이 8 이상이거나 중간 층이 빈 맵(희소
@@ -714,8 +778,15 @@ impl FramePainter<'_> {
         }
         // 원본 `Effect` 컨테이너 — Slice 2는 위치 표식만 그린다(실제 시스템은 MAP-06/05).
         self.draw_effects(data, options);
+        // 파티클(MAP-06) — 원본 `Effect` 컨테이너의 실제 그림.
+        if !options.particles.is_empty() {
+            self.draw_particles(sprites, options);
+        }
         // 스킬·아바타 미리보기(원본 `Fly.Skill`/`DraggableItem`) — 맵 위에 가장 나중에 얹는다.
         self.draw_previews(sprites, options);
+        // 물·빛(MAP-05) — 장면 위에 한 번 적용한다(원본 `ApplyLightMap`과 같은 순서).
+        self.apply_light(data, sprites, options);
+        self.apply_water(options);
         if options.show_footholds {
             for group in &data.footholds {
                 for foothold in &group.footholds {
@@ -811,6 +882,265 @@ impl FramePainter<'_> {
                 },
             );
         }
+    }
+
+    /// 스파인 사각형(MAP-12) — 앱이 평가한 포즈를 그대로 그린다.
+    fn draw_spine(&mut self, sprites: &mut dyn SpriteSource, options: &MapViewOptions) {
+        for draw in &options.spine {
+            let Some(sprite) = self.fetch(&draw.key, sprites, options.time_ms) else {
+                continue;
+            };
+            let screen: [[f32; 2]; 4] = draw.corners.map(|corner| {
+                let (x, y) = self.camera.world_to_screen(corner[0], corner[1]);
+                [x, y]
+            });
+            let (left, top, right, bottom) = quad_bounds(&screen);
+            if right < 0.0
+                || bottom < 0.0
+                || left > self.camera.width() as f32
+                || top > self.camera.height() as f32
+            {
+                self.stats.culled += 1;
+                continue;
+            }
+            self.blit_quad(&sprite.image, screen, draw.uvs, draw.color, draw.additive);
+            self.stats.spine += 1;
+        }
+    }
+
+    /// 파티클 그림(MAP-06) — 회전·배율을 반영해 텍스처 하나를 그린다.
+    fn draw_particles(&mut self, sprites: &mut dyn SpriteSource, options: &MapViewOptions) {
+        for draw in &options.particles {
+            let Some(sprite) = self.fetch(&draw.key, sprites, options.time_ms) else {
+                continue;
+            };
+            let (width, height) = (sprite.image.width() as f32, sprite.image.height() as f32);
+            if width <= 0.0 || height <= 0.0 || !draw.x.is_finite() || !draw.y.is_finite() {
+                continue;
+            }
+            let factor = if draw.size > 0.0 {
+                // 고전 방식: `size`는 텍스처 대각선의 절반 기준 반지름(원본 `size / rad`).
+                let rad = (width * width + height * height).sqrt() / std::f32::consts::SQRT_2;
+                draw.size / rad.max(0.001)
+            } else {
+                draw.scale
+            };
+            if !factor.is_finite() || factor <= 0.0 {
+                continue;
+            }
+            let (cx, cy) = self.camera.world_to_screen(draw.x, draw.y);
+            let half_width = width * factor * self.camera.zoom() / 2.0;
+            let half_height = height * factor * self.camera.zoom() / 2.0;
+            let radians = draw.rotation.to_radians();
+            let (sin, cos) = radians.sin_cos();
+            let mut corners = [[0.0_f32; 2]; 4];
+            for (index, (sx, sy)) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .into_iter()
+                .enumerate()
+            {
+                let x = sx * half_width;
+                let y = sy * half_height;
+                corners[index] = [cx + x * cos - y * sin, cy + x * sin + y * cos];
+            }
+            let (left, top, right, bottom) = quad_bounds(&corners);
+            if right < 0.0
+                || bottom < 0.0
+                || left > self.camera.width() as f32
+                || top > self.camera.height() as f32
+            {
+                self.stats.culled += 1;
+                continue;
+            }
+            self.blit_quad(
+                &sprite.image,
+                corners,
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                draw.color,
+                draw.additive,
+            );
+            self.stats.particle_sprites += 1;
+        }
+    }
+
+    /// 물·빛(MAP-05) — 라이트맵을 곱하고 물을 얹는다.
+    fn apply_light(
+        &mut self,
+        data: &MapData,
+        sprites: &mut dyn SpriteSource,
+        options: &MapViewOptions,
+    ) {
+        if !options.apply_light {
+            return;
+        }
+        let Some(settings) = settings_light(data, options) else {
+            return;
+        };
+        let width = self.frame.width() as usize;
+        let height = self.frame.height() as usize;
+        if width == 0 || height == 0 {
+            return;
+        }
+        // 라이트맵: back_color로 채우고 스포트 라이트를 더한다(원본 `PrepareLightMap`).
+        let mut map = vec![[0.0_f32; 3]; width * height];
+        for pixel in &mut map {
+            *pixel = [
+                settings.back_color[0],
+                settings.back_color[1],
+                settings.back_color[2],
+            ];
+        }
+        for light in &settings.lights {
+            let (left, top) = self
+                .camera
+                .world_to_screen(light.x - light.outer_radius, light.y - light.outer_radius);
+            let (right, bottom) = self
+                .camera
+                .world_to_screen(light.x + light.outer_radius, light.y + light.outer_radius);
+            let start_x = (left.floor() as i32).max(0);
+            let start_y = (top.floor() as i32).max(0);
+            let end_x = (right.ceil() as i32).min(width as i32);
+            let end_y = (bottom.ceil() as i32).min(height as i32);
+            for y in start_y..end_y {
+                for x in start_x..end_x {
+                    let (world_x, world_y) = self.camera.screen_to_world(x as f32, y as f32);
+                    let falloff = spot_falloff(light, world_x, world_y) * light.color[3];
+                    if falloff <= 0.0 {
+                        continue;
+                    }
+                    let pixel = &mut map[y as usize * width + x as usize];
+                    pixel[0] += light.color[0] * falloff;
+                    pixel[1] += light.color[1] * falloff;
+                    pixel[2] += light.color[2] * falloff;
+                }
+            }
+        }
+        // 조명 오브젝트(원본 `DrawTextureLight`) — `light`가 켜진 오브젝트 그림을 더한다.
+        for layer in &data.layers {
+            for obj in &layer.objects {
+                if !obj.light || obj.hide {
+                    continue;
+                }
+                let Some(key) = obj.sprite_key() else {
+                    continue;
+                };
+                let Some(sprite) = self.fetch(&key, sprites, options.time_ms) else {
+                    continue;
+                };
+                let (center_x, center_y) = self.camera.world_to_screen(obj.x as f32, obj.y as f32);
+                let origin_x = if obj.flip {
+                    sprite.image.width() as f32 - sprite.origin.0 as f32
+                } else {
+                    sprite.origin.0 as f32
+                };
+                let zoom = self.camera.zoom();
+                let left = center_x - origin_x * zoom;
+                let top = center_y - sprite.origin.1 as f32 * zoom;
+                let screen_w = (sprite.image.width() as f32 * zoom).round().max(1.0) as i32;
+                let screen_h = (sprite.image.height() as f32 * zoom).round().max(1.0) as i32;
+                for dy in 0..screen_h {
+                    let y = top.round() as i32 + dy;
+                    if y < 0 || y >= height as i32 {
+                        continue;
+                    }
+                    for dx in 0..screen_w {
+                        let x = left.round() as i32 + dx;
+                        if x < 0 || x >= width as i32 {
+                            continue;
+                        }
+                        let source_x = ((dx as f32 + 0.5) / zoom).floor() as u32;
+                        let source_y = ((dy as f32 + 0.5) / zoom).floor() as u32;
+                        let source_x = if obj.flip {
+                            sprite.image.width().saturating_sub(1 + source_x)
+                        } else {
+                            source_x
+                        };
+                        let Some(source) = sprite.image.pixel(source_x as i32, source_y as i32)
+                        else {
+                            continue;
+                        };
+                        let alpha = f32::from(source[3]) / 255.0;
+                        if alpha <= 0.0 {
+                            continue;
+                        }
+                        let pixel = &mut map[y as usize * width + x as usize];
+                        pixel[0] += f32::from(source[0]) / 255.0 * alpha;
+                        pixel[1] += f32::from(source[1]) / 255.0 * alpha;
+                        pixel[2] += f32::from(source[2]) / 255.0 * alpha;
+                    }
+                }
+            }
+        }
+        let limit = if settings.luminance_limit > 0.0 {
+            settings.luminance_limit
+        } else {
+            1.0
+        };
+        for y in 0..height {
+            for x in 0..width {
+                let light = map[y * width + x];
+                if let Some(pixel) = self.frame.pixel(x as i32, y as i32) {
+                    let mut color = Color {
+                        r: pixel[0],
+                        g: pixel[1],
+                        b: pixel[2],
+                        a: pixel[3],
+                    };
+                    color.r = ((f32::from(color.r) * light[0].min(limit)).round()).clamp(0.0, 255.0)
+                        as u8;
+                    color.g = ((f32::from(color.g) * light[1].min(limit)).round()).clamp(0.0, 255.0)
+                        as u8;
+                    color.b = ((f32::from(color.b) * light[2].min(limit)).round()).clamp(0.0, 255.0)
+                        as u8;
+                    self.frame.set_pixel(x as i32, y as i32, color);
+                }
+            }
+        }
+        self.stats.lightmap = true;
+    }
+
+    /// 물 오버레이(MAP-05 CPU 폴백).
+    fn apply_water(&mut self, options: &MapViewOptions) {
+        let Some(water) = options.water.as_ref() else {
+            return;
+        };
+        let width = self.frame.width();
+        let height = self.frame.height();
+        if width == 0 || height == 0 {
+            return;
+        }
+        for y in 0..height {
+            let (_, world_y) = self.camera.screen_to_world(0.0, y as f32);
+            if world_y < water.min_y || world_y > water.max_y {
+                continue;
+            }
+            for x in 0..width {
+                let water_pixel = water.pixel(world_y, options.time_ms, y as f32, height as f32);
+                if water_pixel[3] <= 0.0 {
+                    continue;
+                }
+                if let Some(dest) = self.frame.pixel(x as i32, y as i32) {
+                    let source = [
+                        (water_pixel[0].clamp(0.0, 1.0) * 255.0) as u8,
+                        (water_pixel[1].clamp(0.0, 1.0) * 255.0) as u8,
+                        (water_pixel[2].clamp(0.0, 1.0) * 255.0) as u8,
+                        (water_pixel[3].clamp(0.0, 1.0) * 255.0) as u8,
+                    ];
+                    if let Some(blended) = blend(dest, source, 255) {
+                        self.frame.set_pixel(
+                            x as i32,
+                            y as i32,
+                            Color {
+                                r: blended[0],
+                                g: blended[1],
+                                b: blended[2],
+                                a: blended[3],
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        self.stats.water = true;
     }
 
     /// 배경 하나. 그렸으면 `true`.
@@ -1322,6 +1652,123 @@ impl FramePainter<'_> {
             }
         }
     }
+    /// 텍스처 사각형(스파인·파티클)을 두 삼각형으로 합성한다.
+    ///
+    /// UV 보간은 무게중심 좌표로 하고, 표본은 최근접이다(결정적). `color`의 알파를 곱한다.
+    fn blit_quad(
+        &mut self,
+        image: &RasterImage,
+        corners: [[f32; 2]; 4],
+        uvs: [[f32; 2]; 4],
+        color: [f32; 4],
+        additive: bool,
+    ) {
+        let alpha = (color[3].clamp(0.0, 1.0) * 255.0) as u8;
+        if alpha == 0 || image.width() == 0 || image.height() == 0 {
+            return;
+        }
+        let (left, top, right, bottom) = quad_bounds(&corners);
+        let start_x = (left.floor() as i32).max(0);
+        let start_y = (top.floor() as i32).max(0);
+        let end_x = (right.ceil() as i32).min(self.frame.width() as i32);
+        let end_y = (bottom.ceil() as i32).min(self.frame.height() as i32);
+        for y in start_y..end_y {
+            for x in start_x..end_x {
+                let point = [x as f32 + 0.5, y as f32 + 0.5];
+                let Some((u, v)) = interpolate_uv(&corners, &uvs, point) else {
+                    continue;
+                };
+                let source_x = (u * image.width() as f32).floor() as i32;
+                let source_y = (v * image.height() as f32).floor() as i32;
+                let Some(source) = image.pixel(source_x, source_y) else {
+                    continue;
+                };
+                if source[3] == 0 {
+                    continue;
+                }
+                let tinted = [
+                    (u32::from(source[0]) * u32::from((color[0].clamp(0.0, 1.0) * 255.0) as u8)
+                        / 255) as u8,
+                    (u32::from(source[1]) * u32::from((color[1].clamp(0.0, 1.0) * 255.0) as u8)
+                        / 255) as u8,
+                    (u32::from(source[2]) * u32::from((color[2].clamp(0.0, 1.0) * 255.0) as u8)
+                        / 255) as u8,
+                    source[3],
+                ];
+                let Some(dest) = self.frame.pixel(x, y) else {
+                    continue;
+                };
+                let blended = if additive {
+                    blend_additive(dest, tinted, alpha)
+                } else {
+                    blend(dest, tinted, alpha)
+                };
+                if let Some(blended) = blended {
+                    self.frame.set_pixel(
+                        x,
+                        y,
+                        Color {
+                            r: blended[0],
+                            g: blended[1],
+                            b: blended[2],
+                            a: blended[3],
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// 사각형의 화면 경계.
+fn quad_bounds(corners: &[[f32; 2]; 4]) -> (f32, f32, f32, f32) {
+    let mut left = f32::INFINITY;
+    let mut top = f32::INFINITY;
+    let mut right = f32::NEG_INFINITY;
+    let mut bottom = f32::NEG_INFINITY;
+    for corner in corners {
+        left = left.min(corner[0]);
+        top = top.min(corner[1]);
+        right = right.max(corner[0]);
+        bottom = bottom.max(corner[1]);
+    }
+    (left, top, right, bottom)
+}
+
+/// 사각형(두 삼각형) 안의 점의 UV. 밖이면 `None`.
+fn interpolate_uv(
+    corners: &[[f32; 2]; 4],
+    uvs: &[[f32; 2]; 4],
+    point: [f32; 2],
+) -> Option<(f32, f32)> {
+    for triangle in [[0_usize, 1, 2], [0, 2, 3]] {
+        let a = corners[triangle[0]];
+        let b = corners[triangle[1]];
+        let c = corners[triangle[2]];
+        let denominator = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+        if denominator.abs() <= f32::EPSILON {
+            continue;
+        }
+        let l1 =
+            ((b[1] - c[1]) * (point[0] - c[0]) + (c[0] - b[0]) * (point[1] - c[1])) / denominator;
+        let l2 =
+            ((c[1] - a[1]) * (point[0] - c[0]) + (a[0] - c[0]) * (point[1] - c[1])) / denominator;
+        let l3 = 1.0 - l1 - l2;
+        if l1 >= -1e-4 && l2 >= -1e-4 && l3 >= -1e-4 {
+            let u = l1 * uvs[triangle[0]][0] + l2 * uvs[triangle[1]][0] + l3 * uvs[triangle[2]][0];
+            let v = l1 * uvs[triangle[0]][1] + l2 * uvs[triangle[1]][1] + l3 * uvs[triangle[2]][1];
+            return Some((u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)));
+        }
+    }
+    None
+}
+
+/// 맵 데이터의 조명을 CPU 라이트맵 설정으로.
+fn settings_light(data: &MapData, options: &MapViewOptions) -> Option<LightSettings> {
+    if !options.apply_light {
+        return None;
+    }
+    data.light.as_ref().and_then(LightSettings::from_map)
 }
 
 /// 배경을 그리는 순서 — 원본은 `Back`/`Front` 컨테이너를 각각 `(Z0, Z1)`로 정렬하고

@@ -18,6 +18,7 @@ pub mod compare;
 pub mod map;
 pub mod painter;
 pub mod scene;
+pub mod shader;
 pub mod tooltip;
 
 #[cfg(feature = "gpu")]
