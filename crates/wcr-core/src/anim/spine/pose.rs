@@ -216,6 +216,18 @@ fn apply_animation(
                             bone.y = values[1];
                         }
                     }
+                    BoneTimelineKind::TranslateX => {
+                        let values = sample_keys(keys, time, 1, &[bone.x]);
+                        if let Some(value) = values.first() {
+                            bone.x = *value;
+                        }
+                    }
+                    BoneTimelineKind::TranslateY => {
+                        let values = sample_keys(keys, time, 2, &[bone.x, bone.y]);
+                        if values.len() == 2 {
+                            bone.y = values[1];
+                        }
+                    }
                     BoneTimelineKind::Scale => {
                         let values = sample_keys(keys, time, 2, &[bone.scale_x, bone.scale_y]);
                         if values.len() == 2 {
@@ -223,8 +235,22 @@ fn apply_animation(
                             bone.scale_y = values[1];
                         }
                     }
+                    BoneTimelineKind::ScaleX => {
+                        let values = sample_keys(keys, time, 1, &[bone.scale_x]);
+                        if let Some(value) = values.first() {
+                            bone.scale_x = *value;
+                        }
+                    }
+                    BoneTimelineKind::ScaleY => {
+                        let values = sample_keys(keys, time, 2, &[bone.scale_x, bone.scale_y]);
+                        if values.len() == 2 {
+                            bone.scale_y = values[1];
+                        }
+                    }
                     // 전단은 회전에 더하지 않는다(모듈 설명).
-                    BoneTimelineKind::Shear => {}
+                    BoneTimelineKind::Shear
+                    | BoneTimelineKind::ShearX
+                    | BoneTimelineKind::ShearY => {}
                 }
             }
             Timeline::Color { slot, keys } => {

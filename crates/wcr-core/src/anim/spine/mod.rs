@@ -290,10 +290,22 @@ pub enum BoneTimelineKind {
     Rotate,
     /// 이동(x,y).
     Translate,
+    /// 이동 x만(4.x `TranslateX` 타임라인).
+    TranslateX,
+    /// 이동 y만.
+    TranslateY,
     /// 크기(x,y).
     Scale,
+    /// 크기 x만.
+    ScaleX,
+    /// 크기 y만.
+    ScaleY,
     /// 전단(x,y).
     Shear,
+    /// 전단 x만.
+    ShearX,
+    /// 전단 y만.
+    ShearY,
 }
 
 /// 뼈 키프레임 하나. `values`는 종류에 따라 `[angle, 0]`/`[x, y]`다.
@@ -732,6 +744,7 @@ fn read_animation(
             ];
             for (key, kind) in kinds {
                 if let Some(keys) = bone.get(key) {
+                    let kind = axis_kind(keys, kind);
                     let keys = read_bone_keys(keys, kind);
                     if !keys.is_empty() {
                         animation.timelines.push(Timeline::Bone {
@@ -846,6 +859,27 @@ fn read_animation(
     Some(animation)
 }
 
+/// x/y 타임라인 중 한 축만 있는 JSON(4.x `TranslateX` 등)을 축 종류로 바꾼다.
+fn axis_kind(value: &Json, kind: BoneTimelineKind) -> BoneTimelineKind {
+    let has_x = value
+        .items()
+        .iter()
+        .any(|key| key.get("x").and_then(Json::as_f64).is_some());
+    let has_y = value
+        .items()
+        .iter()
+        .any(|key| key.get("y").and_then(Json::as_f64).is_some());
+    match (kind, has_x, has_y) {
+        (BoneTimelineKind::Translate, true, false) => BoneTimelineKind::TranslateX,
+        (BoneTimelineKind::Translate, false, true) => BoneTimelineKind::TranslateY,
+        (BoneTimelineKind::Scale, true, false) => BoneTimelineKind::ScaleX,
+        (BoneTimelineKind::Scale, false, true) => BoneTimelineKind::ScaleY,
+        (BoneTimelineKind::Shear, true, false) => BoneTimelineKind::ShearX,
+        (BoneTimelineKind::Shear, false, true) => BoneTimelineKind::ShearY,
+        _ => kind,
+    }
+}
+
 fn read_bone_keys(value: &Json, kind: BoneTimelineKind) -> Vec<BoneKey> {
     let mut keys: Vec<BoneKey> = value
         .items()
@@ -853,12 +887,16 @@ fn read_bone_keys(value: &Json, kind: BoneTimelineKind) -> Vec<BoneKey> {
         .map(|key| {
             let values = match kind {
                 BoneTimelineKind::Rotate => [number(key, "angle"), 0.0],
-                BoneTimelineKind::Translate => [number(key, "x"), number(key, "y")],
-                BoneTimelineKind::Scale => [
+                BoneTimelineKind::Translate
+                | BoneTimelineKind::TranslateX
+                | BoneTimelineKind::TranslateY => [number(key, "x"), number(key, "y")],
+                BoneTimelineKind::Scale | BoneTimelineKind::ScaleX | BoneTimelineKind::ScaleY => [
                     key.get("x").map_or(1.0, |v| v.as_f32().unwrap_or(1.0)),
                     key.get("y").map_or(1.0, |v| v.as_f32().unwrap_or(1.0)),
                 ],
-                BoneTimelineKind::Shear => [number(key, "x"), number(key, "y")],
+                BoneTimelineKind::Shear | BoneTimelineKind::ShearX | BoneTimelineKind::ShearY => {
+                    [number(key, "x"), number(key, "y")]
+                }
             };
             BoneKey {
                 time: number(key, "time"),
@@ -1118,6 +1156,28 @@ mod tests {
         let center_y = quad.corners.iter().map(|corner| corner[1]).sum::<f32>() / 4.0;
         assert!(center_x > 40.0 && center_x < 90.0, "center_x={center_x}");
         assert!(center_y.abs() < 30.0, "center_y={center_y}");
+    }
+
+    #[test]
+    fn single_axis_translate_keeps_the_other_setup_value() {
+        let text = r#"{
+            "skeleton": {"spine": "4.1.24"},
+            "bones": [{"name": "root", "x": 5, "y": 7}],
+            "slots": [{"name": "slot", "bone": "root", "attachment": "img"}],
+            "skins": {"default": {"attachments": {"slot": {"img": {"width": 8, "height": 8}}}}},
+            "animations": {"move": {"bones": {"root": {
+                "translate": [{"time": 0, "x": 5}, {"time": 1, "x": 105}]
+            }}, "duration": 1}}
+        }"#;
+        let asset = SpineAsset::new(
+            SkeletonData::from_json(text).expect("skeleton"),
+            Atlas::parse("img.png\nsize:16,16\nimg\nbounds:0,0,8,8\n").expect("atlas"),
+        );
+        let pose = asset.pose(Some("move"), 0.5, None);
+        let center_y =
+            pose.quads[0].corners.iter().map(|corner| corner[1]).sum::<f32>() / 4.0;
+        // y는 셋업 값 7을 유지해야 한다(예전에는 0으로 덮였다).
+        assert!((center_y - 7.0).abs() < 0.5, "center_y={center_y}");
     }
 
     #[test]

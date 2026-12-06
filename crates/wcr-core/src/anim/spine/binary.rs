@@ -666,11 +666,14 @@ impl<'a> Reader<'a> {
                 let (timeline_kind, channels) = match kind {
                     0 => (BoneTimelineKind::Rotate, 1),
                     1 => (BoneTimelineKind::Translate, 2),
-                    2 | 3 => (BoneTimelineKind::Translate, 1),
+                    2 => (BoneTimelineKind::TranslateX, 1),
+                    3 => (BoneTimelineKind::TranslateY, 1),
                     4 => (BoneTimelineKind::Scale, 2),
-                    5 | 6 => (BoneTimelineKind::Scale, 1),
+                    5 => (BoneTimelineKind::ScaleX, 1),
+                    6 => (BoneTimelineKind::ScaleY, 1),
                     7 => (BoneTimelineKind::Shear, 2),
-                    8 | 9 => (BoneTimelineKind::Shear, 1),
+                    8 => (BoneTimelineKind::ShearX, 1),
+                    9 => (BoneTimelineKind::ShearY, 1),
                     other => {
                         return Err(SpineError::Binary(format!("모르는 뼈 타임라인 {other}")));
                     }
