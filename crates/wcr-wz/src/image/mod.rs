@@ -19,7 +19,7 @@
 //! * **체크섬**(바이트 합) 검증과 무시 옵션.
 //! * **zlib 해제**: `Canvas` 픽셀 블록과 청크 암호화 폴백(`ChunkedEncryptedInputStream`).
 //! * **`.lua` 이미지** 본문.
-//! * **텍스트 이미지**(WZ-06, [`text`]): V1(`#Property`), V2(`Root`), `.txt` 원문.
+//! * **텍스트 이미지**(WZ-06, `text` 모듈 — 크레이트 내부): V1(`#Property`), V2(`Root`), `.txt` 원문.
 //!
 //! # 아직 아닌 것
 //!
