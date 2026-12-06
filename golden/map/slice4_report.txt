@@ -4,8 +4,8 @@ minimap=none
 back=2(front=0) portals=0 life=0 foothold_groups=0 footholds=0 ladder_ropes=0 reactors=0 particles=1 lights=1
 layer0: tS=None tiles=0 objs=1
 slice4 particles=1 particle_sprites=7 spine=2 lightmap=true water=true culled=0 missing=2
-particle leaf/0 @Map/Particle/MapParticle.img alive=7
+particle leaf/0 @Map/Particle/MapParticle.img/leaf alive=7
 spine spineA/0 Map/Back/spineA.img/spine0/0 animations=1 selected=idle
 spine 오브젝트 spineB/Map/Obj/spineB.img/0/0/0 Map/Obj/spineB.img/0/0/0 animations=1 selected=idle
 worldmap WorldMap [WorldMap] parent=- base=BaseImg/0 spots=1 links=0
-frame 200x160 fnv1a=7c935ea42daf683f
+frame 200x160 fnv1a=991cec163235ad25

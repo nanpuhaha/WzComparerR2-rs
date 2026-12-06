@@ -79,6 +79,19 @@ fn real_spine_particles_and_worldmap() {
         );
     }
     assert!(animations > 0, "스파인 애니메이션이 없다");
+    // 4.1 바이너리 스트림이 끝까지 맞게 읽혔는가 — 남은 바이트·경고가 있으면 어긋난 것이다.
+    for item in &state.maprender.spine_items {
+        println!(
+            "spine {} warnings={:?}",
+            item.label, item.asset.data.warnings
+        );
+        assert!(
+            item.asset.data.warnings.is_empty(),
+            "{} 스파인 경고: {:?}",
+            item.label,
+            item.asset.data.warnings
+        );
+    }
     state.maprender.playing = true;
     for _ in 0..10 {
         state.maprender.advance_animation(33.0);

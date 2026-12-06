@@ -358,7 +358,7 @@ wcr-app/src/
 | MAP-07 | 지형/이동/충돌 | `FootholdManager.cs`, seotbeo `BehaviorController.cs` | `map::foothold, mob_ai` | XL | 발판 그룹, 점프/비행 |
 | MAP-08 | 포탈/웨이월드맵 텔레포트 | `UI/UITeleport.cs`, `UI/UIWorldMap*.cs` | `ui::worldmap` | L | Graph.img 스크립트 연동. **구현(12-05)**: `WorldMap/*.img` 판독·월드맵 탭·스팟 클릭 텔레포트·포탈 버튼. QuestLimit/스크립트 조건은 남음 |
 | MAP-09 | 미니맵 | `UI/UIMiniMap.cs`, `UIMinimap2.cs`, `UIMiniMap3.cs` | `ui::minimap` | L | 축척/마스크 |
-| MAP-10 | 인게임 UI(채팅/툴팁/옵션/댄마쿠) | `UI/UIChatBox.cs`, `Tooltip2.cs`, `UIOptions.cs`, `UIDanmaku.cs`; 채팅 명령은 `FrmMapRender2.cs` 스위치(`/summon`, `/spine`, `/skill`, `/minimap`, `/map`, `/scene`, `/back`, `/date`, `/history`, `/home`, `/multibgm`, `/quest`, `/questex`, `/ani`, `/help`) + `CommandParser.cs`(옵션) | `ui::*` (egui) | XL | EmptyKeys 대체, 명령어는 기능 ID와 1:1 매핑. **구현(12-05)**: egui 채팅·옵션·단축키(명령 6종)·포탈 툴팁. 댄마쿠·명령 15종 전부는 남음 |
+| MAP-10 | 인게임 UI(채팅/툴팁/옵션/댄마쿠) | `UI/UIChatBox.cs`, `Tooltip2.cs`, `UIOptions.cs`, `UIDanmaku.cs`; 채팅 명령은 `FrmMapRender2.cs` 스위치(`/summon`, `/spine`, `/skill`, `/minimap`, `/map`, `/scene`, `/back`, `/date`, `/history`, `/home`, `/multibgm`, `/quest`, `/questex`, `/ani`, `/help`) + `CommandParser.cs`(옵션) | `ui::*` (egui) | XL | EmptyKeys 대체, 명령어는 기능 ID와 1:1 매핑. **구현(12-05)**: egui 채팅·옵션·단축키(명령 7종)·포탈 툴팁. 댄마쿠·명령 15종 전부는 남음 |
 | MAP-11 | 오디오/BGM/효과음 | `Music.cs`, `FrmMapRender2` 사운드 캐시 | `wcr-render::audio` | M | Bass 대체 **완료**(ADR 0011): `symphonia`(순수 Rust)로 MP3→f32 PCM, `cpal`로 장치 출력. 채널·샘플레이트는 선형 보간으로 장치에 맞추고, 희소하게 추가한 의존성 경계는 `xtask verify-arch`가 강제. 장치가 없으면 `NullBackend` 무음 폴백. 샘플 캐시·BGM 크로스페이드·핫플러그 재열기는 다음 단계 |
 | MAP-12 | 스파인 오브젝트/선택기 | `Animation/*`, `UI/UISpineSelector.cs` | `map::spine` | L | v2/v4. **구현(12-05)**: JSON 2.x/4.x·바이너리 4.x·애틀러스·타임라인 포즈·선택기. 2.x 바이너리·IK/deform은 남음 |
 | MAP-13 | 스킬 프리뷰/드래그 아이템 | `Patches2/SkillItem.cs`, `Draggable*.cs` | `map::patches` | M | 가이드/스냅 |
@@ -467,7 +467,7 @@ wcr-app/src/
 
 - `FrameAnimationData`/`FrameAnimator`: 프레임 지연(절대/상대), 반복, 상태 머신(`StateMachineAnimator`, MapRender), 반복 프레임(`RepeatableFrame*`).
 - Spine: `ISpineAnimationData`, `ISpineAnimator`, `SpineAnimationDataV2/V4`, `SpineLoader`, `WzSpineTextureLoader` — **Spine v2와 v4를 동시에** 지원. Rust 공식 런타임이 없으므로 (a) `spine-rs` 계열 크레이트 검증 또는 (b) JSON/바이너리 로더 + 타임라인 보간 직접 구현. 후자를 권장(의존성/라이선스 명확).
-  **구현(12-05)**: `wcr-core::anim::spine`이 (b)를 택했다 — 애틀러스, JSON 2.x/4.x, 바이너리 4.0/4.1(공식 spine-ts `SkeletonBinary` 4.1 형식: 2×int32 해시, 빅엔디언 float, 7비트 varint, 문자열 `길이+1`), rotate/translate/scale/shear/attachment/color/drawOrder 포즈. 로컬 실데이터 `2024Winter`가 4.1.24다.
+  **구현(12-05)**: `wcr-core::anim::spine`이 (b)를 택했다 — 애틀러스, JSON 2.x/4.x, 바이너리 4.1(공식 spine-ts `SkeletonBinary` 4.1 형식: 2×int32 해시, 빅엔디언 float, 7비트 varint, 문자열 `길이+1`. 4.0/4.2는 JSON 경로), rotate/translate/scale/shear/attachment/color/drawOrder 포즈. 로컬 실데이터 `2024Winter`가 4.1.24다.
 
 ---
 

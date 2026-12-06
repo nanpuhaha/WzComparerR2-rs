@@ -369,3 +369,116 @@ fn golden_slice4_map_report() {
         .expect("골든 리포트가 없다 — WCR_UPDATE_GOLDEN=1로 만든다");
     assert_eq!(report, expected);
 }
+
+// ── 리뷰 회귀 테스트(PR #12) ─────────────────────────────────────────────────
+
+#[test]
+fn spine_flip_mirrors_corners_about_placement_x() {
+    let (_fixture, mut state) = selected_state();
+    let context = egui::Context::default();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    let count = state.maprender.spine_items.len();
+    assert!(count > 0);
+    for index in 0..count {
+        for item in &mut state.maprender.spine_items {
+            item.flip = false;
+        }
+        let normal = state.maprender.spine_draws();
+        let item_x = state.maprender.spine_items[index].x as f32;
+        state.maprender.spine_items[index].flip = true;
+        let flipped = state.maprender.spine_draws();
+        assert_eq!(normal.len(), flipped.len());
+        if normal == flipped {
+            // 이 스파인은 그릴 사각형이 없다(다음 항목으로).
+            continue;
+        }
+        let mut changed = 0;
+        for (left, right) in normal.iter().zip(&flipped) {
+            if left.corners == right.corners {
+                continue;
+            }
+            changed += 1;
+            for (corner, mirrored) in left.corners.iter().zip(&right.corners) {
+                let expected = 2.0 * item_x - corner[0];
+                assert!(
+                    (mirrored[0] - expected).abs() < 0.01,
+                    "뒤집힌 x={} 기대={expected}",
+                    mirrored[0]
+                );
+                assert!((mirrored[1] - corner[1]).abs() < 0.01);
+            }
+            assert_eq!(left.uvs, right.uvs, "뒤집기는 기하만 바꾼다");
+        }
+        assert!(changed > 0);
+        return;
+    }
+    panic!("어떤 스파인에도 flip이 반영되지 않았다");
+}
+
+#[test]
+fn portal_without_destination_falls_back_to_graph() {
+    use wcr_core::map::{MapData, Portal, PortalGraph};
+
+    let mut portal = wcr_wz::WzNode::directory("0");
+    portal.push(wcr_wz::WzNode::int("tm", 999_999_999));
+    let leafless = Portal::from_node(&portal, 0);
+    let mut zero = wcr_wz::WzNode::directory("1");
+    zero.push(wcr_wz::WzNode::int("tm", 0));
+    let zero_portal = Portal::from_node(&zero, 1);
+
+    let mut state = AppState::empty();
+    let mut data = MapData::default();
+    data.portals.push(leafless);
+    data.portals.push(zero_portal);
+    state.maprender.data = Some(data);
+    state.maprender.graph = vec![PortalGraph {
+        portal_num: 0,
+        target_map: 100_000_001,
+    }];
+    // tm=999999999는 목적지가 아니다 — Graph.img 폴백이 쓰인다.
+    assert_eq!(state.maprender.portal_destination(0), Some(100_000_001));
+    // tm=0도 목적지가 아니다.
+    assert_eq!(state.maprender.portal_destination(1), None);
+}
+
+#[test]
+fn worldmap_without_loadable_base_terminates() {
+    use wcr_app::worldmap::WorldMapEntry;
+    use wcr_core::map::WorldMapImage;
+
+    let (_fixture, mut state) = selected_state();
+    let context = egui::Context::default();
+    let entries: Vec<WorldMapEntry> = ["MissingA", "MissingB", "MissingC"]
+        .into_iter()
+        .map(|name| WorldMapEntry {
+            path: format!("Map/WorldMap/{name}.img"),
+            map: WorldMapImage::from_name(name),
+            display: name.to_owned(),
+        })
+        .collect();
+    state.worldmap.entries = entries;
+    state.worldmap.loaded = true;
+    state.worldmap.selected = 0;
+    // 본체를 하나도 못 읽어도 재귀하지 않고 돌아와야 한다.
+    state.refresh_worldmap(&context, (200.0, 160.0));
+    assert!(state.worldmap.error.is_some());
+    // 같은 시도를 매 프레임 반복하지 않게 실패도 캐시된다(텍스처 없는 상태).
+    assert!(state.worldmap.image.is_none());
+}
+
+#[test]
+fn opening_another_document_clears_worldmap_and_maprender() {
+    let (fixture, mut state) = selected_state();
+    let context = egui::Context::default();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    state.refresh_worldmap(&context, (320.0, 240.0));
+    assert!(state.worldmap.loaded);
+    assert!(state.maprender.data.is_some());
+    // 같은 픽스처를 다시 열어도 문서 전환이므로 이전 상태가 남으면 안 된다.
+    state
+        .open_path(&fixture.dir.join("Map.wz"))
+        .expect("재열기");
+    assert!(!state.worldmap.loaded, "월드맵을 초기화해야 한다");
+    assert!(state.maprender.data.is_none(), "맵 렌더를 비워야 한다");
+    assert!(state.pending_tab.is_none());
+}
