@@ -36,7 +36,8 @@
 //! 이미지 참조는 파일마다 [`crate::node::WzImageRef::file_index`]로 구분되므로, 폴더로 합친 뒤에도
 //! [`WzPackage::open_image_ref`]가 원래 파일에서 바이트를 읽는다.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 
 use crate::container::{LoadOptions, WzPackage};
 use crate::error::{Result, WzError};
@@ -44,6 +45,8 @@ use crate::node::{WzNode, WzValue};
 
 /// 폴더 안에서 WZ 세트로 이어 붙일 최대 깊이(심볼릭 링크 순환 방어).
 const MAX_FOLDER_DEPTH: usize = 16;
+/// 폴더 확장 중 한 패키지에 쌓을 경고 상한.
+const MAX_FOLDER_WARNINGS: usize = 256;
 
 /// 폴더 레이아웃 열기 옵션.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,50 +95,130 @@ impl WzPackage {
                 ..options.load
             },
         )?;
+        let canonical_folder = std::fs::canonicalize(folder)?;
         let sibling_root = if entry.is_base && options.base_siblings {
-            folder.parent()
+            sibling_parent(folder, &canonical_folder)
         } else {
             None
         };
-        expand_level(&mut package, folder, sibling_root, options, 1)?;
+        let mut active_ancestors = HashSet::new();
+        active_ancestors.insert(canonical_folder);
+        expand_level(
+            &mut package,
+            folder,
+            sibling_root.as_deref(),
+            options,
+            1,
+            &mut active_ancestors,
+        )?;
         Ok(package)
     }
 }
 
+fn sibling_parent(folder: &Path, canonical_folder: &Path) -> Option<PathBuf> {
+    if folder.file_name().is_some() {
+        folder.parent().map(Path::to_path_buf)
+    } else {
+        canonical_folder.parent().map(Path::to_path_buf)
+    }
+}
+
+fn push_folder_warning(warnings: &mut Vec<String>, message: String) {
+    if warnings.len() < MAX_FOLDER_WARNINGS {
+        warnings.push(message);
+    } else if warnings.len() == MAX_FOLDER_WARNINGS {
+        warnings.push(format!(
+            "폴더 경고가 {MAX_FOLDER_WARNINGS}건을 넘어 나머지는 생략했다"
+        ));
+    }
+}
+
+fn is_safe_subfolder_name(name: &str) -> bool {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
 impl EntryWz {
     fn resolve(folder: &Path) -> Result<Self> {
-        let Some(name) = folder.file_name().and_then(|name| name.to_str()) else {
-            return Err(WzError::Format(format!(
-                "{}: 폴더 이름을 읽을 수 없다",
-                folder.display()
-            )));
+        let resolved_name: Option<String> = match folder.file_name() {
+            Some(name) => name.to_str().map(str::to_owned),
+            None => std::fs::canonicalize(folder).ok().and_then(|canon| {
+                canon
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_owned)
+            }),
         };
 
-        let direct = folder.join(format!("{name}.wz"));
-        if direct.is_file() {
-            return Ok(Self {
-                is_base: name.eq_ignore_ascii_case("base"),
-                path: direct,
-            });
+        if let Some(name) = resolved_name.as_deref() {
+            let direct = folder.join(format!("{name}.wz"));
+            if direct.is_file() {
+                return Ok(Self {
+                    is_base: name.eq_ignore_ascii_case("base"),
+                    path: direct,
+                });
+            }
+        }
+
+        // 폴더 내 `.wz`/`.ini`를 대소문자 구분 없이 모은다(디렉터리는 제외).
+        let mut wz_files = Vec::new();
+        let mut ini_stems = HashSet::new();
+        for entry in std::fs::read_dir(folder)?.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+                continue;
+            };
+            if ext.eq_ignore_ascii_case("wz") {
+                wz_files.push(path);
+            } else if ext.eq_ignore_ascii_case("ini")
+                && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+            {
+                ini_stems.insert(stem.to_ascii_lowercase());
+            }
+        }
+        wz_files.sort();
+
+        if let Some(name) = resolved_name.as_deref() {
+            let mut direct_ci: Vec<PathBuf> = wz_files
+                .iter()
+                .filter(|path| {
+                    path.file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+                })
+                .cloned()
+                .collect();
+            if direct_ci.len() == 1 {
+                let path = direct_ci.swap_remove(0);
+                return Ok(Self {
+                    is_base: name.eq_ignore_ascii_case("base"),
+                    path,
+                });
+            }
         }
 
         // 폴더 이름과 `.wz` 이름이 다른 배포본: `.ini`가 짝인 파일이 하나뿐이면 그것을 쓴다.
-        let mut with_ini = Vec::new();
-        let mut all = Vec::new();
-        for entry in std::fs::read_dir(folder)?.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("wz") {
-                continue;
-            }
-            if path.with_extension("ini").is_file() {
-                with_ini.push(path.clone());
-            }
-            all.push(path);
-        }
-        with_ini.sort();
-        all.sort();
+        let with_ini: Vec<PathBuf> = wz_files
+            .iter()
+            .filter(|path| {
+                path.file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(|stem| ini_stems.contains(&stem.to_ascii_lowercase()))
+            })
+            .cloned()
+            .collect();
 
-        let mut candidates = if with_ini.is_empty() { all } else { with_ini };
+        let mut candidates = if with_ini.is_empty() {
+            wz_files
+        } else {
+            with_ini
+        };
         match candidates.len() {
             1 => {
                 let path = candidates.swap_remove(0);
@@ -170,6 +253,7 @@ fn expand_level(
     sibling_root: Option<&Path>,
     options: FolderOptions,
     depth: usize,
+    active_ancestors: &mut HashSet<PathBuf>,
 ) -> Result<()> {
     if depth > MAX_FOLDER_DEPTH {
         return Err(WzError::Format(format!(
@@ -192,25 +276,73 @@ fn expand_level(
         if name.is_empty() {
             continue;
         }
+        if !is_safe_subfolder_name(&name) {
+            push_folder_warning(
+                &mut package.warnings,
+                format!(
+                    "{}: 안전하지 않은 하위 폴더 이름 '{name}'을 건너뛰었다",
+                    lookup_root.display()
+                ),
+            );
+            continue;
+        }
         let sub_folder = lookup_root.join(&name);
         if !sub_folder.is_dir() {
             continue;
         }
+        let canonical_sub = match std::fs::canonicalize(&sub_folder) {
+            Ok(path) => path,
+            Err(err) => {
+                push_folder_warning(
+                    &mut package.warnings,
+                    format!(
+                        "{}: 하위 폴더 경로를 정규화하지 못해 건너뛰었다 — {err}",
+                        sub_folder.display()
+                    ),
+                );
+                continue;
+            }
+        };
+        if !active_ancestors.insert(canonical_sub.clone()) {
+            push_folder_warning(
+                &mut package.warnings,
+                format!(
+                    "{}: 순환 참조하는 하위 폴더를 건너뛰었다",
+                    sub_folder.display()
+                ),
+            );
+            continue;
+        }
 
-        let sub = match open_sub_folder(&sub_folder, options, depth + 1) {
+        let sub_result = open_sub_folder(
+            &sub_folder,
+            &canonical_sub,
+            options,
+            depth + 1,
+            active_ancestors,
+        );
+        active_ancestors.remove(&canonical_sub);
+
+        let sub = match sub_result {
             Ok(sub) => sub,
             Err(WzError::Unsupported(message)) => {
-                package.warnings.push(format!(
-                    "{}: 하위 폴더 세트를 건너뛰었다 — {message}",
-                    sub_folder.display()
-                ));
+                push_folder_warning(
+                    &mut package.warnings,
+                    format!(
+                        "{}: 하위 폴더 세트를 건너뛰었다 — {message}",
+                        sub_folder.display()
+                    ),
+                );
                 continue;
             }
             Err(err) => {
-                package.warnings.push(format!(
-                    "{}: 하위 폴더 세트를 건너뛰었다 — {err}",
-                    sub_folder.display()
-                ));
+                push_folder_warning(
+                    &mut package.warnings,
+                    format!(
+                        "{}: 하위 폴더 세트를 건너뛰었다 — {err}",
+                        sub_folder.display()
+                    ),
+                );
                 continue;
             }
         };
@@ -219,7 +351,19 @@ fn expand_level(
     Ok(())
 }
 
-fn open_sub_folder(folder: &Path, options: FolderOptions, depth: usize) -> Result<WzPackage> {
+fn open_sub_folder(
+    folder: &Path,
+    canonical_folder: &Path,
+    options: FolderOptions,
+    depth: usize,
+    active_ancestors: &mut HashSet<PathBuf>,
+) -> Result<WzPackage> {
+    if depth > MAX_FOLDER_DEPTH {
+        return Err(WzError::Format(format!(
+            "폴더 세트 중첩이 상한({MAX_FOLDER_DEPTH})을 넘는다: {}",
+            folder.display()
+        )));
+    }
     let entry = EntryWz::resolve(folder)?;
     let mut sub = WzPackage::open_with(
         &entry.path,
@@ -229,11 +373,18 @@ fn open_sub_folder(folder: &Path, options: FolderOptions, depth: usize) -> Resul
         },
     )?;
     let sibling_root = if entry.is_base && options.base_siblings {
-        folder.parent()
+        sibling_parent(folder, canonical_folder)
     } else {
         None
     };
-    expand_level(&mut sub, folder, sibling_root, options, depth)?;
+    expand_level(
+        &mut sub,
+        folder,
+        sibling_root.as_deref(),
+        options,
+        depth,
+        active_ancestors,
+    )?;
     Ok(sub)
 }
 
@@ -557,6 +708,164 @@ mod tests {
         let package = open(&set);
         assert!(directory(&package.root, "Ghost").children.is_empty());
         assert_eq!(package.warnings.len(), 1, "{:?}", package.warnings);
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn rejects_traversal_and_separator_directory_names() {
+        let dir = workdir("traversal");
+        let set = dir.join("Set");
+        let secret = dir.join("Secret");
+        let nested = set.join("Inner");
+        let abs_str: &'static str =
+            Box::leak(secret.to_string_lossy().into_owned().into_boxed_str());
+
+        write_wz(
+            &secret.join("Secret.wz"),
+            &[image("Secret.img", &[0x99; 8])],
+        );
+        write_wz(&nested.join("Inner.wz"), &[image("Inner.img", &[0x88; 8])]);
+        write_wz(
+            &set.join("Set.wz"),
+            &[
+                Spec::Dir {
+                    name: "../Secret",
+                    children: Vec::new(),
+                },
+                Spec::Dir {
+                    name: "..\\Secret",
+                    children: Vec::new(),
+                },
+                Spec::Dir {
+                    name: abs_str,
+                    children: Vec::new(),
+                },
+                Spec::Dir {
+                    name: "Inner/Sub",
+                    children: Vec::new(),
+                },
+                Spec::Dir {
+                    name: "..",
+                    children: Vec::new(),
+                },
+            ],
+        );
+
+        let package = open(&set);
+        assert_eq!(package.files.len(), 1);
+        assert_eq!(package.image_count, 0);
+        assert_eq!(package.warnings.len(), 5, "{:?}", package.warnings);
+        assert!(package.warnings.iter().all(|w| w.contains("안전하지 않은")));
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn stops_dot_and_self_recursion_cycles_without_exponential_work() {
+        let dir = workdir("dot-cycle");
+        let set = dir.join("Set");
+        write_wz(
+            &set.join("Set.wz"),
+            &[
+                Spec::Dir {
+                    name: ".",
+                    children: Vec::new(),
+                },
+                Spec::Dir {
+                    name: ".",
+                    children: Vec::new(),
+                },
+                Spec::Dir {
+                    name: ".",
+                    children: Vec::new(),
+                },
+                Spec::Dir {
+                    name: ".",
+                    children: Vec::new(),
+                },
+            ],
+        );
+
+        let package = open(&set);
+        assert_eq!(package.files.len(), 1);
+        assert_eq!(package.image_count, 0);
+        assert_eq!(package.warnings.len(), 4);
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stops_symlink_cycles_while_allowing_valid_external_symlinks() {
+        let dir = workdir("symlink-cycle");
+        let a = dir.join("A");
+        let b = dir.join("B");
+        let ext = dir.join("External");
+
+        write_wz(
+            &a.join("A.wz"),
+            &[
+                Spec::Dir {
+                    name: "B",
+                    children: Vec::new(),
+                },
+                Spec::Dir {
+                    name: "_Canvas",
+                    children: Vec::new(),
+                },
+            ],
+        );
+        write_wz(
+            &b.join("B.wz"),
+            &[Spec::Dir {
+                name: "A",
+                children: Vec::new(),
+            }],
+        );
+        write_wz(&ext.join("External.wz"), &[image("Icon.img", &[0x55; 8])]);
+        std::os::unix::fs::symlink(&b, a.join("B")).expect("symlink A/B");
+        std::os::unix::fs::symlink(&a, b.join("A")).expect("symlink B/A");
+        std::os::unix::fs::symlink(&ext, a.join("_Canvas")).expect("symlink A/_Canvas");
+
+        let package = open(&a);
+        assert_eq!(package.image_count, 1);
+        assert!(
+            directory(&package.root, "_Canvas")
+                .find("Icon.img")
+                .is_some()
+        );
+        assert!(
+            package.warnings.iter().any(|w| w.contains("순환 참조")),
+            "{:?}",
+            package.warnings
+        );
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn entry_resolve_handles_dot_parent_case_insensitive_and_ignores_dirs() {
+        let dir = workdir("resolve-edge");
+        let set = dir.join("Set");
+        let sub = set.join("sub");
+        std::fs::create_dir_all(&sub).expect("mkdir sub");
+        // `.wz` 이름의 디렉터리는 무시되어야 한다.
+        std::fs::create_dir_all(set.join("Fake.wz")).expect("mkdir fake.wz");
+
+        // 폴더명과 다르고 대문자 `.WZ`/`.INI` 확장자인 경우.
+        write_wz(&set.join("Other.WZ"), &[image("A.img", &[0x11; 4])]);
+        std::fs::write(set.join("Other.INI"), "LastWzIndex|0\r\n").expect("ini");
+
+        // `sub/..`는 `file_name() == None`이지만 정규화로 `Set`을 찾아야 한다.
+        let package = open(&set.join("sub/.."));
+        assert_eq!(package.image_count, 1);
+
+        // 대문자 `<폴더명>.WZ` 직접 일치도 동작한다.
+        let upper = dir.join("Upper");
+        write_wz(&upper.join("Upper.WZ"), &[image("U.img", &[0x22; 4])]);
+        let package = open(&upper);
+        assert_eq!(package.image_count, 1);
 
         std::fs::remove_dir_all(dir).ok();
     }
