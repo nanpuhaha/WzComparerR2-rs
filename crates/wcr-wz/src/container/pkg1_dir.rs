@@ -12,7 +12,12 @@ pub(super) fn open_pkg1_file(
     file_index: u16,
 ) -> Result<OpenedTree> {
     let mut file = File::open(path)?;
-    let pre = pre_read(&mut file, header.data_start, header.file_size)?;
+    let pre = pre_read(
+        &mut file,
+        header.data_start,
+        header.file_size,
+        header.encver_missing,
+    )?;
 
     let key_kind = match &pre.first_string {
         Some((raw, encoding)) => detect_key_kind(raw, *encoding).ok_or_else(|| {
@@ -38,7 +43,6 @@ pub(super) fn open_pkg1_file(
     };
     header.wz_version = Some(wz_version);
 
-    let mut file = File::open(path)?;
     let mut cursor = DirCursor::new(&mut file, header.data_start, header.file_size);
     let name = path.file_name().map_or_else(
         || "WZ".to_owned(),
@@ -87,12 +91,30 @@ impl Pkg1OffsetCalc {
     }
 }
 
-/// 원본 `WzVersionHasher.ComputePkg1HashVersion`.
+/// 원본 `WzVersionHasher.ComputePkg1HashVersion` (힙 할당 없이 스택 버퍼 사용).
 pub(crate) fn compute_pkg1_hash_version(version: i32) -> u32 {
+    let mut buf = [0_u8; 16];
+    let mut pos = buf.len();
+    let negative = version < 0;
+    let mut mag = version.unsigned_abs();
+    if mag == 0 {
+        pos -= 1;
+        buf[pos] = b'0';
+    } else {
+        while mag > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (mag % 10) as u8;
+            mag /= 10;
+        }
+    }
+    if negative {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
     let mut sum = 0_u32;
-    for ch in version.to_string().chars() {
+    for &byte in &buf[pos..] {
         sum = sum.wrapping_shl(5);
-        sum = sum.wrapping_add((ch as u32).wrapping_add(1));
+        sum = sum.wrapping_add(u32::from(byte).wrapping_add(1));
     }
     sum
 }
@@ -191,6 +213,7 @@ pub(super) fn validate_offsets(
 struct PreRead {
     nodes: Vec<PreNode>,
     first_string: Option<(Vec<u8>, StringEncoding)>,
+    first_offset_name: Option<i32>,
     dir_end: u64,
 }
 
@@ -203,16 +226,37 @@ pub(super) struct PreNode {
     pub(super) hashed: u32,
 }
 
-fn pre_read(file: &mut File, dir_start: u64, file_len: u64) -> Result<PreRead> {
+fn pre_read(
+    file: &mut File,
+    dir_start: u64,
+    file_len: u64,
+    encver_missing: bool,
+) -> Result<PreRead> {
     let mut cursor = DirCursor::new(file, dir_start, file_len);
     let mut result = PreRead {
         nodes: Vec::new(),
         first_string: None,
+        first_offset_name: None,
         dir_end: dir_start,
     };
     let mut budget = MAX_NODES;
     pre_read_tree(&mut cursor, &mut result, 0, &mut budget)?;
     result.dir_end = cursor.absolute();
+    if result.first_string.is_none()
+        && let Some(stored) = result.first_offset_name
+    {
+        let adjust = if encver_missing { 2_i64 } else { -1_i64 };
+        let target = i64::from(stored) + adjust;
+        if target < 0 {
+            return Err(WzError::Format(format!(
+                "이름 오프셋이 음수다: {stored}{adjust:+}"
+            )));
+        }
+        let (raw, encoding) = cursor.read_string_raw_at(target as u64)?;
+        if !raw.is_empty() {
+            result.first_string = Some((raw, encoding));
+        }
+    }
     Ok(result)
 }
 
@@ -244,6 +288,9 @@ fn pre_read_tree(
             cursor.remaining()
         )));
     }
+    if count > *budget as u64 {
+        return Err(WzError::Format("노드 수가 상한을 넘는다".to_owned()));
+    }
 
     let mut dir_count = 0_u64;
     for _ in 0..count {
@@ -254,11 +301,17 @@ fn pre_read_tree(
         let node_type = cursor.read_u8()?;
         match node_type {
             0x02 => {
-                let _ = cursor.read_i32()?;
+                let stored = cursor.read_i32()?;
+                if result.first_offset_name.is_none() {
+                    result.first_offset_name = Some(stored);
+                }
             }
             0x03 | 0x04 => {
                 if result.first_string.is_none() {
-                    result.first_string = Some(cursor.read_string_raw()?);
+                    let (raw, encoding) = cursor.read_string_raw()?;
+                    if !raw.is_empty() {
+                        result.first_string = Some((raw, encoding));
+                    }
                 } else {
                     cursor.skip_string()?;
                 }
@@ -325,6 +378,9 @@ fn read_dir_tree(
             cursor.absolute(),
             cursor.remaining()
         )));
+    }
+    if count > *budget as u64 {
+        return Err(WzError::Format("노드 수가 상한을 넘는다".to_owned()));
     }
 
     let mut directories: Vec<DirEntry> = Vec::new();
