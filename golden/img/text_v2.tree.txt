@@ -11,6 +11,6 @@ TextV2.img
   name string="합성"
   multi string="첫 줄
 둘째 줄"
-  empty
+  empty null
   group
     inner int=7
