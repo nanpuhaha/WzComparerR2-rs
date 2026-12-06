@@ -1,0 +1,981 @@
+//! 스파인 바이너리(`*.skel`) 판독 — Spine 4.x 형식.
+//!
+//! 형식 근거는 공식 런타임(spine-ts 4.1 `SkeletonBinary.ts`)이다. 숫자는 **빅엔디언**이고,
+//! 정수는 7비트 가변 길이, 문자열은 `길이+1` 접두사(0=null, 1=빈 문자열)다.
+//!
+//! 이 저장소의 실제 자산(`Map/Back/2024Winter.img/spine/0/BGF1.skel`)은 4.1.24다.
+//! 2.x·3.x 바이너리는 형식이 달라(뼈 변환 모드가 바이트가 아니라 열거형, 첨부 형식 차이 등)
+//! 아직 읽지 않고 [`SpineError::UnsupportedVersion`]으로 알린 뒤 JSON 경로를 쓰게 한다.
+//!
+//! 적용 범위는 [`super::SkeletonData`]와 같다: 뼈·슬롯·리전/메시 첨부·rotate/translate/scale/
+//! shear/attachment/color/drawOrder 타임라인. IK·Transform·Path 제약 데이터는 **건너뛰기만**
+//! 한다(제약 값은 포즈에 쓰지 않는다). deform·sequence 타임라인도 건너뛴다.
+
+use super::{
+    AnimationData, Attachment, AttachmentKey, BlendMode, BoneData, BoneKey, BoneTimelineKind,
+    ColorKey, Curve, MeshAttachment, RegionAttachment, SkeletonData, Skin, SlotData, SpineError,
+    Timeline, TransformMode,
+};
+
+/// 바이너리를 읽어 스켈레톤 데이터를 만든다.
+///
+/// # Errors
+///
+/// 형식 오류·미지원 버전이면 [`SpineError`]를 돌려준다.
+pub fn read(bytes: &[u8]) -> Result<SkeletonData, SpineError> {
+    let mut reader = Reader::new(bytes);
+    reader.read_i32()?;
+    reader.read_i32()?;
+    let version = reader.read_string()?.unwrap_or_default();
+    let major = version
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<i32>().ok())
+        .unwrap_or(0);
+    if major != 4 {
+        return Err(SpineError::UnsupportedVersion(format!(
+            "{version} (바이너리는 4.x만 읽는다)"
+        )));
+    }
+    let mut data = SkeletonData {
+        version,
+        ..SkeletonData::default()
+    };
+    data.x = reader.read_f32()?;
+    data.y = reader.read_f32()?;
+    data.width = reader.read_f32()?;
+    data.height = reader.read_f32()?;
+    let nonessential = reader.read_bool()?;
+    if nonessential {
+        data.fps = reader.read_f32()?;
+        let _images = reader.read_string()?;
+        let _audio = reader.read_string()?;
+    } else {
+        data.fps = 30.0;
+    }
+
+    // 문자열 표 — 첨부 이름 참조가 여기를 가리킨다.
+    let mut strings: Vec<String> = Vec::new();
+    let count = reader.read_int()?;
+    for _ in 0..count.max(0) {
+        strings.push(reader.read_string()?.unwrap_or_default());
+    }
+    reader.strings = strings;
+
+    // 뼈.
+    let bone_count = reader.read_int()?.max(0);
+    for index in 0..bone_count {
+        let name = reader
+            .read_string()?
+            .ok_or_else(|| SpineError::Binary("뼈 이름이 없다".to_owned()))?;
+        let parent = if index == 0 {
+            None
+        } else {
+            Some(reader.read_int()?.max(0) as usize)
+        };
+        data.bones.push(BoneData {
+            name,
+            parent,
+            rotation: reader.read_f32()?,
+            x: reader.read_f32()?,
+            y: reader.read_f32()?,
+            scale_x: reader.read_f32()?,
+            scale_y: reader.read_f32()?,
+            shear_x: reader.read_f32()?,
+            shear_y: reader.read_f32()?,
+            length: reader.read_f32()?,
+            transform: TransformMode::from_code(reader.read_int()?),
+        });
+        let _skin_required = reader.read_bool()?;
+        if nonessential {
+            reader.read_i32()?;
+        }
+    }
+
+    // 슬롯.
+    let slot_count = reader.read_int()?.max(0);
+    for _ in 0..slot_count {
+        let name = reader
+            .read_string()?
+            .ok_or_else(|| SpineError::Binary("슬롯 이름이 없다".to_owned()))?;
+        let bone = reader.read_int()?.max(0) as usize;
+        let color = reader.read_i32()?;
+        let dark = reader.read_i32()?;
+        let attachment = reader.read_string_ref()?;
+        let blend = BlendMode::from_code(reader.read_int()?);
+        data.slots.push(SlotData {
+            name,
+            bone,
+            attachment,
+            color: rgba(color),
+            dark: if dark == -1 { [0.0; 4] } else { rgb(dark) },
+            blend,
+        });
+    }
+
+    // IK 제약 — 건너뛴다.
+    let ik_count = reader.read_int()?.max(0);
+    for _ in 0..ik_count {
+        reader.read_string()?;
+        reader.read_int()?;
+        let _skin_required = reader.read_bool()?;
+        let bones = reader.read_int()?.max(0);
+        for _ in 0..bones {
+            reader.read_int()?;
+        }
+        reader.read_int()?;
+        reader.read_f32()?;
+        reader.read_f32()?;
+        reader.read_i8()?;
+        reader.read_bool()?;
+        reader.read_bool()?;
+        reader.read_bool()?;
+    }
+    // Transform 제약 — 건너뛴다.
+    let transform_count = reader.read_int()?.max(0);
+    for _ in 0..transform_count {
+        reader.read_string()?;
+        reader.read_int()?;
+        let _skin_required = reader.read_bool()?;
+        let bones = reader.read_int()?.max(0);
+        for _ in 0..bones {
+            reader.read_int()?;
+        }
+        reader.read_int()?;
+        reader.read_bool()?;
+        reader.read_bool()?;
+        for _ in 0..11 {
+            reader.read_f32()?;
+        }
+    }
+    // Path 제약 — 건너뛴다.
+    let path_count = reader.read_int()?.max(0);
+    for _ in 0..path_count {
+        reader.read_string()?;
+        reader.read_int()?;
+        let _skin_required = reader.read_bool()?;
+        let bones = reader.read_int()?.max(0);
+        for _ in 0..bones {
+            reader.read_int()?;
+        }
+        reader.read_int()?;
+        reader.read_int()?;
+        reader.read_int()?;
+        reader.read_int()?;
+        for _ in 0..6 {
+            reader.read_f32()?;
+        }
+    }
+
+    // 기본 스킨.
+    if let Some(skin) = reader.read_skin(&data, true, nonessential)? {
+        data.default_skin = skin;
+    }
+    // 이름 스킨.
+    let skin_count = reader.read_int()?.max(0);
+    for _ in 0..skin_count {
+        if let Some(skin) = reader.read_skin(&data, false, nonessential)? {
+            if skin.name == "default" {
+                data.default_skin = skin.clone();
+            }
+            data.skins.insert(skin.name.clone(), skin);
+        }
+    }
+
+    // 연결 메시는 파일에 별도 목록이 없다(원본은 스킨을 읽으면서 모아 둔 목록을 쓴다).
+    // 여기서는 연결 메시도 그림만 쓰므로 따로 해석하지 않는다.
+
+    // 이벤트 — 건너뛴다.
+    let event_count = reader.read_int()?.max(0);
+    for _ in 0..event_count {
+        reader.read_string_ref()?;
+        reader.read_int()?;
+        reader.read_f32()?;
+        reader.read_string()?;
+        let audio = reader.read_string()?;
+        if audio.is_some_and(|audio| !audio.is_empty()) {
+            reader.read_f32()?;
+            reader.read_f32()?;
+        }
+    }
+
+    // 애니메이션.
+    let animation_count = reader.read_int()?.max(0);
+    for _ in 0..animation_count {
+        let name = reader
+            .read_string()?
+            .ok_or_else(|| SpineError::Binary("애니메이션 이름이 없다".to_owned()))?;
+        let animation = reader.read_animation(&name)?;
+        data.animations.insert(name, animation);
+    }
+    if reader.position != bytes.len() {
+        data.warnings.push(format!(
+            "바이너리 뒤에 {}바이트가 남았다",
+            bytes.len().saturating_sub(reader.position)
+        ));
+    }
+    Ok(data)
+}
+
+/// 정수·실수 판독기(빅엔디언).
+struct Reader<'a> {
+    bytes: &'a [u8],
+    position: usize,
+    strings: Vec<String>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            position: 0,
+            strings: Vec::new(),
+        }
+    }
+
+    fn need(&self, count: usize) -> Result<(), SpineError> {
+        if self.position + count > self.bytes.len() {
+            return Err(SpineError::Binary(format!(
+                "바이너리가 {}바이트에서 끝났다(위치 {})",
+                self.bytes.len(),
+                self.position
+            )));
+        }
+        Ok(())
+    }
+
+    fn read_i8(&mut self) -> Result<i8, SpineError> {
+        self.need(1)?;
+        let value = self.bytes[self.position] as i8;
+        self.position += 1;
+        Ok(value)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, SpineError> {
+        self.need(1)?;
+        let value = self.bytes[self.position];
+        self.position += 1;
+        Ok(value)
+    }
+
+    fn read_bool(&mut self) -> Result<bool, SpineError> {
+        Ok(self.read_i8()? != 0)
+    }
+
+    fn read_i16(&mut self) -> Result<i16, SpineError> {
+        self.need(2)?;
+        let value = i16::from_be_bytes([self.bytes[self.position], self.bytes[self.position + 1]]);
+        self.position += 2;
+        Ok(value)
+    }
+
+    fn read_i32(&mut self) -> Result<i32, SpineError> {
+        self.need(4)?;
+        let value = i32::from_be_bytes([
+            self.bytes[self.position],
+            self.bytes[self.position + 1],
+            self.bytes[self.position + 2],
+            self.bytes[self.position + 3],
+        ]);
+        self.position += 4;
+        Ok(value)
+    }
+
+    fn read_f32(&mut self) -> Result<f32, SpineError> {
+        let bits = self.read_i32()? as u32;
+        Ok(f32::from_bits(bits))
+    }
+
+    fn read_int(&mut self) -> Result<i32, SpineError> {
+        let mut byte = self.read_u8()?;
+        let mut result = u32::from(byte & 0x7f);
+        if byte & 0x80 != 0 {
+            byte = self.read_u8()?;
+            result |= u32::from(byte & 0x7f) << 7;
+            if byte & 0x80 != 0 {
+                byte = self.read_u8()?;
+                result |= u32::from(byte & 0x7f) << 14;
+                if byte & 0x80 != 0 {
+                    byte = self.read_u8()?;
+                    result |= u32::from(byte & 0x7f) << 21;
+                    if byte & 0x80 != 0 {
+                        byte = self.read_u8()?;
+                        result |= u32::from(byte & 0x7f) << 28;
+                    }
+                }
+            }
+        }
+        Ok(result as i32)
+    }
+
+    fn read_string(&mut self) -> Result<Option<String>, SpineError> {
+        let count = self.read_int()?;
+        match count {
+            0 => Ok(None),
+            1 => Ok(Some(String::new())),
+            _ => {
+                let length = (count - 1).max(0) as usize;
+                self.need(length)?;
+                let text =
+                    String::from_utf8_lossy(&self.bytes[self.position..self.position + length])
+                        .into_owned();
+                self.position += length;
+                Ok(Some(text))
+            }
+        }
+    }
+
+    fn read_string_ref(&mut self) -> Result<Option<String>, SpineError> {
+        let index = self.read_int()?;
+        if index <= 0 {
+            return Ok(None);
+        }
+        Ok(self.strings.get((index - 1) as usize).cloned())
+    }
+
+    /// 시퀀스(4.2 기능) — 있으면 값만 건너뛰고 `true`.
+    fn read_sequence(&mut self) -> Result<bool, SpineError> {
+        let present = self.read_bool()?;
+        if present {
+            self.read_int()?;
+            self.read_int()?;
+            self.read_int()?;
+            self.read_int()?;
+        }
+        Ok(present)
+    }
+
+    fn read_skin(
+        &mut self,
+        _data: &SkeletonData,
+        default_skin: bool,
+        nonessential: bool,
+    ) -> Result<Option<Skin>, SpineError> {
+        let slot_count;
+        let mut skin;
+        if default_skin {
+            slot_count = self.read_int()?.max(0);
+            if slot_count == 0 {
+                return Ok(None);
+            }
+            skin = Skin {
+                name: "default".to_owned(),
+                ..Skin::default()
+            };
+        } else {
+            let name = self
+                .read_string_ref()?
+                .ok_or_else(|| SpineError::Binary("스킨 이름이 없다".to_owned()))?;
+            skin = Skin {
+                name,
+                ..Skin::default()
+            };
+            let bones = self.read_int()?.max(0);
+            for _ in 0..bones {
+                self.read_int()?;
+            }
+            for _ in 0..3 {
+                let constraints = self.read_int()?.max(0);
+                for _ in 0..constraints {
+                    self.read_int()?;
+                }
+            }
+            slot_count = self.read_int()?.max(0);
+            let _ = nonessential;
+        }
+        for _ in 0..slot_count {
+            let slot_index = self.read_int()?.max(0) as usize;
+            let attachment_count = self.read_int()?.max(0);
+            for _ in 0..attachment_count {
+                let attachment_name = self.read_string_ref()?;
+                let name = self.read_string_ref()?.or(attachment_name);
+                let Some(name) = name else {
+                    return Err(SpineError::Binary("첨부 이름이 없다".to_owned()));
+                };
+                let attachment = self.read_attachment(_data, &name, nonessential)?;
+                skin.attachments.insert((slot_index, name), attachment);
+            }
+        }
+        Ok(Some(skin))
+    }
+
+    fn read_attachment(
+        &mut self,
+        _data: &SkeletonData,
+        name: &str,
+        nonessential: bool,
+    ) -> Result<Attachment, SpineError> {
+        let kind = self.read_u8()?;
+        match kind {
+            0 => {
+                let path = self.read_string_ref()?.unwrap_or_else(|| name.to_owned());
+                let rotation = self.read_f32()?;
+                let x = self.read_f32()?;
+                let y = self.read_f32()?;
+                let scale_x = self.read_f32()?;
+                let scale_y = self.read_f32()?;
+                let width = self.read_f32()?;
+                let height = self.read_f32()?;
+                let _color = self.read_i32()?;
+                self.read_sequence()?;
+                Ok(Attachment::Region(RegionAttachment {
+                    path,
+                    x,
+                    y,
+                    rotation,
+                    scale_x,
+                    scale_y,
+                    width,
+                    height,
+                }))
+            }
+            1 => {
+                let vertex_count = self.read_int()?.max(0);
+                self.read_vertices(vertex_count)?;
+                if nonessential {
+                    self.read_i32()?;
+                }
+                Ok(Attachment::BoundingBox)
+            }
+            2 => {
+                let path = self.read_string_ref()?.unwrap_or_else(|| name.to_owned());
+                let _color = self.read_i32()?;
+                let vertex_count = self.read_int()?.max(0);
+                let uvs = self.read_floats(vertex_count * 2)?;
+                let _triangles = self.read_shorts()?;
+                let vertices = self.read_vertices(vertex_count)?;
+                let _hull = self.read_int()?;
+                self.read_sequence()?;
+                let mut bounds = [0.0; 4];
+                if nonessential {
+                    let _edges = self.read_shorts()?;
+                    bounds[2] = self.read_f32()?;
+                    bounds[3] = self.read_f32()?;
+                }
+                Ok(Attachment::Mesh(MeshAttachment {
+                    path,
+                    vertices,
+                    uvs,
+                    triangles: Vec::new(),
+                    bounds,
+                }))
+            }
+            3 => {
+                let path = self.read_string_ref()?.unwrap_or_else(|| name.to_owned());
+                let _color = self.read_i32()?;
+                let _skin = self.read_string_ref()?;
+                let _parent = self.read_string_ref()?;
+                let _inherit = self.read_bool()?;
+                self.read_sequence()?;
+                let mut width = 0.0;
+                let mut height = 0.0;
+                if nonessential {
+                    width = self.read_f32()?;
+                    height = self.read_f32()?;
+                }
+                Ok(Attachment::LinkedMesh(RegionAttachment {
+                    path,
+                    width,
+                    height,
+                    ..RegionAttachment::default()
+                }))
+            }
+            4 => {
+                self.read_bool()?;
+                self.read_bool()?;
+                let vertex_count = self.read_int()?.max(0);
+                self.read_vertices(vertex_count)?;
+                let lengths = (vertex_count / 3).max(0);
+                for _ in 0..lengths {
+                    self.read_f32()?;
+                }
+                if nonessential {
+                    self.read_i32()?;
+                }
+                Ok(Attachment::Path)
+            }
+            5 => {
+                self.read_f32()?;
+                self.read_f32()?;
+                self.read_f32()?;
+                if nonessential {
+                    self.read_i32()?;
+                }
+                Ok(Attachment::Point)
+            }
+            6 => {
+                self.read_int()?;
+                let vertex_count = self.read_int()?.max(0);
+                self.read_vertices(vertex_count)?;
+                if nonessential {
+                    self.read_i32()?;
+                }
+                Ok(Attachment::Clipping)
+            }
+            other => Err(SpineError::Binary(format!(
+                "모르는 첨부 종류 {other}({name})"
+            ))),
+        }
+    }
+
+    fn read_floats(&mut self, count: i32) -> Result<Vec<f32>, SpineError> {
+        let count = count.max(0) as usize;
+        let mut values = Vec::with_capacity(count.min(1_000_000));
+        for _ in 0..count {
+            values.push(self.read_f32()?);
+        }
+        Ok(values)
+    }
+
+    fn read_shorts(&mut self) -> Result<Vec<i16>, SpineError> {
+        let count = self.read_int()?.max(0);
+        let mut values = Vec::with_capacity((count as usize).min(1_000_000));
+        for _ in 0..count {
+            values.push(self.read_i16()?);
+        }
+        Ok(values)
+    }
+
+    /// 정점 — 가중치가 있으면 (뼈, x, y, w) 목록, 없으면 좌표 목록.
+    fn read_vertices(&mut self, vertex_count: i32) -> Result<Vec<f32>, SpineError> {
+        let vertex_count = vertex_count.max(0);
+        let weighted = self.read_bool()?;
+        if !weighted {
+            return self.read_floats(vertex_count * 2);
+        }
+        let mut values = Vec::new();
+        for _ in 0..vertex_count {
+            let bones = self.read_int()?.max(0);
+            for _ in 0..bones {
+                self.read_int()?;
+                values.push(self.read_f32()?);
+                values.push(self.read_f32()?);
+                values.push(self.read_f32()?);
+            }
+        }
+        Ok(values)
+    }
+
+    /// 커브 하나(채널 여러 개면 각 채널의 베지어 값을 모두 읽고 첫 채널 것만 보관한다).
+    ///
+    /// 원본은 채널마다 베지어를 따로 두지만, 여기서는 한 키에 커브 하나만 남긴다(보간 모양이
+    /// 채널마다 다른 경우는 드물다 — PR 본문의 한계에 적는다). 바이트 소비는 원본과 같다.
+    fn read_curve(&mut self, channels: usize) -> Result<Curve, SpineError> {
+        let kind = self.read_u8()?;
+        match kind {
+            1 => Ok(Curve::Stepped),
+            2 => {
+                let mut first = None;
+                for channel in 0..channels.max(1) {
+                    let values = [
+                        self.read_f32()?,
+                        self.read_f32()?,
+                        self.read_f32()?,
+                        self.read_f32()?,
+                    ];
+                    if channel == 0 {
+                        first = Some(Curve::Bezier(values));
+                    }
+                }
+                Ok(first.unwrap_or(Curve::Linear))
+            }
+            _ => Ok(Curve::Linear),
+        }
+    }
+
+    fn read_animation(&mut self, name: &str) -> Result<AnimationData, SpineError> {
+        let mut animation = AnimationData {
+            name: name.to_owned(),
+            duration: 0.0,
+            timelines: Vec::new(),
+        };
+        // 타임라인 수(참고용 — 곧바로 종류별 목록이 온다).
+        let _timeline_count = self.read_int()?;
+
+        // 슬롯 타임라인.
+        let slot_timelines = self.read_int()?.max(0);
+        for _ in 0..slot_timelines {
+            let slot = self.read_int()?.max(0) as usize;
+            let kinds = self.read_int()?.max(0);
+            for _ in 0..kinds {
+                let kind = self.read_u8()?;
+                let frame_count = self.read_int()?.max(0);
+                if kind == 0 {
+                    let mut keys = Vec::with_capacity(frame_count as usize);
+                    for _ in 0..frame_count {
+                        keys.push(AttachmentKey {
+                            time: self.read_f32()?,
+                            name: self.read_string_ref()?,
+                        });
+                    }
+                    animation
+                        .timelines
+                        .push(Timeline::Attachment { slot, keys });
+                    continue;
+                }
+                let _bezier_count = self.read_int()?;
+                let channels = match kind {
+                    1 => 4,
+                    2 => 3,
+                    3 => 7,
+                    4 => 6,
+                    _ => 1,
+                };
+                let read_color = |reader: &mut Self| -> Result<[f32; 4], SpineError> {
+                    let mut color = [1.0_f32; 4];
+                    for slot in color.iter_mut().take(channels.min(4)) {
+                        *slot = f32::from(reader.read_u8()?) / 255.0;
+                    }
+                    for _ in 4..channels {
+                        reader.read_u8()?;
+                    }
+                    Ok(color)
+                };
+                let mut keys: Vec<ColorKey> = Vec::with_capacity(frame_count as usize);
+                let mut time = self.read_f32()?;
+                let mut color = read_color(self)?;
+                for frame in 0..frame_count {
+                    let curve = Curve::Linear;
+                    keys.push(ColorKey { time, color, curve });
+                    if frame + 1 == frame_count {
+                        break;
+                    }
+                    let next_time = self.read_f32()?;
+                    let next_color = read_color(self)?;
+                    let curve = self.read_curve(channels)?;
+                    if let Some(key) = keys.last_mut() {
+                        key.curve = curve;
+                    }
+                    time = next_time;
+                    color = next_color;
+                }
+                let _ = &read_color;
+                animation.timelines.push(Timeline::Color { slot, keys });
+            }
+        }
+
+        // 뼈 타임라인.
+        let bone_timelines = self.read_int()?.max(0);
+        for _ in 0..bone_timelines {
+            let bone = self.read_int()?.max(0) as usize;
+            let kinds = self.read_int()?.max(0);
+            for _ in 0..kinds {
+                let kind = self.read_u8()?;
+                let frame_count = self.read_int()?.max(0);
+                let _bezier_count = self.read_int()?;
+                let (timeline_kind, channels) = match kind {
+                    0 => (BoneTimelineKind::Rotate, 1),
+                    1 => (BoneTimelineKind::Translate, 2),
+                    2 | 3 => (BoneTimelineKind::Translate, 1),
+                    4 => (BoneTimelineKind::Scale, 2),
+                    5 | 6 => (BoneTimelineKind::Scale, 1),
+                    7 => (BoneTimelineKind::Shear, 2),
+                    8 | 9 => (BoneTimelineKind::Shear, 1),
+                    other => {
+                        return Err(SpineError::Binary(format!("모르는 뼈 타임라인 {other}")));
+                    }
+                };
+                let mut keys: Vec<BoneKey> = Vec::with_capacity(frame_count as usize);
+                let default_values = match kind {
+                    0 => [0.0, 0.0],
+                    4 => [1.0, 1.0],
+                    5 => [1.0, 0.0],
+                    6 => [0.0, 1.0],
+                    _ => [0.0, 0.0],
+                };
+                let mut values = default_values;
+                let reads_x = matches!(kind, 0 | 1 | 2 | 4 | 5 | 7 | 8);
+                let reads_y = matches!(kind, 1 | 3 | 4 | 6 | 7 | 9);
+                let mut time = self.read_f32()?;
+                if reads_x {
+                    values[0] = self.read_f32()?;
+                }
+                if reads_y {
+                    values[1] = self.read_f32()?;
+                }
+                for frame in 0..frame_count {
+                    keys.push(BoneKey {
+                        time,
+                        values,
+                        curve: Curve::Linear,
+                    });
+                    if frame + 1 == frame_count {
+                        break;
+                    }
+                    let next_time = self.read_f32()?;
+                    let mut next = values;
+                    if reads_x {
+                        next[0] = self.read_f32()?;
+                    }
+                    if reads_y {
+                        next[1] = self.read_f32()?;
+                    }
+                    let curve = self.read_curve(if reads_x && reads_y { 2 } else { 1 })?;
+                    if let Some(key) = keys.last_mut() {
+                        key.curve = curve;
+                    }
+                    time = next_time;
+                    values = next;
+                }
+                let _ = channels;
+                let _ = channels;
+                animation.timelines.push(Timeline::Bone {
+                    bone,
+                    kind: timeline_kind,
+                    keys,
+                });
+            }
+        }
+
+        // IK 제약 타임라인 — 건너뛴다.
+        let ik = self.read_int()?.max(0);
+        for _ in 0..ik {
+            self.read_int()?;
+            let frames = self.read_int()?.max(0);
+            let _bezier = self.read_int()?;
+            for frame in 0..frames {
+                self.read_f32()?;
+                self.read_f32()?;
+                self.read_f32()?;
+                self.read_i8()?;
+                self.read_bool()?;
+                self.read_bool()?;
+                if frame + 1 < frames {
+                    self.read_curve(2)?;
+                }
+            }
+        }
+        // Transform 제약 타임라인 — 건너뛴다.
+        let transforms = self.read_int()?.max(0);
+        for _ in 0..transforms {
+            self.read_int()?;
+            let frames = self.read_int()?.max(0);
+            let _bezier = self.read_int()?;
+            for frame in 0..frames {
+                for _ in 0..7 {
+                    self.read_f32()?;
+                }
+                if frame + 1 < frames {
+                    self.read_curve(7)?;
+                }
+            }
+        }
+        // Path 제약 타임라인 — 건너뛴다.
+        let paths = self.read_int()?.max(0);
+        for _ in 0..paths {
+            self.read_int()?;
+            let kinds = self.read_int()?.max(0);
+            for _ in 0..kinds {
+                let kind = self.read_u8()?;
+                let frames = self.read_int()?.max(0);
+                let _bezier = self.read_int()?;
+                let channels = if kind == 2 { 3 } else { 1 };
+                for frame in 0..frames {
+                    self.read_f32()?;
+                    for _ in 0..channels {
+                        self.read_f32()?;
+                    }
+                    if frame + 1 < frames {
+                        self.read_curve(channels)?;
+                    }
+                }
+            }
+        }
+
+        // Deform 타임라인 — 건너뛴다.
+        let deform = self.read_int()?.max(0);
+        for _ in 0..deform {
+            self.read_int()?;
+            let slots = self.read_int()?.max(0);
+            for _ in 0..slots {
+                self.read_int()?;
+                let attachments = self.read_int()?.max(0);
+                for _ in 0..attachments {
+                    self.read_string_ref()?;
+                    let kind = self.read_u8()?;
+                    let frames = self.read_int()?.max(0);
+                    if kind == 0 {
+                        let _bezier = self.read_int()?;
+                        for frame in 0..frames {
+                            self.read_f32()?;
+                            let end = self.read_int()?.max(0);
+                            if end > 0 {
+                                let start = self.read_int()?.max(0);
+                                for _ in 0..end.saturating_sub(start) {
+                                    self.read_f32()?;
+                                }
+                            }
+                            if frame + 1 < frames {
+                                self.read_curve(1)?;
+                            }
+                        }
+                    } else {
+                        for _ in 0..frames {
+                            self.read_f32()?;
+                            self.read_i32()?;
+                            self.read_f32()?;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Draw order 타임라인.
+        let draw_order_count = self.read_int()?.max(0);
+        if draw_order_count > 0 {
+            let mut keys = Vec::with_capacity(draw_order_count as usize);
+            for _ in 0..draw_order_count {
+                let time = self.read_f32()?;
+                let offset_count = self.read_int()?.max(0);
+                let mut offsets = Vec::new();
+                for _ in 0..offset_count {
+                    let slot = self.read_int()?.max(0) as usize;
+                    let offset = self.read_int()?.max(0) as usize;
+                    offsets.push((slot, offset));
+                }
+                keys.push((time, offsets));
+            }
+            animation.timelines.push(Timeline::DrawOrder { keys });
+        }
+
+        // 이벤트 타임라인 — 건너뛴다.
+        let event_count = self.read_int()?.max(0);
+        for _ in 0..event_count {
+            self.read_f32()?;
+            self.read_int()?;
+            self.read_int()?;
+            self.read_f32()?;
+            if self.read_bool()? {
+                self.read_string()?;
+            }
+        }
+
+        animation.duration = animation
+            .timelines
+            .iter()
+            .filter_map(|timeline| match timeline {
+                Timeline::Bone { keys, .. } => keys.last().map(|key| key.time),
+                Timeline::Color { keys, .. } => keys.last().map(|key| key.time),
+                Timeline::Attachment { keys, .. } => keys.last().map(|key| key.time),
+                Timeline::DrawOrder { keys } => keys.last().map(|key| key.0),
+            })
+            .fold(0.0_f32, f32::max);
+        Ok(animation)
+    }
+}
+
+fn rgba(value: i32) -> [f32; 4] {
+    let packed = value as u32;
+    [
+        ((packed >> 24) & 0xff) as f32 / 255.0,
+        ((packed >> 16) & 0xff) as f32 / 255.0,
+        ((packed >> 8) & 0xff) as f32 / 255.0,
+        (packed & 0xff) as f32 / 255.0,
+    ]
+}
+
+fn rgb(value: i32) -> [f32; 4] {
+    let packed = value as u32;
+    [
+        ((packed >> 16) & 0xff) as f32 / 255.0,
+        ((packed >> 8) & 0xff) as f32 / 255.0,
+        (packed & 0xff) as f32 / 255.0,
+        1.0,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read;
+
+    /// 합성 4.1 바이너리: 뼈 1·슬롯 1·리전 첨부 1·회전 타임라인 1.
+    fn sample() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0_i32.to_be_bytes());
+        out.extend_from_slice(&0_i32.to_be_bytes());
+        out.extend_from_slice(&[7]);
+        out.extend_from_slice(b"4.1.24");
+        for value in [0.0_f32, 0.0, 100.0, 100.0] {
+            out.extend_from_slice(&value.to_bits().to_be_bytes());
+        }
+        out.push(0); // nonessential false
+        out.push(1); // strings count
+        out.push(4); // string length+1 = 4 → 3 bytes
+        out.extend_from_slice(b"img");
+        out.push(1); // bones
+        out.push(5); // "root"
+        out.extend_from_slice(b"root");
+        for value in [0.0_f32, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0] {
+            out.extend_from_slice(&value.to_bits().to_be_bytes());
+        }
+        out.push(0); // transform mode
+        out.push(0); // skinRequired
+        out.push(1); // slots
+        out.push(5);
+        out.extend_from_slice(b"slot");
+        out.push(0); // bone
+        out.extend_from_slice(&0xffff_ffff_u32.to_be_bytes());
+        out.extend_from_slice(&0xffff_ffff_u32.to_be_bytes());
+        out.push(2); // attachment stringRef 1 → "img"
+        out.push(0); // blend
+        // ik, transform, path counts.
+        out.extend(std::iter::repeat_n(0, 3));
+        out.push(1); // default skin slot count
+        out.push(0); // slot 0
+        out.push(1); // attachments
+        out.push(0); // attachment name ref (null → use attachmentName)
+        out.push(1); // name ref → "img"
+        out.push(0); // region
+        out.push(0); // path ref null
+        for value in [0.0_f32, 0.0, 0.0, 1.0, 1.0, 32.0, 16.0] {
+            out.extend_from_slice(&value.to_bits().to_be_bytes());
+        }
+        out.extend_from_slice(&0xffff_ffff_u32.to_be_bytes());
+        out.push(0); // sequence false
+        out.push(0); // named skins
+        out.push(0); // events
+        out.push(1); // animations
+        out.push(5);
+        out.extend_from_slice(b"idle");
+        out.push(0); // timeline count
+        out.push(0); // slot timelines
+        out.push(1); // bone timelines
+        out.push(0); // bone 0
+        out.push(1); // kinds
+        out.push(0); // rotate
+        out.push(2); // frames
+        out.push(0); // bezier count
+        out.extend_from_slice(&0.0_f32.to_bits().to_be_bytes());
+        out.extend_from_slice(&0.0_f32.to_bits().to_be_bytes());
+        out.extend_from_slice(&1.0_f32.to_bits().to_be_bytes());
+        out.extend_from_slice(&90.0_f32.to_bits().to_be_bytes());
+        out.push(0); // 첫 키의 커브(선형)
+        // ik, transform, path, deform, drawOrder, events.
+        out.extend(std::iter::repeat_n(0, 6));
+        out
+    }
+
+    #[test]
+    fn reads_minimal_four_one_binary() {
+        let data = read(&sample()).expect("binary");
+        assert_eq!(data.version, "4.1.24");
+        assert_eq!(data.bones.len(), 1);
+        assert_eq!(data.slots.len(), 1);
+        assert_eq!(data.default_skin.attachments.len(), 1);
+        let animation = &data.animations["idle"];
+        assert_eq!(animation.duration, 1.0);
+        assert!(matches!(
+            animation.timelines.first(),
+            Some(super::Timeline::Bone { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_version_two_binary() {
+        let mut bytes = vec![0; 8];
+        bytes.push(7);
+        bytes.extend_from_slice(b"2.1.27");
+        let error = read(&bytes).expect_err("v2");
+        assert!(matches!(error, super::SpineError::UnsupportedVersion(_)));
+    }
+}
