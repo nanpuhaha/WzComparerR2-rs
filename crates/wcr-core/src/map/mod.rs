@@ -159,9 +159,9 @@ impl Layer {
     /// 읽지 않는 것과 같은 결과).
     #[must_use]
     pub fn tile_sprite_key(&self, tile: &Tile) -> Option<String> {
-        let set = self.tile_set.as_deref()?;
-        let u = tile.u.as_deref()?;
-        let no = tile.no.as_deref()?;
+        let set = self.tile_set.as_deref().filter(|set| !set.is_empty())?;
+        let u = tile.u.as_deref().filter(|u| !u.is_empty())?;
+        let no = tile.no.as_deref().filter(|no| !no.is_empty())?;
         Some(format!("Map/Tile/{set}.img/{u}/{no}"))
     }
 }
@@ -291,7 +291,8 @@ impl MapData {
             let layer = &mut self.layers[usize::from(level)];
             layer.tile_set = layer_node
                 .find("info")
-                .and_then(|info| text_of(info.find("tS")));
+                .and_then(|info| text_of(info.find("tS")))
+                .filter(|set| !set.is_empty());
             if let Some(tile_node) = layer_node.find("tile")
                 && layer.tile_set.is_some()
             {
@@ -306,11 +307,19 @@ impl MapData {
             }
         }
         if let Some(foothold) = node.find("foothold") {
+            let mut layers: Vec<(u8, &WzNode)> = Vec::new();
+            for layer_node in &foothold.children {
+                match layer_node.name.parse::<u8>() {
+                    Ok(level) => layers.push((level, layer_node)),
+                    Err(_) => self.warnings.push(format!(
+                        "foothold 층 이름이 올바른 숫자가 아니다: {}",
+                        layer_node.name
+                    )),
+                }
+            }
+            layers.sort_by_key(|(level, _)| *level);
             let mut group_index = 0_u32;
-            for level in 0..8_u8 {
-                let Some(layer_node) = foothold.find(&level.to_string()) else {
-                    continue;
-                };
+            for (level, layer_node) in layers {
                 for group in &layer_node.children {
                     let mut footholds = Vec::new();
                     for item in &group.children {
@@ -329,19 +338,30 @@ impl MapData {
             // 최신 데이터는 `isCategory`로 한 단계 더 감싼다(원본 `LoadLife`).
             let is_category = int_of(life.find("isCategory")).unwrap_or(0) != 0;
             let mut sequence = 0_usize;
-            let mut visit = |item: &WzNode| {
-                self.life.push(Life::from_node(item, sequence));
-                sequence = sequence.saturating_add(1);
-            };
+            let is_metadata =
+                |item: &WzNode| item.name == "isCategory" || !matches!(item.value, WzValue::None);
             if is_category {
                 for category in &life.children {
+                    if is_metadata(category) {
+                        continue;
+                    }
                     for item in &category.children {
-                        visit(item);
+                        if is_metadata(item) {
+                            continue;
+                        }
+                        let mut entry = Life::from_node(item, sequence);
+                        entry.index = u32::try_from(sequence).unwrap_or(u32::MAX);
+                        self.life.push(entry);
+                        sequence = sequence.saturating_add(1);
                     }
                 }
             } else {
                 for item in &life.children {
-                    visit(item);
+                    if is_metadata(item) {
+                        continue;
+                    }
+                    self.life.push(Life::from_node(item, sequence));
+                    sequence = sequence.saturating_add(1);
                 }
             }
         }
@@ -375,7 +395,7 @@ impl MapData {
     /// (원본 `CalcMapSize`).
     #[must_use]
     pub fn bounds(&self) -> MapRect {
-        if !self.vrect.is_empty() {
+        if self.vrect.width() > 0 && self.vrect.height() > 0 {
             return self.vrect;
         }
         let mut rect = MapRect::default();
@@ -417,15 +437,16 @@ impl MapData {
     /// 하나씩 떼어 본다(스프라이트 키 해석기와 같은 규칙 — ADR 0015 D4).
     #[must_use]
     pub fn linked_image_candidates(id: i32) -> Vec<String> {
+        if id < 0 {
+            return Vec::new();
+        }
         let directory = id / 100_000_000;
-        let mut candidates = vec![
+        vec![
             format!("Map/Map/Map{directory}/{id:09}.img"),
             format!("Map/Map{directory}/{id:09}.img"),
             format!("Map{directory}/{id:09}.img"),
             format!("{id:09}.img"),
-        ];
-        candidates.dedup();
-        candidates
+        ]
     }
 
     /// 배경 중 뒤쪽(층보다 먼저 그리는 것).
@@ -518,13 +539,14 @@ pub(crate) fn int_of(node: Option<&WzNode>) -> Option<i32> {
 #[must_use]
 pub(crate) fn float_of(node: Option<&WzNode>) -> Option<f32> {
     let node = node?;
-    match &node.value {
+    let value = match &node.value {
         WzValue::Float(value) => Some(*value),
         WzValue::Double(value) => Some(*value as f32),
         _ => text_of(Some(node))
             .and_then(|text| text.trim().parse::<f32>().ok())
             .or_else(|| int_of(Some(node)).map(|value| value as f32)),
-    }
+    }?;
+    value.is_finite().then_some(value)
 }
 
 /// 부호 없는 32비트 정수 — ARGB 색처럼 알파가 `>= 0x80`인 값을 `i32`를 거치지 않고 읽는다.
@@ -536,7 +558,7 @@ pub(crate) fn uint_of(node: Option<&WzNode>) -> Option<u32> {
     let node = node?;
     match &node.value {
         WzValue::Int(value) => Some(*value as u32),
-        WzValue::Short(value) => Some(u32::from(*value as u16)),
+        WzValue::Short(value) => Some(i32::from(*value) as u32),
         WzValue::UInt(value) => Some(*value),
         WzValue::Long(value) => u32::try_from(*value)
             .ok()
@@ -556,7 +578,8 @@ fn parse_uint_text(text: &str) -> Option<u32> {
     text.parse::<u32>().ok().or_else(|| {
         text.parse::<i64>()
             .ok()
-            .and_then(|value| u32::try_from(value).ok())
+            .and_then(|value| i32::try_from(value).ok())
+            .map(|signed| signed as u32)
     })
 }
 
@@ -966,5 +989,178 @@ mod tests {
                 "100020500.img".to_owned(),
             ]
         );
+        assert!(MapData::linked_image_candidates(-1).is_empty());
+    }
+
+    #[test]
+    fn empty_tile_set_is_ignored_and_foothold_layers_parse_dynamically() {
+        let mut root = WzNode::directory("100000003.img");
+        root.push(WzNode::directory("info"));
+
+        let mut layer0 = WzNode::directory("0");
+        let mut layer0_info = WzNode::directory("info");
+        layer0_info.push(WzNode::string("tS", ""));
+        layer0.push(layer0_info);
+        let mut tile = WzNode::directory("tile");
+        let mut tile0 = WzNode::directory("0");
+        tile0.push(WzNode::string("u", "bsc"));
+        tile0.push(WzNode::int("no", 0));
+        tile.push(tile0);
+        layer0.push(tile);
+        root.push(layer0);
+
+        let mut foothold = WzNode::directory("foothold");
+        let mut layer10 = WzNode::directory("10");
+        let mut g10 = WzNode::directory("0");
+        let mut fh10 = WzNode::directory("10");
+        fh10.push(WzNode::int("x1", 0));
+        fh10.push(WzNode::int("y1", 200));
+        fh10.push(WzNode::int("x2", 100));
+        fh10.push(WzNode::int("y2", 200));
+        g10.push(fh10);
+        layer10.push(g10);
+
+        let mut layer8 = WzNode::directory("8");
+        let mut g8 = WzNode::directory("0");
+        let mut fh8 = WzNode::directory("8");
+        fh8.push(WzNode::int("x1", 0));
+        fh8.push(WzNode::int("y1", 100));
+        fh8.push(WzNode::int("x2", 100));
+        fh8.push(WzNode::int("y2", 100));
+        g8.push(fh8);
+        layer8.push(g8);
+
+        foothold.push(layer10);
+        foothold.push(layer8);
+        foothold.push(WzNode::directory("badLayer"));
+        root.push(foothold);
+
+        let map = MapData::from_node(&root);
+        assert_eq!(map.layers[0].tile_set, None);
+        assert!(map.layers[0].tiles.is_empty());
+        assert_eq!(
+            map.layers[0].tile_sprite_key(&super::Tile {
+                index: 0,
+                u: Some("bsc".to_owned()),
+                no: Some("0".to_owned()),
+                x: 0,
+                y: 0,
+                z_m: None,
+            }),
+            None
+        );
+
+        assert_eq!(map.footholds.len(), 2);
+        assert_eq!(map.footholds[0].layer, 8);
+        assert_eq!(map.footholds[1].layer, 10);
+        assert!(
+            map.warnings.iter().any(|w| w.contains("badLayer")),
+            "{:?}",
+            map.warnings
+        );
+    }
+
+    #[test]
+    fn life_is_category_assigns_unique_indices_and_skips_metadata() {
+        let mut root = WzNode::directory("100000004.img");
+        root.push(WzNode::directory("info"));
+
+        let mut foothold = WzNode::directory("foothold");
+        let mut fh_layer = WzNode::directory("0");
+        let mut fh_group = WzNode::directory("0");
+        let mut fh = WzNode::directory("1");
+        fh.push(WzNode::int("x1", 0));
+        fh.push(WzNode::int("y1", 100));
+        fh.push(WzNode::int("x2", 200));
+        fh.push(WzNode::int("y2", 100));
+        fh_group.push(fh);
+        fh_layer.push(fh_group);
+        foothold.push(fh_layer);
+        root.push(foothold);
+
+        let mut life = WzNode::directory("life");
+        life.push(WzNode::int("isCategory", 1));
+        let mut cat0 = WzNode::directory("0");
+        let mut mob0 = WzNode::directory("0");
+        mob0.push(WzNode::string("type", "m"));
+        mob0.push(WzNode::int("id", 100_100));
+        mob0.push(WzNode::int("x", 100));
+        mob0.push(WzNode::int("y", 100));
+        mob0.push(WzNode::int("fh", 1));
+        cat0.push(mob0);
+        let mut cat1 = WzNode::directory("1");
+        let mut mob1 = WzNode::directory("0");
+        mob1.push(WzNode::string("type", "m"));
+        mob1.push(WzNode::int("id", 100_100));
+        mob1.push(WzNode::int("x", 100));
+        mob1.push(WzNode::int("y", 100));
+        mob1.push(WzNode::int("fh", 1));
+        cat1.push(mob1);
+        life.push(cat0);
+        life.push(cat1);
+        root.push(life);
+
+        let map = MapData::from_node(&root);
+        assert_eq!(map.life.len(), 2);
+        assert_eq!(map.life[0].index, 0);
+        assert_eq!(map.life[1].index, 1);
+
+        let mut sim = super::LifeSimulation::from_map(&map);
+        for _ in 0..120 {
+            sim.step(33.0);
+        }
+        let poses = sim.poses();
+        assert_eq!(poses.len(), 2);
+        assert_ne!(
+            poses.get(&0),
+            poses.get(&1),
+            "카테고리가 다른 동일 ID 몹이 같은 시드/자세를 공유했다: {poses:?}"
+        );
+
+        // isCategory = 0 일 때 메타 노드를 유령 Life로 읽지 않는다.
+        let mut flat_root = WzNode::directory("100000005.img");
+        flat_root.push(WzNode::directory("info"));
+        let mut flat_life = WzNode::directory("life");
+        flat_life.push(WzNode::int("isCategory", 0));
+        let mut npc = WzNode::directory("0");
+        npc.push(WzNode::string("type", "n"));
+        npc.push(WzNode::int("id", 9_010_000));
+        flat_life.push(npc);
+        flat_root.push(flat_life);
+
+        let flat_map = MapData::from_node(&flat_root);
+        assert_eq!(flat_map.life.len(), 1);
+        assert_eq!(flat_map.life[0].kind, super::LifeKind::Npc);
+    }
+
+    #[test]
+    fn partial_or_inverted_vrect_falls_back_to_calc_map_size() {
+        let mut root = WzNode::directory("100000006.img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::int("VRLeft", 0));
+        info.push(WzNode::int("VRTop", 0));
+        info.push(WzNode::int("VRRight", 500));
+        info.push(WzNode::int("VRBottom", 0));
+        root.push(info);
+
+        let mut foothold = WzNode::directory("foothold");
+        let mut layer = WzNode::directory("0");
+        let mut group = WzNode::directory("0");
+        let mut fh = WzNode::directory("1");
+        fh.push(WzNode::int("x1", 0));
+        fh.push(WzNode::int("y1", 100));
+        fh.push(WzNode::int("x2", 300));
+        fh.push(WzNode::int("y2", 100));
+        group.push(fh);
+        layer.push(group);
+        foothold.push(layer);
+        root.push(foothold);
+
+        let map = MapData::from_node(&root);
+        let bounds = map.bounds();
+        assert_eq!(bounds.left, 0);
+        assert_eq!(bounds.right, 300);
+        assert_eq!(bounds.top, 100 - 250);
+        assert_eq!(bounds.bottom, 100 + 200);
     }
 }

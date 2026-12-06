@@ -77,7 +77,7 @@ impl MiniMapInfo {
     #[must_use]
     pub fn from_node(node: &WzNode) -> Self {
         let mut extra = Vec::new();
-        for index in 1..=16 {
+        for index in 1_u32.. {
             let Some(canvas) = node.find(&format!("canvas{index}")) else {
                 break;
             };
@@ -97,12 +97,19 @@ impl MiniMapInfo {
     }
 }
 
-/// 캔버스 노드의 그림 위치 — `_outlink`/`_inlink`가 있으면 그 경로.
+/// 캔버스 노드의 그림 위치 — `_outlink`/`_inlink` 또는 인라인 캔버스의 경로.
 fn sprite_ref(node: &WzNode) -> Option<SpriteRef> {
-    if let Some(link) = text_of(node.find("_outlink")) {
+    if let Some(link) = text_of(node.find("_outlink")).filter(|link| !link.is_empty()) {
         return Some(SpriteRef::Outlink(link));
     }
-    text_of(node.find("_inlink")).map(SpriteRef::Inlink)
+    if let Some(link) = text_of(node.find("_inlink")).filter(|link| !link.is_empty()) {
+        return Some(SpriteRef::Inlink(link));
+    }
+    matches!(
+        &node.value,
+        wcr_wz::WzValue::Canvas(canvas) if canvas.width > 1 || canvas.height > 1
+    )
+    .then(|| SpriteRef::Inlink(format!("miniMap/{}", node.name)))
 }
 
 #[cfg(test)]
@@ -174,5 +181,47 @@ mod tests {
             ..MiniMapInfo::default()
         };
         assert_eq!(mini.map_region(), None);
+    }
+
+    #[test]
+    fn empty_outlink_falls_back_to_inlink_and_reads_inline_and_many_extra() {
+        let mut node = WzNode::directory("miniMap");
+        let mut main = canvas("canvas", Some(""));
+        main.push(WzNode::string("_inlink", "miniMap/real"));
+        node.push(main);
+
+        for index in 1..=18 {
+            node.push(canvas(
+                &format!("canvas{index}"),
+                Some(&format!("Map/Map1/_Canvas/1.img/miniMap/canvas{index}")),
+            ));
+        }
+
+        let mini = MiniMapInfo::from_node(&node);
+        assert_eq!(
+            mini.canvas,
+            Some(SpriteRef::Inlink("miniMap/real".to_owned()))
+        );
+        assert_eq!(mini.extra_canvas.len(), 18);
+
+        let mut inline_root = WzNode::directory("miniMap");
+        inline_root.push(WzNode::new(
+            "canvas",
+            WzValue::Canvas(wcr_wz::WzCanvas {
+                width: 64,
+                height: 32,
+                format: 1,
+                scale: 0,
+                pages: 0,
+                unknown1: 0,
+                data_offset: 0,
+                data_length: 0,
+            }),
+        ));
+        let inline = MiniMapInfo::from_node(&inline_root);
+        assert_eq!(
+            inline.canvas,
+            Some(SpriteRef::Inlink("miniMap/canvas".to_owned()))
+        );
     }
 }

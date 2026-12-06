@@ -915,6 +915,24 @@ mod tests {
             .expect("16진 문자열");
         assert_eq!(ambient.a, 0x80);
         assert_eq!((ambient.r, ambient.g, ambient.b), (255, 255, 255));
+
+        // 음수 10진 문자열("-256")과 Short(-1) 부호확장.
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::string("ambient_color", "-256"));
+        let ambient = MapLight::from_node(&node)
+            .ambient_color
+            .expect("음수 10진 문자열");
+        assert_eq!(
+            (ambient.r, ambient.g, ambient.b, ambient.a),
+            (255, 255, 0, 255)
+        );
+
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::new("back_color", wcr_wz::WzValue::Short(-1)));
+        let back = MapLight::from_node(&node)
+            .back_color
+            .expect("Short 부호확장");
+        assert_eq!((back.r, back.g, back.b, back.a), (255, 255, 255, 255));
     }
 
     #[test]
@@ -927,6 +945,17 @@ mod tests {
         let mut node = WzNode::directory("light");
         node.push(WzNode::string("luminance_limit", " 2 "));
         assert!((MapLight::from_node(&node).luminance_limit - 2.0).abs() < 1e-6);
+
+        // NaN/Infinity는 통과하지 않는다.
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::new(
+            "luminance_limit",
+            wcr_wz::WzValue::Float(f32::NAN),
+        ));
+        assert_eq!(MapLight::from_node(&node).luminance_limit, 0.0);
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::string("luminance_limit", "inf"));
+        assert_eq!(MapLight::from_node(&node).luminance_limit, 0.0);
     }
 
     #[test]
