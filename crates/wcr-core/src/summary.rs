@@ -143,6 +143,7 @@ pub fn substitute(
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::new();
     let mut index = 0_usize;
+    let mut no_close_from = usize::MAX;
     // 열려 있는 색의 수(`#c`·`#$g`·`#$x`·`#fc…`를 지나온 횟수에서 닫는 `#`을 뺀 값). 0이면 색이
     // 닫혀 있다. 열려 있으면 닫는 `#` 뒤에 영문이 와도 `#`을 지켜야 한다(`#c10%#HP 회복`).
     // 예전에는 `bool` 하나라 중첩 색(`#cA#cB#C#D`)에서 첫 `#` 뒤 상태가 닫혀 `D`가 사라졌다.
@@ -157,14 +158,19 @@ pub fn substitute(
         }
         // 1. 다른 스킬 참조(`#[id]prop`) — 해석기를 주지 않았으면 원문 유지.
         if let Some((end, skill_id, property)) = read_reference(&chars, index) {
-            if let Some(value) = resolve_reference(level, source, skill_id, &property, options) {
-                let _ = write!(out, "#c{value}#");
-                index = end;
-                continue;
+            match resolve_reference(level, source, skill_id, &property, options) {
+                ReferenceResolution::Value(value) => {
+                    let percent = chars.get(end) == Some(&'%');
+                    let _ = write!(out, "#c{value}{}#", if percent { "%" } else { "" });
+                    index = end + usize::from(percent);
+                    continue;
+                }
+                ReferenceResolution::KeepRaw => {
+                    out.extend(chars[index..end].iter());
+                    index = end;
+                    continue;
+                }
             }
-            out.extend(chars[index..end].iter());
-            index = end;
-            continue;
         }
         // 2. 아이템 이름 태그(`#t<id>#`)는 마크업 파서가 푼다 — 원문 유지.
         if let Some(end) = item_name_tag_end(&chars, index) {
@@ -172,8 +178,8 @@ pub fn substitute(
             index = end;
             continue;
         }
-        // 3. 색·폰트 태그(`#c`·`#k`·`#$…`·`#fc…#`)는 마크업 파서 몫 — 원문 유지.
-        if let Some((end, change)) = markup_tag_end(&chars, index) {
+        // 3. 명시적 비-c/k 태그(`#$…`·`#fc…#`)는 마크업 파서 몫 — 원문 유지.
+        if let Some((end, change)) = explicit_non_ck_tag_end(&chars, index, color_depth == 0) {
             // 형식이 깨진 `#fc`(닫는 `#`이 없다)이면 `end == index + 1`이라 `#`만 지운다(원본과 같다).
             if end > index + 1 {
                 out.extend(chars[index..end].iter());
@@ -200,9 +206,13 @@ pub fn substitute(
             index += 1;
             continue;
         }
+        // 4. 속성 치환을 `#c`/`#k` 판정보다 먼저 시도한다(`#cooltime#`, `#cr#%` 치환).
+        //    단, 1글자 `c`/`k` 속성은 명시적 `#c`/`#k` 마크업을 이기지 않는다.
         let token: String = chars[token_start..token_end].iter().collect();
         match resolve_longest(&token, level, source, options) {
-            Resolution::Value { value, matched } => {
+            Resolution::Value { value, matched }
+                if !(matched == 1 && matches!(chars[token_start], 'c' | 'k')) =>
+            {
                 // 원본은 **맞은 접두까지만** 소비한다(`#x2`는 `x` 뒤의 `2`를 남긴다).
                 let after = token_start + matched;
                 let percent = chars.get(after) == Some(&'%');
@@ -210,7 +220,10 @@ pub fn substitute(
                 index = after + usize::from(percent);
                 continue;
             }
-            Resolution::EvalFailed { matched } if !options.ignore_eval_error => {
+            Resolution::EvalFailed { matched }
+                if !options.ignore_eval_error
+                    && !(matched == 1 && matches!(chars[token_start], 'c' | 'k')) =>
+            {
                 // 계산 실패를 숨기지 않기로 했으면 **원문을 남긴다**(예전에는 토큰을 지웠다).
                 out.extend(chars[index..token_start + matched].iter());
                 index = token_start + matched;
@@ -223,18 +236,52 @@ pub fn substitute(
             && let Some(source) = source
             && let Some(resolved) = source.resolve(level, "aranComboCon")
         {
-            let value = evaluate(&resolved.expression, resolved.level).map_or_else(
-                || format!("[{token}]"),
-                |value| format_value(value, "aranComboCon", options),
-            );
-            let _ = write!(out, "#c{value}#");
-        } else if color_depth > 0 {
+            match evaluate(&resolved.expression, resolved.level) {
+                Some(value) => {
+                    let value = format_value(value, "aranComboCon", options);
+                    let percent = chars.get(token_end) == Some(&'%');
+                    let _ = write!(out, "#c{value}{}#", if percent { "%" } else { "" });
+                    index = token_end + usize::from(percent);
+                }
+                None if options.ignore_eval_error => {
+                    let percent = chars.get(token_end) == Some(&'%');
+                    let _ = write!(out, "#cNaN{}#", if percent { "%" } else { "" });
+                    index = token_end + usize::from(percent);
+                }
+                None => {
+                    out.extend(chars[index..token_end].iter());
+                    index = token_end;
+                }
+            }
+            continue;
+        }
+        // 5. `#c`/`#k` 마크업 태그 판정(닫히는 `#cfoo bar#` 포함).
+        if let Some((end, change)) = ck_markup_tag_end(
+            &chars,
+            index,
+            token_end,
+            level,
+            source,
+            options,
+            &mut no_close_from,
+        ) {
+            out.extend(chars[index..end].iter());
+            match change {
+                TagColor::Open => color_depth += 1,
+                TagColor::Close => color_depth = color_depth.saturating_sub(1),
+                TagColor::Keep => {}
+            }
+            index = end;
+            continue;
+        }
+        if color_depth > 0 {
             // 닫는 `#`이 먼저다 — 토큰은 다음 반복에서 글자로 나간다(원본 `beginC` 분기).
             out.push('#');
             color_depth -= 1;
             index += 1;
             continue;
-        } else if token.chars().all(|ch| ch.is_ascii_digit()) {
+        }
+        if token.chars().all(|ch| ch.is_ascii_digit()) {
             // 해석하지 못한 숫자 토큰은 그대로 둔다(원본과 같다).
             out.push_str(&token);
         }
@@ -249,20 +296,28 @@ pub fn substitute(
     text
 }
 
-/// `#[스킬ID]속성` 참조를 값으로 푼다. 해석기가 없거나 계산이 실패하면 `None`(원문 유지).
-///
-/// 계산 레벨은 **해석기가 돌려준 레벨**이다 — 원본은 참조 스킬의 마스터 레벨
-/// (`ResolvedSkillProperty.EvaluationLevel`)로 계산하고, 자기 참조만 지금 레벨이다.
+enum ReferenceResolution {
+    Value(String),
+    KeepRaw,
+}
+
+/// `#[스킬ID]속성` 참조를 값으로 푼다. 해석기가 없으면 `KeepRaw`, 계산 실패는 `ignore_eval_error`를 따른다.
 fn resolve_reference(
     level: i32,
     source: Option<&dyn SkillPropertySource>,
     skill_id: i32,
     property: &str,
     options: SummaryOptions,
-) -> Option<String> {
-    let resolved = source?.resolve_skill(level, skill_id, property)?;
-    let value = evaluate(&resolved.expression, resolved.level)?;
-    Some(format_value(value, property, options))
+) -> ReferenceResolution {
+    let Some(resolved) = source.and_then(|source| source.resolve_skill(level, skill_id, property))
+    else {
+        return ReferenceResolution::KeepRaw;
+    };
+    match evaluate(&resolved.expression, resolved.level) {
+        Some(value) => ReferenceResolution::Value(format_value(value, property, options)),
+        None if options.ignore_eval_error => ReferenceResolution::Value("NaN".to_owned()),
+        None => ReferenceResolution::KeepRaw,
+    }
 }
 
 /// 글 안의 `#[스킬ID]속성` 참조 목록(중복 없음, 등장 순서).
@@ -366,17 +421,100 @@ fn continues_identifier(chars: &[char], index: usize) -> bool {
     matches!(chars.get(index), Some(ch) if ch.is_ascii_lowercase() || *ch == '_')
 }
 
-/// `#`(start) 뒤의 소문자 구간이 **닫는 `#`으로 끝나는 색 구간**인가(`#cfoo#bar`).
-///
-/// 마크업 파서는 `#c`를 무조건 색 열기로 보므로 `#cfoo#`는 글자 `foo`를 주황으로 칠하는
-/// 정상 태그다. 여기서 속성 토큰으로 오인해 지우면 `foo`와 구간이 통째로 사라진다.
-/// 닫는 `#`이 없는 `#cooltime초`·`#cr%`는 속성 이름으로 남긴다.
-fn lowercase_color_span(chars: &[char], index: usize) -> bool {
-    let mut cursor = index;
-    while matches!(chars.get(cursor), Some(ch) if ch.is_ascii_lowercase() || *ch == '_') {
+/// `#`(start) 뒤가 닫는 `#`/`#k`를 가진 색 구간(`#cfoo#bar`, `#cfoo bar#`)인지 판정한다.
+fn has_closing_color_marker(
+    chars: &[char],
+    from: usize,
+    token_end: usize,
+    level: i32,
+    source: Option<&dyn SkillPropertySource>,
+    options: SummaryOptions,
+    no_close_from: &mut usize,
+) -> bool {
+    if from >= *no_close_from {
+        return false;
+    }
+    let mut cursor = from;
+    let mut nested_depth = 0_usize;
+    while cursor < chars.len() {
+        if chars[cursor] != '#' {
+            cursor += 1;
+            continue;
+        }
+        if let Some((end, _, _)) = read_reference(chars, cursor) {
+            cursor = end;
+            continue;
+        }
+        if let Some(end) = item_name_tag_end(chars, cursor) {
+            cursor = end;
+            continue;
+        }
+        if let Some((end, change)) = explicit_non_ck_tag_end(chars, cursor, false) {
+            match change {
+                TagColor::Open => nested_depth += 1,
+                TagColor::Close => nested_depth = nested_depth.saturating_sub(1),
+                TagColor::Keep => {}
+            }
+            cursor = end;
+            continue;
+        }
+        let next_start = cursor + 1;
+        let next_end = property_token_end(chars, next_start);
+        if next_end > next_start {
+            let token: String = chars[next_start..next_end].iter().collect();
+            let resolved_len = match resolve_longest(&token, level, source, options) {
+                Resolution::Value { matched, .. } | Resolution::EvalFailed { matched }
+                    if !(matched == 1 && matches!(chars[next_start], 'c' | 'k')) =>
+                {
+                    Some(matched)
+                }
+                _ => None,
+            };
+            if let Some(matched) = resolved_len {
+                let after = next_start + matched;
+                let percent = usize::from(chars.get(after) == Some(&'%'));
+                cursor = after + percent;
+                continue;
+            }
+            if token.eq_ignore_ascii_case("comboConAran")
+                && source
+                    .and_then(|source| source.resolve(level, "aranComboCon"))
+                    .is_some()
+            {
+                let percent = usize::from(chars.get(next_end) == Some(&'%'));
+                cursor = next_end + percent;
+                continue;
+            }
+            if chars[next_start] == 'k' && !continues_identifier(chars, next_start + 1) {
+                if nested_depth == 0 {
+                    return true;
+                }
+                nested_depth -= 1;
+                cursor = next_start + 1;
+                continue;
+            }
+            if chars[next_start] == 'c' && !continues_identifier(chars, next_start + 1) {
+                nested_depth += 1;
+                cursor = next_start + 1;
+                continue;
+            }
+            // `#cfoo#bar`처럼 토큰 직후에 오는 `#`은 닫는 `#`이다.
+            if cursor == token_end && nested_depth == 0 {
+                return true;
+            }
+            // `#nope`처럼 식별자로 이어지는 미확인 `#`은 닫는 `#`으로 보지 않고 건너뛴다.
+            cursor = next_end;
+            continue;
+        }
+        // 단독 `#` 또는 비식별자 뒤 `#`은 닫는 `#`이다.
+        if nested_depth == 0 {
+            return true;
+        }
+        nested_depth -= 1;
         cursor += 1;
     }
-    cursor > index && chars.get(cursor) == Some(&'#')
+    *no_close_from = (*no_close_from).min(from);
+    false
 }
 
 /// 마크업 태그가 색 스택에 하는 일.
@@ -390,26 +528,16 @@ enum TagColor {
     Keep,
 }
 
-/// `#`(start)부터 시작하는 **마크업 태그**의 (끝 위치, 색 스택에 하는 일).
-///
-/// 원본 `SummaryParser.GetSkillSummary`가 값 해석에 실패한 뒤 처리하는 분기와 같다.
-/// `#c`/`#k`/`#$x`·`#$^b`는 두세 글자, `#fc(0x)AARRGGBB#`는 닫는 `#`까지다. 형식이 깨진 `#fc`는
-/// 태그가 아니라 **글자**로 남긴다(9글자를 지우지 않는다).
-fn markup_tag_end(chars: &[char], start: usize) -> Option<(usize, TagColor)> {
+/// `#$…`·`#fc…#`처럼 `c`/`k`가 아닌 명시적 마크업 태그.
+fn explicit_non_ck_tag_end(
+    chars: &[char],
+    start: usize,
+    drop_malformed_fc_hash: bool,
+) -> Option<(usize, TagColor)> {
     if chars.get(start) != Some(&'#') {
         return None;
     }
     match chars.get(start + 1)? {
-        'c' if !continues_identifier(chars, start + 2)
-            || lowercase_color_span(chars, start + 2) =>
-        {
-            Some((start + 2, TagColor::Open))
-        }
-        'k' if !continues_identifier(chars, start + 2)
-            || lowercase_color_span(chars, start + 2) =>
-        {
-            Some((start + 2, TagColor::Close))
-        }
         '$' if start + 2 < chars.len() => {
             // `#$^<폰트>`는 네 글자(폰트 — 색 상태 유지), 그 밖(`#$g`·`#$x`·`#$$`)은 세 글자다.
             // `#$$`는 폰트 태그고, `#$g`/`#$x`/`#$y`/`#$e`/`#$S`는 색을 연다(`markup.rs`와 같다).
@@ -436,7 +564,7 @@ fn markup_tag_end(chars: &[char], start: usize) -> Option<(usize, TagColor)> {
             }
             if cursor - hex_start == 8 && chars.get(cursor) == Some(&'#') {
                 Some((cursor + 1, TagColor::Open))
-            } else {
+            } else if drop_malformed_fc_hash {
                 // 형식이 아니다 — 태그로 보지 않고 원문을 지킨다.
                 let limit = (start + 16).min(chars.len());
                 let end = chars[start + 1..limit]
@@ -444,8 +572,42 @@ fn markup_tag_end(chars: &[char], start: usize) -> Option<(usize, TagColor)> {
                     .position(|ch| *ch == '#')
                     .map_or(start + 1, |offset| start + 1 + offset + 1);
                 Some((end, TagColor::Keep))
+            } else {
+                None
             }
         }
+        _ => None,
+    }
+}
+
+/// `#c`/`#k` 마크업 태그 판정(속성 해석이 먼저 시도된 뒤 호출된다).
+fn ck_markup_tag_end(
+    chars: &[char],
+    start: usize,
+    token_end: usize,
+    level: i32,
+    source: Option<&dyn SkillPropertySource>,
+    options: SummaryOptions,
+    no_close_from: &mut usize,
+) -> Option<(usize, TagColor)> {
+    if chars.get(start) != Some(&'#') {
+        return None;
+    }
+    match chars.get(start + 1)? {
+        'c' if !continues_identifier(chars, start + 2)
+            || has_closing_color_marker(
+                chars,
+                start + 2,
+                token_end,
+                level,
+                source,
+                options,
+                no_close_from,
+            ) =>
+        {
+            Some((start + 2, TagColor::Open))
+        }
+        'k' if !continues_identifier(chars, start + 2) => Some((start + 2, TagColor::Close)),
         _ => None,
     }
 }
@@ -514,7 +676,7 @@ pub fn evaluate(expression: &str, level: i32) -> Option<f64> {
     while parser.peek() == Some(&Token::Close) {
         parser.index += 1;
     }
-    (parser.index == tokens.len()).then_some(value)
+    (parser.index == tokens.len() && value.is_finite()).then_some(value)
 }
 
 /// 식 재귀 깊이 상한.
@@ -596,7 +758,11 @@ fn tokenize(expression: &str) -> Option<Vec<Token>> {
                     }
                 }
                 let text: String = chars[start..index].iter().collect();
-                tokens.push(Token::Number(text.parse().ok()?));
+                let number: f64 = text.parse().ok()?;
+                if !number.is_finite() {
+                    return None;
+                }
+                tokens.push(Token::Number(number));
             }
             letter if letter.is_ascii_alphabetic() || letter == '_' => {
                 let start = index;
@@ -726,6 +892,9 @@ impl ExprParser<'_> {
                     "y" | "z" | "w" => Some(0.0),
                     "u" | "d" | "min" => {
                         let args = self.arguments()?;
+                        if !args.iter().all(|value| value.is_finite()) {
+                            return None;
+                        }
                         match (lower.as_str(), args.as_slice()) {
                             ("u", [value]) => Some(value.ceil()),
                             ("d", [value]) => Some(value.floor()),
@@ -746,6 +915,7 @@ impl ExprParser<'_> {
                             // 되어 2가 된다(교차 리뷰 재현). 정확한 거듭제곱일 때만 반올림값을 쓰고,
                             // 아니면 내림한다 — 상향 epsilon은 `log2(2^40 - 1)`처럼 정수 바로 아래 값을
                             // 다음 정수로 올려 버린다(교차 리뷰 재현).
+                            [value] if !value.is_finite() => None,
                             [value] if *value > 0.0 => {
                                 let result = value.log(base);
                                 let rounded = result.round();
@@ -1177,5 +1347,142 @@ mod tests {
         assert_eq!(text, "초");
         let text = substitute("#cr%", 1, None, SummaryOptions::default());
         assert_eq!(text, "%");
+    }
+
+    #[test]
+    fn multichar_c_k_properties_substitute_and_keep_single_letter_markup_priority() {
+        let mut node = WzNode::directory("1001002");
+        let mut common = WzNode::directory("common");
+        common.push(WzNode::string("c", "99"));
+        common.push(WzNode::string("k", "88"));
+        common.push(WzNode::string("cooltime", "12"));
+        common.push(WzNode::string("cr", "15"));
+        common.push(WzNode::string("kb", "30"));
+        node.push(common);
+        let skill = Skill::from_node(1_001_002, &node);
+        let source = LevelSkillSource {
+            skill: &skill,
+            level: 1,
+        };
+        let options = SummaryOptions::default();
+
+        // 1글자 c/k 속성은 명시적 마크업을 덮어쓰지 않는다.
+        assert_eq!(
+            substitute("#c공격력#k", 1, Some(&source), options),
+            "#c공격력#k"
+        );
+        // 다글자 c/k 시작 속성은 정상 치환된다.
+        assert_eq!(
+            substitute("#c#cooltime#초#", 1, Some(&source), options),
+            "#c#c12##초#"
+        );
+        assert_eq!(
+            substitute("#cooltime초", 1, Some(&source), options),
+            "#c12#초"
+        );
+        assert_eq!(substitute("#cr%", 1, Some(&source), options), "#c15%#");
+        assert_eq!(substitute("#kb", 1, Some(&source), options), "#c30#");
+    }
+
+    #[test]
+    fn lowercase_color_span_with_spaces_keeps_c_and_closes_cleanly() {
+        let text = substitute("#cfoo bar# baz", 1, None, SummaryOptions::default());
+        assert_eq!(text, "#cfoo bar# baz");
+        let rich = parse_markup_with(&text, Color::WHITE, &NoNames);
+        assert_eq!(rich.plain_text(), "foo bar baz");
+        assert_eq!(rich.lines[0][0].color, SKILL_ORANGE);
+        assert_eq!(rich.lines[0][1].color, Color::WHITE);
+    }
+
+    #[test]
+    fn summary_and_markup_boundary_closes_before_partial_tag_words() {
+        for (raw, expected_plain) in [
+            ("#c10%#times", "10%times"),
+            ("#c주황#@foo", "주황@foo"),
+            ("#c주황#fcat", "주황fcat"),
+        ] {
+            let sub = substitute(raw, 1, None, SummaryOptions::default());
+            assert_eq!(sub, raw);
+            let rich = parse_markup_with(&sub, Color::WHITE, &NoNames);
+            assert_eq!(rich.plain_text(), expected_plain);
+            assert_eq!(rich.lines[0][0].color, SKILL_ORANGE);
+            assert_eq!(rich.lines[0][1].color, Color::WHITE);
+        }
+    }
+
+    #[test]
+    fn evaluate_rejects_non_finite_and_aligns_special_tokens() {
+        use super::{ResolvedProperty, SkillPropertySource};
+        assert_eq!(evaluate("1e308 * 10", 0), None);
+        assert_eq!(evaluate(&"9".repeat(310), 0), None);
+        assert_eq!(
+            evaluate(
+                "log2(9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999)",
+                0
+            ),
+            None
+        );
+
+        struct SpecialSource;
+        impl SkillPropertySource for SpecialSource {
+            fn resolve(&self, _level: i32, name: &str) -> Option<ResolvedProperty> {
+                if name.eq_ignore_ascii_case("aranComboCon") {
+                    Some(ResolvedProperty {
+                        expression: "1 / 0".to_owned(),
+                        level: 1,
+                    })
+                } else {
+                    None
+                }
+            }
+
+            fn resolve_skill(
+                &self,
+                _level: i32,
+                skill_id: i32,
+                name: &str,
+            ) -> Option<ResolvedProperty> {
+                if skill_id == 1001002 && name == "bad" {
+                    Some(ResolvedProperty {
+                        expression: "1 / 0".to_owned(),
+                        level: 1,
+                    })
+                } else if skill_id == 1001002 && name == "ok" {
+                    Some(ResolvedProperty {
+                        expression: "25".to_owned(),
+                        level: 1,
+                    })
+                } else {
+                    None
+                }
+            }
+        }
+
+        let ignore_err = SummaryOptions {
+            ignore_eval_error: true,
+            ..SummaryOptions::default()
+        };
+        let keep_err = SummaryOptions {
+            ignore_eval_error: false,
+            ..SummaryOptions::default()
+        };
+        assert_eq!(
+            substitute(
+                "#comboConAran% #[1001002]bad% #[1001002]ok%",
+                1,
+                Some(&SpecialSource),
+                ignore_err
+            ),
+            "#cNaN%# #cNaN%# #c25%#"
+        );
+        assert_eq!(
+            substitute(
+                "#comboConAran% #[1001002]bad% #[1001002]ok%",
+                1,
+                Some(&SpecialSource),
+                keep_err
+            ),
+            "#comboConAran% #[1001002]bad% #c25%#"
+        );
     }
 }
