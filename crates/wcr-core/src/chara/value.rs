@@ -32,6 +32,22 @@ pub fn read_i64(node: &WzNode) -> Option<i64> {
     }
 }
 
+/// 링크 ID(정수 또는 숫자 문자열 `"0100100"`).
+#[must_use]
+pub(crate) fn read_link_id(node: &WzNode) -> Option<i32> {
+    read_int(node).or_else(|| match &node.value {
+        WzValue::String(text) => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                trimmed.parse().ok()
+            } else {
+                None
+            }
+        }
+        _ => None,
+    })
+}
+
 /// 실수(정수도 실수로 읽는다 — 원본 `GetValueEx<float>`는 숫자면 받는다).
 #[must_use]
 pub fn read_f64(node: &WzNode) -> Option<f64> {

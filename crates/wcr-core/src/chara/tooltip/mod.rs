@@ -100,9 +100,10 @@ impl IconImage {
     /// 비어 있는가.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.width == 0
-            || self.height == 0
-            || self.rgba.len() != self.width as usize * self.height as usize * 4
+        let expected = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        self.width == 0 || self.height == 0 || expected != Some(self.rgba.len())
     }
 }
 
@@ -498,7 +499,10 @@ pub fn gear_card_with_sources(
 
     // 12. 공격속도(무기·카타라에 없으면 6으로 본다 — 원본 640 부근).
     let mut speed = gear.value(GearPropType::AttackSpeed);
-    if speed == 0 && gear.gear_type.is_weapon() {
+    if speed == 0
+        && (gear.gear_type.is_weapon()
+            || gear.gear_type == crate::chara::gear_type::GearType::KATARA)
+    {
         speed = 6;
     }
     if !cash
@@ -943,5 +947,27 @@ mod tests {
     #[test]
     fn empty_req_stats_are_reported() {
         assert!(!ReqStats::default().any());
+    }
+
+    #[test]
+    fn icon_image_is_empty_guards_against_dimension_overflow() {
+        let icon = super::IconImage {
+            width: u32::MAX,
+            height: u32::MAX,
+            scale: 1,
+            rgba: Vec::new(),
+            alt: "overflow".to_owned(),
+        };
+        assert!(icon.is_empty());
+    }
+
+    #[test]
+    fn katara_defaults_to_attack_speed_six() {
+        let mut node = WzNode::directory("01342000.img");
+        node.push(WzNode::directory("info"));
+        let katara = Gear::from_node(1_342_000, &node).expect("katara");
+        let card = gear_card(&katara, &StringLinker::new());
+        let plain = card.plain_text();
+        assert!(plain.contains("공격속도 : 보통 (4단계)"), "{plain}");
     }
 }

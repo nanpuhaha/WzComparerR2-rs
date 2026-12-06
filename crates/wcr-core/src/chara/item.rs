@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use wcr_wz::{WzNode, WzValue};
 
 use crate::chara::item_prop::ItemPropType;
+use crate::chara::value::{read_i64, read_int, read_string};
 use crate::error::Result;
 
 /// 아이템 대분류(`Item.ItemType`).
@@ -167,9 +168,9 @@ impl Item {
                 "exp" => {
                     for child in &sub.children {
                         if let Some(prop) = ItemPropType::from_name(&format!("exp_{}", child.name))
-                            && let Some(value) = read_int(child)
+                            && let Some(value) = read_i64(child)
                         {
-                            item.props.insert(prop, i64::from(value));
+                            item.props.insert(prop, value);
                         }
                     }
                 }
@@ -179,9 +180,9 @@ impl Item {
                         continue;
                     }
                     if let Some(prop) = ItemPropType::from_name(name)
-                        && let Some(value) = read_int(sub)
+                        && let Some(value) = read_i64(sub)
                     {
-                        item.props.insert(prop, i64::from(value));
+                        item.props.insert(prop, value);
                     }
                 }
             }
@@ -190,10 +191,9 @@ impl Item {
         // 원본: `info/customChair/self/tamingMob`이 있으면 덮어쓴다.
         if let Some(taming) = node
             .find_path("info/customChair/self/tamingMob")
-            .and_then(read_int)
+            .and_then(read_i64)
         {
-            item.props
-                .insert(ItemPropType::TamingMob, i64::from(taming));
+            item.props.insert(ItemPropType::TamingMob, taming);
         }
 
         if let Some(spec) = node.find("spec") {
@@ -209,9 +209,9 @@ impl Item {
                     }
                 } else if let Some(prop) =
                     crate::chara::item_prop::ItemSpecType::from_name(&sub.name)
-                    && let Some(value) = read_int(sub)
+                    && let Some(value) = read_i64(sub)
                 {
-                    item.specs.insert(prop, i64::from(value));
+                    item.specs.insert(prop, value);
                 }
             }
         }
@@ -248,24 +248,6 @@ impl Item {
         self.specs
             .get(&crate::chara::item_prop::ItemSpecType::Cosmetic)
             .is_some_and(|value| *value > 0)
-    }
-}
-
-fn read_int(node: &WzNode) -> Option<i32> {
-    match &node.value {
-        WzValue::Int(value) => Some(*value),
-        WzValue::Short(value) => Some(i32::from(*value)),
-        WzValue::UInt(value) => i32::try_from(*value).ok(),
-        WzValue::Long(value) => i32::try_from(*value).ok(),
-        WzValue::Bool(value) => Some(i32::from(*value)),
-        _ => None,
-    }
-}
-
-fn read_string(node: &WzNode) -> Option<String> {
-    match &node.value {
-        WzValue::String(value) => Some(value.clone()),
-        _ => None,
     }
 }
 
@@ -330,5 +312,19 @@ mod tests {
         node.push(info);
         let item = Item::from_node(2_000_000, &node).expect("item");
         assert_eq!(item.grade, 4);
+    }
+
+    #[test]
+    fn preserves_i64_values_exceeding_i32_max() {
+        let mut node = WzNode::directory("02000000.img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::new("price", wcr_wz::WzValue::Long(5_000_000_000)));
+        node.push(info);
+        let mut spec = WzNode::directory("spec");
+        spec.push(WzNode::new("morph", wcr_wz::WzValue::Long(3_000_000_000)));
+        node.push(spec);
+        let item = Item::from_node(2_000_000, &node).expect("item");
+        assert_eq!(item.value(ItemPropType::Price), 5_000_000_000);
+        assert_eq!(item.specs.get(&ItemSpecType::Morph), Some(&3_000_000_000));
     }
 }

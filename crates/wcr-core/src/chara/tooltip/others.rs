@@ -208,14 +208,11 @@ pub fn skill_card_with_cross(
     }
 
     // 기준 직업(직업별 값이 있을 때).
-    if skill.per_job_index() != 0 {
-        card.line(
-            format!(
-                "[기준 직업] {}",
-                crate::chara::text::job_name(skill.per_job_index()).unwrap_or("직업 코드")
-            ),
-            MUTED_COLOR,
-        );
+    let job_id = skill.per_job_index();
+    if job_id != 0 {
+        let job_label =
+            crate::chara::text::job_name(job_id).map_or_else(|| job_id.to_string(), str::to_owned);
+        card.line(format!("[기준 직업] {job_label}"), MUTED_COLOR);
     }
 
     card
@@ -432,7 +429,7 @@ pub fn setitem_card(
     });
 
     if set.item_parts.is_empty() {
-        for _ in 0..set.complete_count.max(0) {
+        for _ in 0..set.complete_count.clamp(0, 64) {
             card.blocks.push(CardBlock::Row {
                 left: vec![("(없음)".to_owned(), MUTED_COLOR)],
                 right: vec![("미착용".to_owned(), MUTED_COLOR)],
@@ -443,9 +440,7 @@ pub fn setitem_card(
             let item_id = part.item_ids.first().copied().unwrap_or(0);
             let mut item_name = part.represent_name.clone();
             if item_name.is_none() {
-                let eqp = linker.eqp(item_id).map(|entry| entry.name.clone());
-                item_name = eqp.or_else(|| linker.item(item_id).map(|entry| entry.name.clone()));
-                if let Some(name) = item_name.as_mut() {
+                if let Some(mut name) = linker.eqp(item_id).map(|entry| entry.name.clone()) {
                     match crate::chara::gear::gender_of(
                         crate::chara::gear_type::GearType::from_code(item_id),
                         item_id,
@@ -454,6 +449,9 @@ pub fn setitem_card(
                         1 => name.push_str(" (여)"),
                         _ => {}
                     }
+                    item_name = Some(name);
+                } else {
+                    item_name = linker.item(item_id).map(|entry| entry.name.clone());
                 }
             }
             let item_name = item_name.unwrap_or_else(|| "(null)".to_owned());
@@ -671,5 +669,87 @@ mod tests {
             plain.contains("공격력 7 증가"),
             "자기 참조가 지금 레벨로 계산되지 않았다:\n{plain}"
         );
+    }
+
+    #[test]
+    fn setitem_card_clamps_unbounded_complete_count_placeholders() {
+        use crate::chara::setitem::SetItem;
+        let set = SetItem {
+            id: 9999,
+            name: Some("대형 세트".to_owned()),
+            complete_count: i32::MAX,
+            ..SetItem::default()
+        };
+        let card = super::setitem_card(&set, &StringLinker::new(), &|_| None);
+        let rows = card
+            .blocks
+            .iter()
+            .filter(|block| matches!(block, super::CardBlock::Row { .. }))
+            .count();
+        assert_eq!(rows, 64);
+    }
+
+    #[test]
+    fn setitem_card_only_adds_gender_suffix_to_equip_items() {
+        use crate::chara::setitem::{SetItem, SetItemPart};
+        use crate::string_linker::{StringResult, StringTable};
+
+        let mut linker = StringLinker::new();
+        linker.insert(
+            StringTable::Item,
+            5_000_000,
+            StringResult {
+                name: "미니 핑크빈".to_owned(),
+                ..StringResult::default()
+            },
+        );
+        linker.insert(
+            StringTable::Eqp,
+            1_040_000,
+            StringResult {
+                name: "파란 티셔츠".to_owned(),
+                ..StringResult::default()
+            },
+        );
+        let set = SetItem {
+            id: 1,
+            item_parts: vec![
+                SetItemPart {
+                    part: 0,
+                    item_ids: vec![5_000_000],
+                    ..SetItemPart::default()
+                },
+                SetItemPart {
+                    part: 1,
+                    item_ids: vec![1_040_000],
+                    ..SetItemPart::default()
+                },
+            ],
+            ..SetItem::default()
+        };
+        let card = super::setitem_card(&set, &linker, &|_| None);
+        let plain = card.plain_text();
+        assert!(plain.contains("미니 핑크빈\t(펫)"), "{plain}");
+        assert!(!plain.contains("미니 핑크빈 (남)"), "{plain}");
+        assert!(plain.contains("파란 티셔츠 (남)\t(상의)"), "{plain}");
+    }
+
+    #[test]
+    fn skill_card_falls_back_to_job_id_when_job_name_unknown() {
+        use crate::chara::Skill;
+        let mut skill = Skill {
+            id: 112_120_000,
+            ..Skill::default()
+        };
+        skill.per_job_attack_info.insert(
+            11_212,
+            [("attackCount".to_owned(), "2".to_owned())]
+                .into_iter()
+                .collect(),
+        );
+        let card = super::skill_card(&skill, None, 1, &StringLinker::new());
+        let plain = card.plain_text();
+        assert!(plain.contains("[기준 직업] 11212"), "{plain}");
+        assert!(!plain.contains("직업 코드"), "{plain}");
     }
 }

@@ -14,14 +14,13 @@
 //!
 //! # 원본과 다른 점(의도)
 //!
-//! * `info/link`가 문자열이면(실제 `.ms`에 있다) `None`으로 둔다 — 원본 `GetValueEx<int>`도
-//!   숫자가 아니면 0을 준다.
+//! * `info/link`는 정수 또는 숫자 문자열이면 ID로 읽고, 숫자가 아니면 `None`으로 둔다.
 //! * `AvatarLook`(아바타 합성)은 Slice 3(아바타 캔버스, AVT-01)로 미룬다. 여기서는 노드가
 //!   있는지만 기록한다.
 
 use wcr_wz::WzNode;
 
-use crate::chara::value::{read_i64, read_int, read_string};
+use crate::chara::value::{read_i64, read_int, read_link_id, read_string};
 
 /// 속성 저항(원본 `ElemResistance`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -302,7 +301,7 @@ impl Mob {
                     mob.elem_attr =
                         MobElemAttr::parse(read_string(prop).unwrap_or_default().as_str());
                 }
-                "link" => mob.link = read_int(prop),
+                "link" => mob.link = read_link_id(prop),
                 "skeleton" => mob.skeleton = read_int(prop).unwrap_or(0) != 0,
                 "jsonLoad" => mob.json_load = read_int(prop).unwrap_or(0) != 0,
                 "avatarLook" => mob.has_avatar_look = true,
@@ -317,20 +316,22 @@ impl Mob {
         mob
     }
 
-    /// 카드에 쓰는 HP 문자열(원본 `finalmaxHP` 우선, 없으면 `maxHP`에 콤마).
+    /// 카드에 쓰는 HP 문자열(원본 `finalmaxHP` 우선, 비어 있으면 `maxHP`에 콤마).
     #[must_use]
     pub fn hp_text(&self) -> String {
         self.final_max_hp
-            .clone()
-            .unwrap_or_else(|| comma_separators(self.max_hp))
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .map_or_else(|| comma_separators(self.max_hp), str::to_owned)
     }
 
     /// 카드에 쓰는 MP 문자열.
     #[must_use]
     pub fn mp_text(&self) -> String {
         self.final_max_mp
-            .clone()
-            .unwrap_or_else(|| comma_separators(self.max_mp))
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .map_or_else(|| comma_separators(self.max_mp), str::to_owned)
     }
 }
 
@@ -417,5 +418,27 @@ mod tests {
         assert_eq!(comma_separators(1_000), "1,000");
         assert_eq!(comma_separators(1_234_567), "1,234,567");
         assert_eq!(comma_separators(-1_500), "-1,500");
+    }
+
+    #[test]
+    fn empty_final_max_falls_back_and_link_accepts_numeric_strings() {
+        let mut node = WzNode::directory("0100100.img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::string("finalmaxHP", ""));
+        info.push(WzNode::string("finalmaxMP", ""));
+        info.push(WzNode::int("maxHP", 2_500));
+        info.push(WzNode::int("maxMP", 1_000));
+        info.push(WzNode::string("link", "0100101"));
+        node.push(info);
+        let mob = Mob::from_node(100_100, &node);
+        assert_eq!(mob.hp_text(), "2,500");
+        assert_eq!(mob.mp_text(), "1,000");
+        assert_eq!(mob.link, Some(100_101));
+
+        let mut bad_link_node = WzNode::directory("0100100.img");
+        let mut bad_info = WzNode::directory("info");
+        bad_info.push(WzNode::string("link", "not_an_id"));
+        bad_link_node.push(bad_info);
+        assert_eq!(Mob::from_node(100_100, &bad_link_node).link, None);
     }
 }
