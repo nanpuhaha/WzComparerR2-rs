@@ -88,6 +88,9 @@ impl Default for CompareOptions {
     }
 }
 
+/// 패널 최대 폭(px).
+const MAX_COMPARE_WIDTH: u32 = 4096;
+
 /// 차이 패널을 그린다.
 #[must_use]
 pub fn paint_compare(
@@ -95,11 +98,18 @@ pub fn paint_compare(
     glyphs: &dyn GlyphSource,
     options: &CompareOptions,
 ) -> Rgba8Image {
-    let width = options.width.max(64);
-    let shown = diff.fields.len().min(options.max_rows.max(1));
+    let width = options.width.clamp(64, MAX_COMPARE_WIDTH);
+    let shown = diff.fields.len().min(options.max_rows);
     let extra = diff.fields.len().saturating_sub(shown);
-    let rows = shown + usize::from(extra > 0);
-    let height = 8 + TITLE_HEIGHT + ROW_HEIGHT + (rows as u32) * ROW_HEIGHT + 8;
+    let rows = shown.saturating_add(usize::from(extra > 0));
+    let rows_height = u32::try_from(rows)
+        .unwrap_or(u32::MAX)
+        .saturating_mul(ROW_HEIGHT);
+    let height = 8_u32
+        .saturating_add(TITLE_HEIGHT)
+        .saturating_add(ROW_HEIGHT)
+        .saturating_add(rows_height)
+        .saturating_add(8);
     let height = height.min((Rgba8Image::MAX_PIXELS / width as usize).max(1) as u32);
     let mut image = Rgba8Image::new(width, height);
     image.fill_rect(
@@ -112,7 +122,7 @@ pub fn paint_compare(
             ..BACKGROUND
         },
     );
-    stroke(&mut image, width, height, BORDER);
+    stroke(&mut image, BORDER);
 
     let mut y = 6_i32;
     let title = format!("[{}] {} {}", diff.kind.label(), diff.id, diff.name);
@@ -124,7 +134,7 @@ pub fn paint_compare(
         options.title_size,
         TITLE,
     );
-    y += TITLE_HEIGHT as i32;
+    y = y.saturating_add(TITLE_HEIGHT as i32);
     glyphs.draw(
         &mut image,
         PADDING_X,
@@ -133,11 +143,14 @@ pub fn paint_compare(
         options.font_size,
         SUMMARY,
     );
-    y += ROW_HEIGHT as i32;
+    y = y.saturating_add(ROW_HEIGHT as i32);
 
     for field in diff.fields.iter().take(shown) {
+        if y >= height as i32 {
+            break;
+        }
         let color = change_color(field.kind);
-        image.fill_rect(2, y + 2, MARKER_WIDTH, ROW_HEIGHT - 4, color);
+        image.fill_rect(2, y.saturating_add(2), MARKER_WIDTH, ROW_HEIGHT - 4, color);
         let text = field.line();
         glyphs.draw(
             &mut image,
@@ -147,9 +160,9 @@ pub fn paint_compare(
             options.font_size,
             color,
         );
-        y += ROW_HEIGHT as i32;
+        y = y.saturating_add(ROW_HEIGHT as i32);
     }
-    if extra > 0 {
+    if extra > 0 && y < height as i32 {
         let text = format!("…외 {extra}건");
         glyphs.draw(
             &mut image,
@@ -163,33 +176,50 @@ pub fn paint_compare(
     image
 }
 
-fn stroke(image: &mut Rgba8Image, width: u32, height: u32, color: Color) {
+fn stroke(image: &mut Rgba8Image, color: Color) {
+    let width = image.width;
+    let height = image.height;
     if width == 0 || height == 0 {
         return;
     }
     image.fill_rect(0, 0, width, 1, color);
-    image.fill_rect(0, height as i32 - 1, width, 1, color);
-    image.fill_rect(0, 0, 1, height, color);
-    image.fill_rect(width as i32 - 1, 0, 1, height, color);
+    if height > 1 {
+        image.fill_rect(0, height as i32 - 1, width, 1, color);
+    }
+    if height > 2 {
+        image.fill_rect(0, 1, 1, height - 2, color);
+        if width > 1 {
+            image.fill_rect(width as i32 - 1, 1, 1, height - 2, color);
+        }
+    }
 }
 
 /// 폭을 넘는 글자는 자른다(카드 페인터와 같은 규칙 — `..`).
 fn clip(glyphs: &dyn GlyphSource, text: &str, size: f32, width: u32) -> String {
-    let max = width as f32 - PADDING_X as f32 * 2.0;
-    if glyphs.measure(text, size) <= max {
+    let max = (width as f32 - PADDING_X as f32 * 2.0).max(0.0);
+    let total = glyphs.measure(text, size);
+    if total.is_finite() && total <= max {
         return text.to_owned();
     }
+    let ellipsis = "..";
+    let ellipsis_width = glyphs.measure(ellipsis, size);
+    if max <= 0.0 || !ellipsis_width.is_finite() || max < ellipsis_width {
+        return String::new();
+    }
+    let budget = (max - ellipsis_width).max(0.0);
     let mut clipped = String::new();
+    let mut used = 0.0_f32;
     for ch in text.chars() {
-        let mut candidate = clipped.clone();
-        candidate.push(ch);
-        candidate.push_str("..");
-        if glyphs.measure(&candidate, size) > max {
+        let mut buffer = [0_u8; 4];
+        let piece = ch.encode_utf8(&mut buffer);
+        let piece_width = glyphs.measure(piece, size);
+        if !piece_width.is_finite() || used + piece_width > budget {
             break;
         }
         clipped.push(ch);
+        used += piece_width;
     }
-    clipped.push_str("..");
+    clipped.push_str(ellipsis);
     clipped
 }
 
@@ -266,5 +296,22 @@ mod tests {
         );
         assert!(image.width >= 64);
         assert!(image.height > 0);
+    }
+
+    #[test]
+    fn huge_width_and_zero_max_rows_do_not_overflow_and_clip_is_bounded() {
+        let diff = diff();
+        let options = CompareOptions {
+            width: 0x8000_0000,
+            max_rows: 0,
+            ..CompareOptions::default()
+        };
+        let image = paint_compare(&diff, &StubGlyphSource, &options);
+        assert_eq!(image.width, super::MAX_COMPARE_WIDTH);
+        assert_eq!(image.height, 8 + 20 + 14 + 14 + 8);
+
+        // `..`조차 들어가지 않는 폭이면 빈 문자열을 돌려주어야 한다.
+        assert_eq!(super::clip(&StubGlyphSource, "abcdef", 50.0, 20), "");
+        assert!(super::clip(&StubGlyphSource, &"x".repeat(20_000), 10.0, 200).ends_with(".."));
     }
 }

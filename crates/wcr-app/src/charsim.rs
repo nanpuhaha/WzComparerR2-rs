@@ -546,7 +546,7 @@ impl CharaSimState {
             options.frame = FrameStyle::for_grade(grade);
         }
         let image = paint_card(&card, self.glyph(), &options);
-        // `egui::ColorImage::from_rgba_premultiplied`는 길이가 `width*height*4`가 아니면
+        // `egui::ColorImage::from_rgba_unmultiplied`는 길이가 `width*height*4`가 아니면
         // 내부 `assert_eq!`로 **패닉**한다. 페인터가 폭·높이를 맞춘 이미지만 내지만, 여기서도
         // 확인해 두어 미리보기 쪽이 그 약속을 믿고 넘어가지 않게 한다.
         let expected = image.width as usize * image.height as usize * 4;
@@ -559,9 +559,8 @@ impl CharaSimState {
                 image.pixels.len()
             ));
         }
-        // `blend`는 **프리멀티플라이드** 알파로 쌓는다(`src*a + dst*(1-a)`).
-        // `from_rgba_unmultiplied`로 올리면 알파가 두 번 적용되어 배경이 탁해진다.
-        let color = egui::ColorImage::from_rgba_premultiplied(
+        // `Rgba8Image::blend`는 스트레이트 알파(PNG·map.rs와 동일)를 저장하므로 그대로 올린다.
+        let color = egui::ColorImage::from_rgba_unmultiplied(
             [image.width as usize, image.height as usize],
             &image.pixels,
         );

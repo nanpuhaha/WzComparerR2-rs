@@ -157,7 +157,8 @@ impl EasyCompareState {
                 image.width, image.height
             ));
         }
-        let color = egui::ColorImage::from_rgba_premultiplied(
+        // `Rgba8Image`는 스트레이트 알파 버퍼이므로 `from_rgba_unmultiplied`로 올린다.
+        let color = egui::ColorImage::from_rgba_unmultiplied(
             [image.width as usize, image.height as usize],
             &image.pixels,
         );
