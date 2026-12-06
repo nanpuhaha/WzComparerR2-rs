@@ -4,8 +4,9 @@
 //! 정수는 7비트 가변 길이, 문자열은 `길이+1` 접두사(0=null, 1=빈 문자열)다.
 //!
 //! 이 저장소의 실제 자산(`Map/Back/2024Winter.img/spine/0/BGF1.skel`)은 4.1.24다.
-//! 2.x·3.x 바이너리는 형식이 달라(뼈 변환 모드가 바이트가 아니라 열거형, 첨부 형식 차이 등)
-//! 아직 읽지 않고 [`SpineError::UnsupportedVersion`]으로 알린 뒤 JSON 경로를 쓰게 한다.
+//! 4.0·4.2와 2.x·3.x 바이너리는 레이아웃이 달라(4.0은 슬롯·타임라인 배치,
+//! 4.2는 시퀀스·물리, 3.x 이하는 뼈 변환 모드가 바이트가 아니라 열거형) 읽지 않고
+//! [`SpineError::UnsupportedVersion`]으로 알린 뒤 JSON 경로를 쓰게 한다.
 //!
 //! 적용 범위는 [`super::SkeletonData`]와 같다: 뼈·슬롯·리전/메시 첨부·rotate/translate/scale/
 //! shear/attachment/color/drawOrder 타임라인. IK·Transform·Path 제약 데이터는 **건너뛰기만**
@@ -27,14 +28,14 @@ pub fn read(bytes: &[u8]) -> Result<SkeletonData, SpineError> {
     reader.read_i32()?;
     reader.read_i32()?;
     let version = reader.read_string()?.unwrap_or_default();
-    let major = version
-        .split('.')
-        .next()
-        .and_then(|major| major.parse::<i32>().ok())
-        .unwrap_or(0);
-    if major != 4 {
+    let mut parts = version.split('.');
+    let major = parts.next().and_then(|part| part.parse::<i32>().ok());
+    let minor = parts.next().and_then(|part| part.parse::<i32>().ok());
+    // 아래 레이아웃은 4.1 형식이다. 4.0은 슬롯·타임라인 배치가, 4.2는 시퀀스·물리 배치가
+    // 달라서 major만 보고 읽으면 엉뚱한 바이트를 해석한다(4.0/4.2는 JSON 경로로 간다).
+    if major != Some(4) || minor != Some(1) {
         return Err(SpineError::UnsupportedVersion(format!(
-            "{version} (바이너리는 4.x만 읽는다)"
+            "{version} (바이너리는 4.1만 읽는다)"
         )));
     }
     let mut data = SkeletonData {
@@ -242,14 +243,25 @@ impl<'a> Reader<'a> {
     }
 
     fn need(&self, count: usize) -> Result<(), SpineError> {
-        if self.position + count > self.bytes.len() {
+        // `position + count`는 `usize`에서 넘칠 수 있다 — 남은 바이트로 비교한다.
+        if self.bytes.len().saturating_sub(self.position) < count {
             return Err(SpineError::Binary(format!(
-                "바이너리가 {}바이트에서 끝났다(위치 {})",
+                "바이너리가 {}바이트에서 끝났다(위치 {}, 필요 {count}바이트)",
                 self.bytes.len(),
                 self.position
             )));
         }
         Ok(())
+    }
+
+    /// 남은 바이트로 가능한 최대 개수(사전 할당 상한).
+    fn remaining_capacity(&self, bytes_each: usize) -> usize {
+        let each = bytes_each.max(1);
+        self.bytes
+            .len()
+            .saturating_sub(self.position)
+            .checked_div(each)
+            .unwrap_or(0)
     }
 
     fn read_i8(&mut self) -> Result<i8, SpineError> {
@@ -321,8 +333,8 @@ impl<'a> Reader<'a> {
         match count {
             0 => Ok(None),
             1 => Ok(Some(String::new())),
-            _ => {
-                let length = (count - 1).max(0) as usize;
+            count if count > 1 => {
+                let length = (count - 1) as usize;
                 self.need(length)?;
                 let text =
                     String::from_utf8_lossy(&self.bytes[self.position..self.position + length])
@@ -330,6 +342,7 @@ impl<'a> Reader<'a> {
                 self.position += length;
                 Ok(Some(text))
             }
+            count => Err(SpineError::Binary(format!("문자열 길이가 음수다: {count}"))),
         }
     }
 
@@ -395,13 +408,14 @@ impl<'a> Reader<'a> {
             let slot_index = self.read_int()?.max(0) as usize;
             let attachment_count = self.read_int()?.max(0);
             for _ in 0..attachment_count {
-                let attachment_name = self.read_string_ref()?;
-                let name = self.read_string_ref()?.or(attachment_name);
-                let Some(name) = name else {
-                    return Err(SpineError::Binary("첨부 이름이 없다".to_owned()));
-                };
-                let attachment = self.read_attachment(_data, &name, nonessential)?;
-                skin.attachments.insert((slot_index, name), attachment);
+                // 키는 이 이름(`readSkin`)이다. 다음 `readAttachment`의 이름은 첨부 자체 이름이며
+                // `path` 기본값으로만 쓰인다(원본 `SkeletonBinary.readSkin`).
+                let attachment_name = self
+                    .read_string_ref()?
+                    .ok_or_else(|| SpineError::Binary("첨부 이름이 없다".to_owned()))?;
+                let attachment = self.read_attachment(_data, &attachment_name, nonessential)?;
+                skin.attachments
+                    .insert((slot_index, attachment_name), attachment);
             }
         }
         Ok(Some(skin))
@@ -410,13 +424,16 @@ impl<'a> Reader<'a> {
     fn read_attachment(
         &mut self,
         _data: &SkeletonData,
-        name: &str,
+        attachment_name: &str,
         nonessential: bool,
     ) -> Result<Attachment, SpineError> {
+        let name = self
+            .read_string_ref()?
+            .unwrap_or_else(|| attachment_name.to_owned());
         let kind = self.read_u8()?;
         match kind {
             0 => {
-                let path = self.read_string_ref()?.unwrap_or_else(|| name.to_owned());
+                let path = self.read_string_ref()?.unwrap_or_else(|| name.clone());
                 let rotation = self.read_f32()?;
                 let x = self.read_f32()?;
                 let y = self.read_f32()?;
@@ -446,10 +463,13 @@ impl<'a> Reader<'a> {
                 Ok(Attachment::BoundingBox)
             }
             2 => {
-                let path = self.read_string_ref()?.unwrap_or_else(|| name.to_owned());
+                let path = self.read_string_ref()?.unwrap_or_else(|| name.clone());
                 let _color = self.read_i32()?;
                 let vertex_count = self.read_int()?.max(0);
-                let uvs = self.read_floats(vertex_count * 2)?;
+                let uv_count = vertex_count
+                    .checked_mul(2)
+                    .ok_or_else(|| SpineError::Binary("메시 UV 개수가 넘쳤다".to_owned()))?;
+                let uvs = self.read_floats(uv_count)?;
                 let _triangles = self.read_shorts()?;
                 let vertices = self.read_vertices(vertex_count)?;
                 let _hull = self.read_int()?;
@@ -469,7 +489,7 @@ impl<'a> Reader<'a> {
                 }))
             }
             3 => {
-                let path = self.read_string_ref()?.unwrap_or_else(|| name.to_owned());
+                let path = self.read_string_ref()?.unwrap_or_else(|| name.clone());
                 let _color = self.read_i32()?;
                 let _skin = self.read_string_ref()?;
                 let _parent = self.read_string_ref()?;
@@ -528,7 +548,8 @@ impl<'a> Reader<'a> {
 
     fn read_floats(&mut self, count: i32) -> Result<Vec<f32>, SpineError> {
         let count = count.max(0) as usize;
-        let mut values = Vec::with_capacity(count.min(1_000_000));
+        // 사전 할당은 남은 바이트로 가능한 만큼만 한다(손상 varint로 수십 GB 할당하지 않는다).
+        let mut values = Vec::with_capacity(count.min(self.remaining_capacity(4)));
         for _ in 0..count {
             values.push(self.read_f32()?);
         }
@@ -537,7 +558,7 @@ impl<'a> Reader<'a> {
 
     fn read_shorts(&mut self) -> Result<Vec<i16>, SpineError> {
         let count = self.read_int()?.max(0);
-        let mut values = Vec::with_capacity((count as usize).min(1_000_000));
+        let mut values = Vec::with_capacity((count as usize).min(self.remaining_capacity(2)));
         for _ in 0..count {
             values.push(self.read_i16()?);
         }
@@ -549,7 +570,10 @@ impl<'a> Reader<'a> {
         let vertex_count = vertex_count.max(0);
         let weighted = self.read_bool()?;
         if !weighted {
-            return self.read_floats(vertex_count * 2);
+            let count = vertex_count
+                .checked_mul(2)
+                .ok_or_else(|| SpineError::Binary("정점 개수가 넘쳤다".to_owned()))?;
+            return self.read_floats(count);
         }
         let mut values = Vec::new();
         for _ in 0..vertex_count {
@@ -590,7 +614,6 @@ impl<'a> Reader<'a> {
             _ => Ok(Curve::Linear),
         }
     }
-
     fn read_animation(
         &mut self,
         name: &str,
@@ -613,7 +636,8 @@ impl<'a> Reader<'a> {
                 let kind = self.read_u8()?;
                 let frame_count = self.read_int()?.max(0);
                 if kind == 0 {
-                    let mut keys = Vec::with_capacity(frame_count as usize);
+                    let mut keys =
+                        Vec::with_capacity((frame_count as usize).min(self.remaining_capacity(5)));
                     for _ in 0..frame_count {
                         keys.push(AttachmentKey {
                             time: self.read_f32()?,
@@ -626,42 +650,71 @@ impl<'a> Reader<'a> {
                     continue;
                 }
                 let _bezier_count = self.read_int()?;
-                let channels = match kind {
+                // 원본 `SkeletonBinary`의 슬롯 타임라인(색·베지어 채널 수):
+                // RGBA 4, RGB 3, RGBA2 7(색 4 + 어두운 색 3), RGB2 6(색 3 + 3), ALPHA 1,
+                // RGBA 항목은 알파를 그대로 쓰고, RGB·RGB2는 알파를 건드리지 않는다(NaN = 유지).
+                let bytes = match kind {
                     1 => 4,
                     2 => 3,
                     3 => 7,
                     4 => 6,
-                    _ => 1,
+                    5 => 1,
+                    _ => 4,
                 };
                 let read_color = |reader: &mut Self| -> Result<[f32; 4], SpineError> {
                     let mut color = [1.0_f32; 4];
-                    for slot in color.iter_mut().take(channels.min(4)) {
-                        *slot = f32::from(reader.read_u8()?) / 255.0;
-                    }
-                    for _ in 4..channels {
-                        reader.read_u8()?;
+                    match kind {
+                        5 => {
+                            // ALPHA 타임라인은 알파만 애니메이션한다(예전에도 R채널에 썼다).
+                            color[3] = f32::from(reader.read_u8()?) / 255.0;
+                            color[0] = f32::NAN;
+                            color[1] = f32::NAN;
+                            color[2] = f32::NAN;
+                        }
+                        2..=4 => {
+                            for slot in color.iter_mut().take(3) {
+                                *slot = f32::from(reader.read_u8()?) / 255.0;
+                            }
+                            if kind == 3 {
+                                color[3] = f32::from(reader.read_u8()?) / 255.0;
+                            } else {
+                                color[3] = f32::NAN;
+                            }
+                            // 어두운 색은 쓰지 않는다.
+                            for _ in if kind == 3 { 4..bytes } else { 3..bytes } {
+                                reader.read_u8()?;
+                            }
+                        }
+                        _ => {
+                            for slot in color.iter_mut().take(4) {
+                                *slot = f32::from(reader.read_u8()?) / 255.0;
+                            }
+                        }
                     }
                     Ok(color)
                 };
-                let mut keys: Vec<ColorKey> = Vec::with_capacity(frame_count as usize);
+                let mut keys: Vec<ColorKey> =
+                    Vec::with_capacity((frame_count as usize).min(self.remaining_capacity(1)));
                 let mut time = self.read_f32()?;
                 let mut color = read_color(self)?;
                 for frame in 0..frame_count {
-                    let curve = Curve::Linear;
-                    keys.push(ColorKey { time, color, curve });
+                    keys.push(ColorKey {
+                        time,
+                        color,
+                        curve: Curve::Linear,
+                    });
                     if frame + 1 == frame_count {
                         break;
                     }
                     let next_time = self.read_f32()?;
                     let next_color = read_color(self)?;
-                    let curve = self.read_curve(channels)?;
+                    let curve = self.read_curve(bytes)?;
                     if let Some(key) = keys.last_mut() {
                         key.curve = curve;
                     }
                     time = next_time;
                     color = next_color;
                 }
-                let _ = &read_color;
                 animation.timelines.push(Timeline::Color { slot, keys });
             }
         }
@@ -690,7 +743,8 @@ impl<'a> Reader<'a> {
                         return Err(SpineError::Binary(format!("모르는 뼈 타임라인 {other}")));
                     }
                 };
-                let mut keys: Vec<BoneKey> = Vec::with_capacity(frame_count as usize);
+                let mut keys: Vec<BoneKey> =
+                    Vec::with_capacity((frame_count as usize).min(self.remaining_capacity(4)));
                 let default_values = match kind {
                     0 => [0.0, 0.0],
                     4 => [1.0, 1.0],
@@ -732,7 +786,6 @@ impl<'a> Reader<'a> {
                     time = next_time;
                     values = next;
                 }
-                let _ = channels;
                 let _ = channels;
                 animation.timelines.push(Timeline::Bone {
                     bone,
@@ -855,14 +908,18 @@ impl<'a> Reader<'a> {
         // Draw order 타임라인.
         let draw_order_count = self.read_int()?.max(0);
         if draw_order_count > 0 {
-            let mut keys = Vec::with_capacity(draw_order_count as usize);
+            // 키 하나에 (시각 4바이트 + 개수 1바이트) 이상이 필요하다.
+            let mut keys =
+                Vec::with_capacity((draw_order_count as usize).min(self.remaining_capacity(5)));
             for _ in 0..draw_order_count {
                 let time = self.read_f32()?;
                 let offset_count = self.read_int()?.max(0);
-                let mut offsets = Vec::new();
+                let mut offsets =
+                    Vec::with_capacity((offset_count as usize).min(self.remaining_capacity(2)));
                 for _ in 0..offset_count {
                     let slot = self.read_int()?.max(0) as usize;
-                    let offset = self.read_int()?.max(0) as usize;
+                    // 오프셋은 음수일 수 있다(위로 옮기기) — 원본도 int다.
+                    let offset = self.read_int()?;
                     offsets.push((slot, offset));
                 }
                 keys.push((time, offsets));
@@ -964,8 +1021,8 @@ mod tests {
         out.push(1); // default skin slot count
         out.push(0); // slot 0
         out.push(1); // attachments
-        out.push(0); // attachment name ref (null → use attachmentName)
-        out.push(1); // name ref → "img"
+        out.push(1); // attachment name ref → "img"
+        out.push(0); // attachment의 자체 이름 없음 → attachment 이름을 쓴다
         out.push(0); // region
         out.push(0); // path ref null
         for value in [0.0_f32, 0.0, 0.0, 1.0, 1.0, 32.0, 16.0] {
@@ -1070,8 +1127,8 @@ mod tests {
         out.push(1); // default skin slot count
         out.push(0); // slot 0
         out.push(1); // attachments
-        out.push(0); // attachment name ref (null)
-        out.push(1); // name ref → "img"
+        out.push(1); // attachment name ref → "img"
+        out.push(0); // attachment 자체 이름 없음
         out.push(0); // region
         out.push(0); // path ref
         for value in [0.0_f32, 0.0, 0.0, 1.0, 1.0, 32.0, 16.0] {
@@ -1148,5 +1205,64 @@ mod tests {
         bytes.extend_from_slice(b"2.1.27");
         let error = read(&bytes).expect_err("v2");
         assert!(matches!(error, super::SpineError::UnsupportedVersion(_)));
+    }
+
+    #[test]
+    fn rejects_four_zero_and_four_two_binary() {
+        for version in ["4.0.32", "4.2.11"] {
+            let mut bytes = vec![0; 8];
+            bytes.push((version.len() + 1) as u8);
+            bytes.extend_from_slice(version.as_bytes());
+            let error = read(&bytes).expect_err(version);
+            assert!(
+                matches!(error, super::SpineError::UnsupportedVersion(_)),
+                "{version}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hostile_frame_count_does_not_allocate() {
+        // 프레임 수를 i32::MAX로 주어도 사전 할당이 남은 바이트로 제한되어 OOM 없이 오류다.
+        let mut out = Vec::new();
+        out.extend_from_slice(&0_i32.to_be_bytes());
+        out.extend_from_slice(&0_i32.to_be_bytes());
+        push_string(&mut out, "4.1.24");
+        for value in [0.0_f32, 0.0, 100.0, 100.0] {
+            push_f32(&mut out, value);
+        }
+        out.push(0); // nonessential
+        out.push(0); // strings
+        out.push(0); // bones
+        out.push(0); // slots
+        out.extend(std::iter::repeat_n(0, 3)); // ik, transform, path
+        out.push(0); // default skin slot count 0 → 스킨 없음
+        out.push(0); // named skins
+        out.push(0); // events
+        out.push(1); // animations
+        push_string(&mut out, "idle");
+        out.push(0); // timeline count
+        out.push(0); // slot timelines
+        out.push(1); // bone timelines
+        out.push(0); // bone 0
+        out.push(1); // kinds
+        out.push(0); // rotate
+        out.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0x07]); // frame_count = i32::MAX
+        out.push(0); // bezier count
+        // 본문 없이 끝 — 첫 키 시각을 읽을 수 없어 Err이면 된다(예전에는 8GB 할당 시도).
+        let error = read(&out).expect_err("거대 프레임 수");
+        assert!(matches!(error, super::SpineError::Binary(_)));
+    }
+
+    #[test]
+    fn attachment_key_uses_skin_name_not_override() {
+        let data = read(&sample()).expect("binary");
+        assert!(
+            data.default_skin
+                .attachments
+                .contains_key(&(0, "img".to_owned())),
+            "{:?}",
+            data.default_skin.attachments.keys().collect::<Vec<_>>()
+        );
     }
 }

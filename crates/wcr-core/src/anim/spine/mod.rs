@@ -7,8 +7,8 @@
 //! 지원 버전:
 //!
 //! * JSON — Spine 2.x와 4.x 문서(필드 이름 차이는 [`SkeletonData::from_json`]이 흡수한다).
-//! * 바이너리 — Spine 4.x(`*.skel`, 4.0·4.1). 2.x 바이너리는 형식이 달라 아직 읽지 않고
-//!   [`SpineError::UnsupportedVersion`]으로 알린다(로컬 실데이터도 4.1이다).
+//! * 바이너리 — Spine 4.1(`*.skel`)만 읽는다. 4.0/4.2·2.x/3.x는 레이아웃이 달라
+//!   [`SpineError::UnsupportedVersion`]으로 알리고 JSON 경로를 쓰게 한다(로컬 실데이터도 4.1이다).
 //!
 //! # 원본과 같은 점
 //!
@@ -365,10 +365,10 @@ pub enum Timeline {
         /// 키.
         keys: Vec<AttachmentKey>,
     },
-    /// 그리기 순서 — 키마다 (슬롯 인덱스, 새 위치) 쌍.
+    /// 그리기 순서 — 키마다 (슬롯 인덱스, 오프셋) 쌍. 오프셋은 음수일 수 있다.
     DrawOrder {
         /// 키.
-        keys: Vec<(f32, Vec<(usize, usize)>)>,
+        keys: Vec<(f32, Vec<(usize, i32)>)>,
     },
 }
 
@@ -612,6 +612,7 @@ impl SkeletonData {
                     animation,
                     &bone_index,
                     &slot_index,
+                    major >= 4,
                     &mut data.warnings,
                 ) {
                     data.animations.insert(name.clone(), data_animation);
@@ -723,6 +724,7 @@ fn read_animation(
     value: &Json,
     bone_index: &BTreeMap<String, usize>,
     slot_index: &BTreeMap<String, usize>,
+    absolute_curves: bool,
     warnings: &mut Vec<String>,
 ) -> Option<AnimationData> {
     let mut animation = AnimationData {
@@ -736,16 +738,26 @@ fn read_animation(
                 warnings.push(format!("애니메이션 {name}의 뼈 {bone_name}을 찾지 못했다"));
                 continue;
             };
+            // 4.x는 한 축만 있는 타임라인을 `translatex`/`scaleY`처럼 소문자 이름으로 쓴다.
             let kinds = [
                 ("rotate", BoneTimelineKind::Rotate),
                 ("translate", BoneTimelineKind::Translate),
+                ("translatex", BoneTimelineKind::TranslateX),
+                ("translatey", BoneTimelineKind::TranslateY),
                 ("scale", BoneTimelineKind::Scale),
+                ("scalex", BoneTimelineKind::ScaleX),
+                ("scaley", BoneTimelineKind::ScaleY),
                 ("shear", BoneTimelineKind::Shear),
+                ("shearx", BoneTimelineKind::ShearX),
+                ("sheary", BoneTimelineKind::ShearY),
             ];
             for (key, kind) in kinds {
                 if let Some(keys) = bone.get(key) {
                     let kind = axis_kind(keys, kind);
-                    let keys = read_bone_keys(keys, kind);
+                    let mut keys = read_bone_keys(keys, kind);
+                    if !absolute_curves {
+                        absolutize_bone_curves(&mut keys);
+                    }
                     if !keys.is_empty() {
                         animation.timelines.push(Timeline::Bone {
                             bone: bone_index,
@@ -770,22 +782,55 @@ fn read_animation(
                 ));
                 continue;
             };
-            if let Some(color_value) = slot.get("color") {
-                let keys: Vec<ColorKey> = color_value
+            // 3.x는 `color` 하나, 4.x는 `rgba`/`rgb`/`alpha`/`rgba2`/`rgb2`로 나뉘다.
+            // `rgb`·`alpha`는 알파·rgb 중 하나만 건드리므로 나머지를 NaN(유지)으로 둔다.
+            let color_keys = [
+                ("rgba", SlotColorKind::Rgba),
+                ("rgb", SlotColorKind::Rgb),
+                ("alpha", SlotColorKind::Alpha),
+                ("rgba2", SlotColorKind::Rgba),
+                ("rgb2", SlotColorKind::Rgb),
+                ("color", SlotColorKind::Rgba),
+            ];
+            for (key, kind) in color_keys {
+                let Some(color_value) = slot.get(key) else {
+                    continue;
+                };
+                let mut keys: Vec<ColorKey> = color_value
                     .items()
                     .iter()
-                    .map(|key| ColorKey {
-                        time: number(key, "time"),
-                        color: color(key.get("color"), [1.0, 1.0, 1.0, 1.0]),
-                        curve: read_curve(key),
+                    .map(|key| {
+                        // `color`(3.x/RGBA) 또는 `light`(RGBA2/RGB2). 없으면 NaN(기존 색 유지).
+                        let source = key.get("color").or_else(|| key.get("light"));
+                        let parsed = match kind {
+                            SlotColorKind::Rgba => color(source, [f32::NAN; 4]),
+                            SlotColorKind::Rgb => {
+                                let mut parsed = color(source, [f32::NAN; 4]);
+                                parsed[3] = f32::NAN;
+                                parsed
+                            }
+                            SlotColorKind::Alpha => {
+                                [f32::NAN, f32::NAN, f32::NAN, number(key, "value")]
+                            }
+                        };
+                        ColorKey {
+                            time: number(key, "time"),
+                            color: parsed,
+                            curve: read_curve(key),
+                        }
                     })
                     .collect();
+                keys.sort_by(|left, right| left.time.total_cmp(&right.time));
+                if !absolute_curves {
+                    absolutize_color_curves(&mut keys);
+                }
                 if !keys.is_empty() {
                     animation.timelines.push(Timeline::Color {
                         slot: slot_index,
                         keys,
                     });
                 }
+                break;
             }
             if let Some(attachment) = slot.get("attachment") {
                 let keys: Vec<AttachmentKey> = attachment
@@ -806,7 +851,7 @@ fn read_animation(
         }
     }
     if let Some(draw_order) = value.get("drawOrder") {
-        let keys: Vec<(f32, Vec<(usize, usize)>)> = draw_order
+        let keys: Vec<(f32, Vec<(usize, i32)>)> = draw_order
             .items()
             .iter()
             .map(|key| {
@@ -816,13 +861,14 @@ fn read_animation(
                         offsets
                             .items()
                             .iter()
-                            .enumerate()
-                            .filter_map(|(slot, offset)| {
-                                offset
-                                    .get("offset")
-                                    .and_then(Json::as_f64)
-                                    .filter(|value| *value >= 0.0)
-                                    .map(|value| (slot, value as usize))
+                            .filter_map(|offset| {
+                                // 4.x는 슬롯 이름과 (음수 가능한) 오프셋을 쓴다.
+                                let slot = offset
+                                    .get("slot")
+                                    .and_then(Json::as_str)
+                                    .and_then(|name| slot_index.get(name).copied())?;
+                                let value = offset.get("offset").and_then(Json::as_f64)?;
+                                Some((slot, value as i32))
                             })
                             .collect()
                     })
@@ -859,6 +905,14 @@ fn read_animation(
     Some(animation)
 }
 
+/// 슬롯 색 타임라인의 종류(4.x JSON은 `rgba`/`rgb`/`alpha`로 나뉜다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotColorKind {
+    Rgba,
+    Rgb,
+    Alpha,
+}
+
 /// x/y 타임라인 중 한 축만 있는 JSON(4.x `TranslateX` 등)을 축 종류로 바꾼다.
 fn axis_kind(value: &Json, kind: BoneTimelineKind) -> BoneTimelineKind {
     let has_x = value
@@ -886,17 +940,23 @@ fn read_bone_keys(value: &Json, kind: BoneTimelineKind) -> Vec<BoneKey> {
         .iter()
         .map(|key| {
             let values = match kind {
-                BoneTimelineKind::Rotate => [number(key, "angle"), 0.0],
-                BoneTimelineKind::Translate
-                | BoneTimelineKind::TranslateX
-                | BoneTimelineKind::TranslateY => [number(key, "x"), number(key, "y")],
-                BoneTimelineKind::Scale | BoneTimelineKind::ScaleX | BoneTimelineKind::ScaleY => [
-                    key.get("x").map_or(1.0, |v| v.as_f32().unwrap_or(1.0)),
-                    key.get("y").map_or(1.0, |v| v.as_f32().unwrap_or(1.0)),
+                // 4.x는 rotate 키에 `value`, 3.x는 `angle`을 쓴다.
+                BoneTimelineKind::Rotate => [
+                    key.get("value")
+                        .or_else(|| key.get("angle"))
+                        .and_then(Json::as_f32)
+                        .unwrap_or(0.0),
+                    0.0,
                 ],
-                BoneTimelineKind::Shear | BoneTimelineKind::ShearX | BoneTimelineKind::ShearY => {
-                    [number(key, "x"), number(key, "y")]
-                }
+                BoneTimelineKind::TranslateX => [number(key, "value"), 0.0],
+                BoneTimelineKind::TranslateY => [0.0, number(key, "value")],
+                BoneTimelineKind::Translate => [number(key, "x"), number(key, "y")],
+                BoneTimelineKind::ScaleX => [scale_value(key, "value"), 1.0],
+                BoneTimelineKind::ScaleY => [1.0, scale_value(key, "value")],
+                BoneTimelineKind::Scale => [scale_value(key, "x"), scale_value(key, "y")],
+                BoneTimelineKind::ShearX => [number(key, "value"), 0.0],
+                BoneTimelineKind::ShearY => [0.0, number(key, "value")],
+                BoneTimelineKind::Shear => [number(key, "x"), number(key, "y")],
             };
             BoneKey {
                 time: number(key, "time"),
@@ -907,6 +967,58 @@ fn read_bone_keys(value: &Json, kind: BoneTimelineKind) -> Vec<BoneKey> {
         .collect();
     keys.sort_by(|left, right| left.time.total_cmp(&right.time));
     keys
+}
+
+fn scale_value(key: &Json, name: &str) -> f32 {
+    key.get(name).and_then(Json::as_f32).unwrap_or(1.0)
+}
+
+/// 3.x/2.x JSON의 커브는 `[0, 1]` 정규화 좌표다(4.x는 (시간, 값) 절대 좌표).
+///
+/// 둘 다 절대 좌표로 맞춰 두어야 보간식 하나로 평가할 수 있다.
+fn absolutize_bone_curves(keys: &mut [BoneKey]) {
+    for index in 0..keys.len().saturating_sub(1) {
+        let time1 = keys[index].time;
+        let time2 = keys[index + 1].time;
+        let value1 = keys[index].values[0];
+        let value2 = keys[index + 1].values[0];
+        keys[index].curve = absolutize_curve(keys[index].curve, time1, time2, value1, value2);
+    }
+}
+
+fn absolutize_color_curves(keys: &mut [ColorKey]) {
+    for index in 0..keys.len().saturating_sub(1) {
+        let time1 = keys[index].time;
+        let time2 = keys[index + 1].time;
+        // 첫 유한 채널(없으면 알파)을 기준으로 정화한다.
+        let channel = (0..4)
+            .find(|channel| keys[index].color[*channel].is_finite())
+            .unwrap_or(3);
+        let value1 = keys[index].color[channel];
+        let value2 = keys[index + 1].color[channel];
+        keys[index].curve = absolutize_curve(keys[index].curve, time1, time2, value1, value2);
+    }
+}
+
+fn absolutize_curve(curve: Curve, time1: f32, time2: f32, value1: f32, value2: f32) -> Curve {
+    let Curve::Bezier([cx1, cy1, cx2, cy2]) = curve else {
+        return curve;
+    };
+    let time_span = time2 - time1;
+    let value_span = value2 - value1;
+    let value = |offset: f32| {
+        if value_span.abs() > f32::EPSILON && value1.is_finite() {
+            value1 + offset * value_span
+        } else {
+            offset
+        }
+    };
+    Curve::Bezier([
+        time1 + cx1 * time_span,
+        value(cy1),
+        time1 + cx2 * time_span,
+        value(cy2),
+    ])
 }
 
 /// 키의 커브를 읽는다.
@@ -992,11 +1104,15 @@ impl SpineAsset {
 /// 키프레임 배열에서 시각의 값을 보간한다.
 ///
 /// `values`는 키마다 `width`개 성분을 갖는다. 반환값의 길이는 `width`다.
+/// 첫 키보다 이른 시각은 타임라인을 적용하지 않은 것이다 — `fallback`을 돌려준다.
 pub(crate) fn sample_keys(keys: &[BoneKey], time: f32, width: usize, fallback: &[f32]) -> Vec<f32> {
     if keys.is_empty() || width == 0 {
         return fallback.to_vec();
     }
-    if time <= keys[0].time {
+    if time < keys[0].time {
+        return fallback.to_vec();
+    }
+    if time == keys[0].time {
         return keys[0].values[..width.min(2)].to_vec();
     }
     for pair in keys.windows(2) {
@@ -1004,12 +1120,25 @@ pub(crate) fn sample_keys(keys: &[BoneKey], time: f32, width: usize, fallback: &
             continue;
         };
         if time < next.time {
-            let amount = fraction(current, next.time, time);
             let mut out = Vec::with_capacity(width);
             for channel in 0..width {
                 let from = current.values.get(channel).copied().unwrap_or(0.0);
                 let to = next.values.get(channel).copied().unwrap_or(0.0);
-                out.push(from + (to - from) * amount);
+                out.push(match current.curve {
+                    Curve::Stepped => from,
+                    Curve::Linear => {
+                        let span = next.time - current.time;
+                        let amount = if span <= 0.0 {
+                            0.0
+                        } else {
+                            ((time - current.time) / span).clamp(0.0, 1.0)
+                        };
+                        from + (to - from) * amount
+                    }
+                    curve @ Curve::Bezier(..) => {
+                        sample_bezier(curve, current.time, next.time, from, to, time)
+                    }
+                });
             }
             return out;
         }
@@ -1018,45 +1147,59 @@ pub(crate) fn sample_keys(keys: &[BoneKey], time: f32, width: usize, fallback: &
     last[..width.min(2)].to_vec()
 }
 
-/// 커브를 반영한 0~1 진행도(원본 `CurveTimeline`의 베지어 풀이와 같은 방식).
-fn fraction(current: &BoneKey, next_time: f32, time: f32) -> f32 {
-    let span = next_time - current.time;
-    if span <= 0.0 {
-        return 0.0;
+/// 절대 좌표 3차 베지어에서 `x`의 값.
+///
+/// 제어점은 원본과 같이 **(시간, 값)** 절대 좌표다(스켈레톤 4.x `CurveTimeline.setBezier`).
+/// 예전에는 `[0, 1]` 정규화 커브로 계산해 시간이 1초를 넘는 4.x 애니메이션이 즉시 끝값으로 튀었다.
+pub(crate) fn sample_bezier(
+    curve: Curve,
+    time1: f32,
+    time2: f32,
+    value1: f32,
+    value2: f32,
+    x: f32,
+) -> f32 {
+    let Curve::Bezier([cx1, cy1, cx2, cy2]) = curve else {
+        return value1;
+    };
+    if !(time1.is_finite()
+        && time2.is_finite()
+        && cx1.is_finite()
+        && cx2.is_finite()
+        && x.is_finite())
+        || time2 <= time1
+    {
+        return value1;
     }
-    let linear = ((time - current.time) / span).clamp(0.0, 1.0);
-    match current.curve {
-        Curve::Stepped => 0.0,
-        Curve::Linear => linear,
-        Curve::Bezier([x1, y1, x2, y2]) => {
-            // x(t) = 3(1-t)^2 t x1 + 3(1-t)t^2 x2 + t^3 를 이분 탐색으로 푼다.
-            let mut low = 0.0_f32;
-            let mut high = 1.0_f32;
-            for _ in 0..16 {
-                let mid = (low + high) / 2.0;
-                if bezier_coordinate(x1, x2, mid) < linear {
-                    low = mid;
-                } else {
-                    high = mid;
-                }
-            }
-            let t = (low + high) / 2.0;
-            bezier_coordinate(y1, y2, t).clamp(0.0, 1.0)
+    let cubic = |a: f32, b: f32, c: f32, d: f32, t: f32| {
+        let one = 1.0 - t;
+        one * one * one * a + 3.0 * one * one * t * b + 3.0 * one * t * t * c + t * t * t * d
+    };
+    let mut low = 0.0_f32;
+    let mut high = 1.0_f32;
+    for _ in 0..24 {
+        let mid = (low + high) * 0.5;
+        if cubic(time1, cx1, cx2, time2, mid) < x {
+            low = mid;
+        } else {
+            high = mid;
         }
     }
-}
-
-fn bezier_coordinate(first: f32, second: f32, t: f32) -> f32 {
-    let one = 1.0 - t;
-    3.0 * one * one * t * first + 3.0 * one * t * t * second + t * t * t
+    let t = (low + high) * 0.5;
+    cubic(value1, cy1, cy2, value2, t)
 }
 
 /// 색 키 배열에서 시각의 색을 보간한다.
+///
+/// 채널이 `NaN`이면 그 채널은 애니메이션하지 않는다(슬롯 `rgb`/`alpha` 타임라인).
 pub(crate) fn sample_colors(keys: &[ColorKey], time: f32, fallback: [f32; 4]) -> [f32; 4] {
     if keys.is_empty() {
         return fallback;
     }
-    if time <= keys[0].time {
+    if time < keys[0].time {
+        return fallback;
+    }
+    if time == keys[0].time {
         return keys[0].color;
     }
     for pair in keys.windows(2) {
@@ -1064,40 +1207,34 @@ pub(crate) fn sample_colors(keys: &[ColorKey], time: f32, fallback: [f32; 4]) ->
             continue;
         };
         if time < next.time {
-            let span = next.time - current.time;
-            let amount = if span <= 0.0 {
-                0.0
-            } else {
-                ((time - current.time) / span).clamp(0.0, 1.0)
-            };
-            let amount = match current.curve {
-                Curve::Stepped => 0.0,
-                Curve::Bezier([x1, y1, x2, y2]) => fraction_color(x1, y1, x2, y2, amount),
-                Curve::Linear => amount,
-            };
-            let mut out = [0.0; 4];
+            let mut out = [0.0_f32; 4];
             for (channel, slot) in out.iter_mut().enumerate() {
-                *slot = current.color[channel]
-                    + (next.color[channel] - current.color[channel]) * amount;
+                let from = current.color[channel];
+                let to = next.color[channel];
+                if from.is_nan() || to.is_nan() {
+                    *slot = f32::NAN;
+                    continue;
+                }
+                *slot = match current.curve {
+                    Curve::Stepped => from,
+                    Curve::Linear => {
+                        let span = next.time - current.time;
+                        let amount = if span <= 0.0 {
+                            0.0
+                        } else {
+                            ((time - current.time) / span).clamp(0.0, 1.0)
+                        };
+                        from + (to - from) * amount
+                    }
+                    curve @ Curve::Bezier(..) => {
+                        sample_bezier(curve, current.time, next.time, from, to, time)
+                    }
+                };
             }
             return out;
         }
     }
     keys.last().map_or(fallback, |key| key.color)
-}
-
-fn fraction_color(x1: f32, y1: f32, x2: f32, y2: f32, linear: f32) -> f32 {
-    let mut low = 0.0_f32;
-    let mut high = 1.0_f32;
-    for _ in 0..16 {
-        let mid = (low + high) / 2.0;
-        if bezier_coordinate(x1, x2, mid) < linear {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-    bezier_coordinate(y1, y2, (low + high) / 2.0).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]

@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use super::{
     AnimationData, Atlas, Attachment, BlendMode, BoneData, BoneTimelineKind, SkeletonData,
-    SlotData, Timeline, sample_colors, sample_keys,
+    SlotData, Timeline, TransformMode, sample_colors, sample_keys,
 };
 
 /// 화면에 그릴 스파인 사각형 하나.
@@ -56,6 +56,8 @@ struct BoneState {
     rotation: f32,
     scale_x: f32,
     scale_y: f32,
+    shear_x: f32,
+    shear_y: f32,
     a: f32,
     b: f32,
     c: f32,
@@ -72,6 +74,8 @@ impl BoneState {
             rotation: data.rotation,
             scale_x: data.scale_x,
             scale_y: data.scale_y,
+            shear_x: data.shear_x,
+            shear_y: data.shear_y,
             a: 1.0,
             b: 0.0,
             c: 0.0,
@@ -89,20 +93,93 @@ impl BoneState {
         })
     }
 
-    /// 로컬 변환을 반영해 월드 행렬을 만든다.
-    fn update_world(&mut self, parent: &Self) {
-        let radians = self.rotation.to_radians();
-        let (sin, cos) = radians.sin_cos();
-        let la = cos * self.scale_x;
-        let lb = -sin * self.scale_y;
-        let lc = sin * self.scale_x;
-        let ld = cos * self.scale_y;
-        self.world_x = parent.a * self.x + parent.b * self.y + parent.world_x;
-        self.world_y = parent.c * self.x + parent.d * self.y + parent.world_y;
-        self.a = parent.a * la + parent.b * lc;
-        self.b = parent.a * lb + parent.b * ld;
-        self.c = parent.c * la + parent.d * lc;
-        self.d = parent.c * lb + parent.d * ld;
+    /// 로컬 변환을 반영해 월드 행렬을 만든다(원본 `Bone.updateWorldTransformWith`).
+    ///
+    /// `transform` 모드는 부모의 회전·반전·크기를 어느 만츰 이어받는지를 정한다.
+    fn update_world(&mut self, parent: &Self, transform: TransformMode) {
+        let (px, py) = (parent.world_x, parent.world_y);
+        let (pa, pb, pc, pd) = (parent.a, parent.b, parent.c, parent.d);
+        self.world_x = pa * self.x + pb * self.y + px;
+        self.world_y = pc * self.x + pd * self.y + py;
+        let rotation_y = self.rotation + 90.0 + self.shear_y;
+        let (cos_x, sin_x) = deg_sin_cos(self.rotation + self.shear_x);
+        let (cos_y, sin_y) = deg_sin_cos(rotation_y);
+        let la = cos_x * self.scale_x;
+        let lb = cos_y * self.scale_y;
+        let lc = sin_x * self.scale_x;
+        let ld = sin_y * self.scale_y;
+        match transform {
+            TransformMode::Normal => {
+                self.a = pa * la + pb * lc;
+                self.b = pa * lb + pb * ld;
+                self.c = pc * la + pd * lc;
+                self.d = pc * lb + pd * ld;
+            }
+            TransformMode::OnlyTranslation => {
+                self.a = la;
+                self.b = lb;
+                self.c = lc;
+                self.d = ld;
+            }
+            TransformMode::NoRotationOrReflection => {
+                let mut pa = pa;
+                let mut pb = pb;
+                let mut pc = pc;
+                let mut pd = pd;
+                let mut s = pa * pa + pc * pc;
+                let prx;
+                if s > 0.0001 {
+                    s = (pa * pd - pb * pc).abs() / s;
+                    pa /= 1.0;
+                    pc /= 1.0;
+                    pb = pc * s;
+                    pd = pa * s;
+                    prx = pc.atan2(pa).to_degrees();
+                } else {
+                    pa = 0.0;
+                    pc = 0.0;
+                    prx = 90.0 - pd.atan2(pb).to_degrees();
+                }
+                let (cos_rx, sin_rx) = deg_sin_cos(self.rotation + self.shear_x - prx);
+                let (cos_ry, sin_ry) = deg_sin_cos(self.rotation + self.shear_y - prx + 90.0);
+                let la = cos_rx * self.scale_x;
+                let lb = cos_ry * self.scale_y;
+                let lc = sin_rx * self.scale_x;
+                let ld = sin_ry * self.scale_y;
+                self.a = pa * la - pb * lc;
+                self.b = pa * lb - pb * ld;
+                self.c = pc * la + pd * lc;
+                self.d = pc * lb + pd * ld;
+            }
+            TransformMode::NoScale | TransformMode::NoScaleOrReflection => {
+                let (cos, sin) = deg_sin_cos(self.rotation);
+                let mut za = pa * cos + pb * sin;
+                let mut zc = pc * cos + pd * sin;
+                let mut s = (za * za + zc * zc).sqrt();
+                if s > 0.00001 {
+                    s = 1.0 / s;
+                }
+                za *= s;
+                zc *= s;
+                let mut s = (za * za + zc * zc).sqrt();
+                if transform == TransformMode::NoScale && (pa * pd - pb * pc < 0.0) {
+                    s = -s;
+                }
+                let r = std::f32::consts::FRAC_PI_2 + zc.atan2(za);
+                let zb = r.cos() * s;
+                let zd = r.sin() * s;
+                let (cos_sx, sin_sx) = deg_sin_cos(self.shear_x);
+                let (cos_sy, sin_sy) = deg_sin_cos(90.0 + self.shear_y);
+                let la = cos_sx * self.scale_x;
+                let lb = cos_sy * self.scale_y;
+                let lc = sin_sx * self.scale_x;
+                let ld = sin_sy * self.scale_y;
+                self.a = za * la + zb * lc;
+                self.b = za * lb + zb * ld;
+                self.c = zc * la + zd * lc;
+                self.d = zc * lb + zd * ld;
+            }
+        }
     }
 
     /// 점 하나를 월드로 옮긴다.
@@ -112,6 +189,12 @@ impl BoneState {
             self.c * x + self.d * y + self.world_y,
         ]
     }
+}
+
+fn deg_sin_cos(degrees: f32) -> (f32, f32) {
+    let radians = degrees.to_radians();
+    let (sin, cos) = radians.sin_cos();
+    (cos, sin)
 }
 
 /// 포즈를 만든다.
@@ -139,6 +222,7 @@ pub fn build_pose(
         apply_animation(
             animation,
             time,
+            &data.bones,
             &mut bones,
             &mut slot_colors,
             &mut slot_attachments,
@@ -184,6 +268,7 @@ pub fn build_pose(
 fn apply_animation(
     animation: &AnimationData,
     time: f32,
+    setup: &[BoneData],
     bones: &mut [BoneState],
     slot_colors: &mut [[f32; 4]],
     slot_attachments: &mut [Option<String>],
@@ -199,52 +284,59 @@ fn apply_animation(
     for timeline in &animation.timelines {
         match timeline {
             Timeline::Bone { bone, kind, keys } => {
-                let Some(bone) = bones.get_mut(*bone) else {
+                let index = *bone;
+                let Some(setup) = setup.get(index) else {
                     continue;
                 };
+                let setup = (*setup).clone();
+                let Some(bone) = bones.get_mut(index) else {
+                    continue;
+                };
+                // 각 타임라인은 **셋업 포즈에 대한 상대값**이다(원본 `Bone.setToSetupPose` 뒤
+                // 타임라인 적용). 회전·이동은 더하고, 크기는 곱한다. 첫 키보다 이르면 미적용.
                 match kind {
                     BoneTimelineKind::Rotate => {
-                        let values = sample_keys(keys, time, 1, &[bone.rotation]);
+                        let values = sample_keys(keys, time, 1, &[0.0]);
                         if let Some(value) = values.first() {
-                            bone.rotation = *value;
+                            bone.rotation = setup.rotation + value;
                         }
                     }
                     BoneTimelineKind::Translate => {
-                        let values = sample_keys(keys, time, 2, &[bone.x, bone.y]);
+                        let values = sample_keys(keys, time, 2, &[0.0, 0.0]);
                         if values.len() == 2 {
-                            bone.x = values[0];
-                            bone.y = values[1];
+                            bone.x = setup.x + values[0];
+                            bone.y = setup.y + values[1];
                         }
                     }
                     BoneTimelineKind::TranslateX => {
-                        let values = sample_keys(keys, time, 1, &[bone.x]);
-                        if let Some(value) = values.first() {
-                            bone.x = *value;
+                        let values = sample_keys(keys, time, 2, &[0.0, 0.0]);
+                        if values.len() == 2 {
+                            bone.x = setup.x + values[0];
                         }
                     }
                     BoneTimelineKind::TranslateY => {
-                        let values = sample_keys(keys, time, 2, &[bone.x, bone.y]);
+                        let values = sample_keys(keys, time, 2, &[0.0, 0.0]);
                         if values.len() == 2 {
-                            bone.y = values[1];
+                            bone.y = setup.y + values[1];
                         }
                     }
                     BoneTimelineKind::Scale => {
-                        let values = sample_keys(keys, time, 2, &[bone.scale_x, bone.scale_y]);
+                        let values = sample_keys(keys, time, 2, &[1.0, 1.0]);
                         if values.len() == 2 {
-                            bone.scale_x = values[0];
-                            bone.scale_y = values[1];
+                            bone.scale_x = setup.scale_x * values[0];
+                            bone.scale_y = setup.scale_y * values[1];
                         }
                     }
                     BoneTimelineKind::ScaleX => {
-                        let values = sample_keys(keys, time, 1, &[bone.scale_x]);
-                        if let Some(value) = values.first() {
-                            bone.scale_x = *value;
+                        let values = sample_keys(keys, time, 2, &[1.0, 1.0]);
+                        if values.len() == 2 {
+                            bone.scale_x = setup.scale_x * values[0];
                         }
                     }
                     BoneTimelineKind::ScaleY => {
-                        let values = sample_keys(keys, time, 2, &[bone.scale_x, bone.scale_y]);
+                        let values = sample_keys(keys, time, 2, &[1.0, 1.0]);
                         if values.len() == 2 {
-                            bone.scale_y = values[1];
+                            bone.scale_y = setup.scale_y * values[1];
                         }
                     }
                     // 전단은 회전에 더하지 않는다(모듈 설명).
@@ -255,24 +347,34 @@ fn apply_animation(
             }
             Timeline::Color { slot, keys } => {
                 if let Some(color) = slot_colors.get_mut(*slot) {
-                    *color = sample_colors(keys, time, *color);
+                    let sampled = sample_colors(keys, time, *color);
+                    // `rgb`/`alpha` 타임라인의 NaN 채널은 기존 값을 유지한다.
+                    for (channel, value) in sampled.iter().enumerate() {
+                        if !value.is_nan() {
+                            color[channel] = *value;
+                        }
+                    }
                 }
             }
             Timeline::Attachment { slot, keys } => {
                 if let Some(attachment) = slot_attachments.get_mut(*slot) {
                     let mut current = attachment.clone();
-                    for key in keys {
-                        if key.time <= time {
-                            current = key.name.clone();
-                        } else {
-                            break;
+                    if let Some(first) = keys.first()
+                        && time >= first.time
+                    {
+                        for key in keys {
+                            if key.time <= time {
+                                current = key.name.clone();
+                            } else {
+                                break;
+                            }
                         }
+                        *attachment = current;
                     }
-                    *attachment = current;
                 }
             }
             Timeline::DrawOrder { keys } => {
-                let mut pairs: &[(usize, usize)] = &[];
+                let mut pairs: &[(usize, i32)] = &[];
                 for (key_time, key_pairs) in keys {
                     if *key_time <= time {
                         pairs = key_pairs;
@@ -283,24 +385,46 @@ fn apply_animation(
                 if pairs.is_empty() {
                     continue;
                 }
-                // 원본 `DrawOrderTimeline`: (슬롯, 새 위치) 쌍을 먼저 놓고, 나머지 슬롯을
-                // 원래 순서대로 빈 자리에 채운다.
-                let mut new_order: Vec<Option<usize>> = vec![None; draw_order.len()];
-                for (slot, target) in pairs {
-                    if *target < new_order.len() {
-                        new_order[*target] = Some(*slot);
+                // 원본 `DrawOrderTimeline.apply`: 슬롯을 순서대로 거치며 (슬롯, 오프셋)을 놓고
+                // 남은 슬롯을 원래 순서대로 빈 자리에 채운다.
+                let slot_count = draw_order.len();
+                let mut order: Vec<Option<usize>> = vec![None; slot_count];
+                let mut unchanged: Vec<usize> = Vec::with_capacity(slot_count);
+                let mut original = 0usize;
+                for (slot, offset) in pairs {
+                    if *slot >= slot_count {
+                        continue;
+                    }
+                    while original != *slot && original < slot_count {
+                        unchanged.push(original);
+                        original += 1;
+                    }
+                    if original >= slot_count {
+                        break;
+                    }
+                    let target = *offset + original as i32;
+                    if target >= 0
+                        && (target as usize) < slot_count
+                        && order[target as usize].is_none()
+                    {
+                        order[target as usize] = Some(original);
+                    }
+                    original += 1;
+                }
+                while original < slot_count {
+                    unchanged.push(original);
+                    original += 1;
+                }
+                let mut fill = unchanged.into_iter().rev();
+                for slot in order.iter_mut().rev() {
+                    if slot.is_none() {
+                        *slot = fill.next();
                     }
                 }
-                let placed: Vec<usize> = new_order.iter().flatten().copied().collect();
-                let mut remaining: Vec<usize> = (0..draw_order.len())
-                    .filter(|slot| !placed.contains(slot))
-                    .collect();
-                let mut result = Vec::with_capacity(draw_order.len());
-                for slot in new_order.iter().flatten() {
-                    result.push(*slot);
+                let result: Vec<usize> = order.into_iter().flatten().collect();
+                if result.len() == slot_count {
+                    *draw_order = result;
                 }
-                result.append(&mut remaining);
-                *draw_order = result;
             }
         }
     }
@@ -308,11 +432,12 @@ fn apply_animation(
 
 fn update_world(data: &SkeletonData, bones: &mut [BoneState]) {
     for index in 0..bones.len() {
+        let transform = data.bones[index].transform;
         let parent = data.bones[index]
             .parent
             .filter(|parent| *parent < bones.len())
             .map_or_else(BoneState::identity, |parent| bones[parent]);
-        bones[index].update_world(&parent);
+        bones[index].update_world(&parent, transform);
     }
 }
 
@@ -336,16 +461,24 @@ fn quad_for(
                 (
                     atlas_region.x as f32 / page_width,
                     atlas_region.y as f32 / page_height,
-                    (atlas_region.x + atlas_region.height) as f32 / page_width,
-                    (atlas_region.y + atlas_region.width) as f32 / page_height,
+                    atlas_region.x.saturating_add(atlas_region.height) as f32 / page_width,
+                    atlas_region.y.saturating_add(atlas_region.width) as f32 / page_height,
                 )
             } else {
                 (
                     atlas_region.x as f32 / page_width,
                     atlas_region.y as f32 / page_height,
-                    (atlas_region.x + atlas_region.width) as f32 / page_width,
-                    (atlas_region.y + atlas_region.height) as f32 / page_height,
+                    atlas_region.x.saturating_add(atlas_region.width) as f32 / page_width,
+                    atlas_region.y.saturating_add(atlas_region.height) as f32 / page_height,
                 )
+            };
+            // 우리 좌표는 y가 아래로 증가하므로 v가 위쪽이다(스파인 UV는 y-up). 회전이 있으면
+            // 텍셀 사각형을 같은 방향으로 돌려 네 꼭짓점 UV를 다시 배정한다.
+            let uvs = match atlas_region.rotate {
+                90 => [[u2, v], [u, v], [u, v2], [u2, v2]],
+                180 => [[u2, v2], [u, v2], [u, v], [u2, v]],
+                270 => [[u, v2], [u, v], [u2, v], [u2, v2]],
+                _ => [[u, v], [u2, v], [u2, v2], [u, v2]],
             };
             let half_width = region.width * 0.5 * region.scale_x;
             let half_height = region.height * 0.5 * region.scale_y;
@@ -366,7 +499,7 @@ fn quad_for(
             Some(SpineQuad {
                 page,
                 corners,
-                uvs: [[u, v], [u2, v], [u2, v2], [u, v2]],
+                uvs,
                 color,
                 blend: slot.blend,
             })
@@ -387,14 +520,31 @@ fn quad_for(
                 bone.apply(width, height),
                 bone.apply(0.0, height),
             ];
-            let u = atlas_region.x as f32 / page_width;
-            let v = atlas_region.y as f32 / page_height;
-            let u2 = (atlas_region.x + atlas_region.width) as f32 / page_width;
-            let v2 = (atlas_region.y + atlas_region.height) as f32 / page_height;
+            let (u, v, u2, v2) = if atlas_region.rotate == 90 {
+                (
+                    atlas_region.x as f32 / page_width,
+                    atlas_region.y as f32 / page_height,
+                    atlas_region.x.saturating_add(atlas_region.height) as f32 / page_width,
+                    atlas_region.y.saturating_add(atlas_region.width) as f32 / page_height,
+                )
+            } else {
+                (
+                    atlas_region.x as f32 / page_width,
+                    atlas_region.y as f32 / page_height,
+                    atlas_region.x.saturating_add(atlas_region.width) as f32 / page_width,
+                    atlas_region.y.saturating_add(atlas_region.height) as f32 / page_height,
+                )
+            };
+            let uvs = match atlas_region.rotate {
+                90 => [[u2, v], [u, v], [u, v2], [u2, v2]],
+                180 => [[u2, v2], [u, v2], [u, v], [u2, v]],
+                270 => [[u, v2], [u, v], [u2, v], [u2, v2]],
+                _ => [[u, v], [u2, v], [u2, v2], [u, v2]],
+            };
             Some(SpineQuad {
                 page,
                 corners,
-                uvs: [[u, v], [u2, v], [u2, v2], [u, v2]],
+                uvs,
                 color,
                 blend: slot.blend,
             })

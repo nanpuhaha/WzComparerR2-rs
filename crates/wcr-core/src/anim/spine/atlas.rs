@@ -81,7 +81,7 @@ impl Atlas {
             }
             let Some((key, value)) = line.split_once(':') else {
                 if let Some(region) = region.take() {
-                    insert_region(&mut atlas, region)?;
+                    insert_region(&mut atlas, region, page.as_ref())?;
                 }
                 let looks_like_page = page_boundary
                     || (page.is_some()
@@ -140,6 +140,14 @@ impl Atlas {
                         region.height = values[3];
                     }
                 }
+                // 2.x/3.x 애틀러스는 `xy:`(위치)와 `size:`(리전 크기)를 쓴다.
+                "xy" => {
+                    if let Some(region) = region.as_mut() {
+                        let (x, y) = numbers2(value);
+                        region.x = x;
+                        region.y = y;
+                    }
+                }
                 "rotate" => {
                     if let Some(region) = region.as_mut() {
                         region.rotate = match value {
@@ -156,12 +164,12 @@ impl Atlas {
                         };
                     }
                 }
-                "offsets" | "xy" | "orig" | "index" | "split" | "pad" => {}
+                "offsets" | "orig" | "index" | "split" | "pad" => {}
                 _ => {}
             }
         }
         if let Some(region) = region.take() {
-            insert_region(&mut atlas, region)?;
+            insert_region(&mut atlas, region, page.as_ref())?;
         }
         if let Some(page) = page.take() {
             atlas.pages.push(page);
@@ -185,13 +193,20 @@ impl Atlas {
     }
 }
 
-fn insert_region(atlas: &mut Atlas, mut region: AtlasRegion) -> Result<(), String> {
+/// 리전을 넣는다. `bounds`·`xy`가 둘 다 없어 크기가 0이면 지금 페이지 크기를 쓴다.
+///
+/// 페이지는 다음 페이지가 시작할 때에만 `atlas.pages`에 들어가므로, 아직 목록에 없는
+/// 현재 페이지는 호출자가 넘겨 준다(예전에는 목록만 찾아 폴백이 늘 실패했다).
+fn insert_region(
+    atlas: &mut Atlas,
+    mut region: AtlasRegion,
+    page: Option<&AtlasPage>,
+) -> Result<(), String> {
     if region.name.is_empty() {
         return Err("애틀러스 리전 이름이 비었다".to_owned());
     }
-    // `bounds`가 없으면 페이지 크기를 리전 크기로 쓴다(원본 `Atlas`의 동작).
     if (region.width == 0 || region.height == 0)
-        && let Some(page) = atlas.pages.iter().find(|page| page.name == region.page)
+        && let Some(page) = page.filter(|page| page.name == region.page)
     {
         region.width = page.width;
         region.height = page.height;
