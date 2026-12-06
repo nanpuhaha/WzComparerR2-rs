@@ -179,14 +179,17 @@ impl EasyCompareState {
         Ok(())
     }
 
-    /// PNG 파일 이름(`장비_1002000.png`).
+    /// PNG 파일 이름(`장비_1002000.png`). 규칙은 `export_path` 모듈 한 곳에 있다.
     #[must_use]
     pub fn png_name(&self) -> String {
         let Some(diff) = self.diff.as_ref() else {
             return "compare.png".to_owned();
         };
-        format!("{}__{}_{}.png", diff.kind.label(), diff.id, diff.name)
-            .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_")
+        let stem = format!("{}__{}_{}", diff.kind.label(), diff.id, diff.name);
+        format!(
+            "{}.png",
+            crate::export_path::sanitize_file_stem(&stem, "compare")
+        )
     }
 }
 

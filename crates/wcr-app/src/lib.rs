@@ -26,6 +26,7 @@ pub mod charsim;
 pub mod dialog;
 pub mod document;
 pub mod easycompare;
+mod export_path;
 pub mod fixture;
 pub mod fonts;
 pub mod maprender;

@@ -21,6 +21,7 @@ use crate::charsim::{self, CharaSimKind, CharaSimState};
 use crate::dialog::{DialogMode, FileDialog};
 use crate::document::{Document, UolInfo};
 use crate::easycompare::{CompareSide, EasyCompareState};
+use crate::export_path::{sanitize_file_stem, unique_export_path};
 use crate::fixture;
 use crate::maprender::MapRenderState;
 use crate::path::NodePath;
@@ -805,7 +806,7 @@ impl AppState {
 
         std::fs::create_dir_all(&self.export_dir)
             .map_err(|err| format!("저장 폴더를 만들지 못했다: {err}"))?;
-        let stem = sanitize_file_stem(&path.display());
+        let stem = sanitize_file_stem(&path.display(), "sound");
         let target = self
             .export_dir
             .join(format!("{stem}.{}", extracted.extension()));
@@ -1195,7 +1196,7 @@ impl AppState {
 
         std::fs::create_dir_all(&self.export_dir)
             .map_err(|err| format!("저장 폴더를 만들지 못했다: {err}"))?;
-        let stem = sanitize_file_stem(&path.display());
+        let stem = sanitize_file_stem(&path.display(), "sound");
         let target = self.export_dir.join(format!("{stem}.png"));
         std::fs::write(&target, &bytes).map_err(|err| format!("PNG를 저장하지 못했다: {err}"))?;
 
@@ -1305,43 +1306,6 @@ impl AppState {
     }
 }
 
-/// 같은 이름의 파일이 있으면 `-2`, `-3` …을 붙인 경로를 고른다(앞 파일을 덮어쓰지 않는다).
-pub(crate) fn unique_export_path(dir: &std::path::Path, name: &str) -> PathBuf {
-    let first = dir.join(name);
-    if !first.exists() {
-        return first;
-    }
-    let stem = name.strip_suffix(".png").unwrap_or(name);
-    for sequence in 2..=9999 {
-        let candidate = dir.join(format!("{stem}-{sequence}.png"));
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_nanos())
-        .unwrap_or(0);
-    dir.join(format!("{stem}-{stamp}.png"))
-}
-
-/// `/`·공백·따옴표를 파일 이름에 안전한 글자로 바꾼다.
-fn sanitize_file_stem(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for ch in path.chars() {
-        if ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() {
-        "sound".to_owned()
-    } else {
-        out
-    }
-}
-
 /// 캔버스 포맷 코드의 이름(원본 `Wz_TextureFormat`).
 fn texture_format_name(code: i32) -> &'static str {
     match code {
@@ -1383,7 +1347,8 @@ fn demo_scene() -> Scene {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppState, sanitize_file_stem};
+    use super::AppState;
+    use crate::export_path::sanitize_file_stem;
     use crate::path::NodePath;
     use wcr_wz::testkit;
 
@@ -1565,8 +1530,8 @@ mod tests {
 
     #[test]
     fn export_names_are_sanitized() {
-        assert_eq!(sanitize_file_stem("Mob.img/sfx"), "Mob.img_sfx");
-        assert_eq!(sanitize_file_stem("사운드 1"), "사운드_1");
-        assert_eq!(sanitize_file_stem("///"), "___");
+        assert_eq!(sanitize_file_stem("Mob.img/sfx", "sound"), "Mob.img_sfx");
+        assert_eq!(sanitize_file_stem("사운드 1", "sound"), "사운드_1");
+        assert_eq!(sanitize_file_stem("///", "sound"), "___");
     }
 }
