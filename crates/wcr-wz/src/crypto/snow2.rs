@@ -6,7 +6,10 @@
 //!
 //! # 규칙
 //!
-//! * 키는 16바이트 또는 32바이트, IV는 없거나 4바이트다.
+//! * 키는 16바이트 또는 32바이트다.
+//! * **IV 규약(MapleStory / `Snow2CryptoTransform`)**: 표준 Snow 2.0은 16바이트(4워드) IV를
+//!   쓰지만, MapleStory 구현은 선택적 **4바이트** IV(또는 빈 슬라이스 `&[]`)만 받아 각 바이트를
+//!   `u32`로 0-확장해 `s[15]`, `s[12]`, `s[10]`, `s[9]`에 XOR한다(`.ms` v1은 `&[]` 사용).
 //! * 암복호는 32비트 워드 단위 덧셈/뺄셈이다(바이트별 XOR가 아니다).
 //! * 16워드마다 키 스트림을 새로 만든다(`Snow2::refresh`).
 //!
@@ -54,11 +57,14 @@ impl std::fmt::Debug for Snow2 {
 }
 
 impl Snow2 {
-    /// 키(16/32바이트)와 선택적 IV(4바이트)로 상태를 만든다.
+    /// 키(16/32바이트)와 선택적 MapleStory 4바이트 IV(`&[]` 또는 4바이트)로 상태를 만든다.
+    ///
+    /// 표준 Snow 2.0의 16바이트 IV와 달리 원본 `Snow2CryptoTransform`은 4바이트 IV만 받아
+    /// 각 바이트를 `u32`로 0-확장해 상태 워드 `s[15]`/`s[12]`/`s[10]`/`s[9]`에 XOR한다.
     ///
     /// # Errors
     ///
-    /// 키 길이가 16/32가 아니거나 IV 길이가 4가 아니면 [`WzError::Crypto`].
+    /// 키 길이가 16/32가 아니거나 IV 길이가 0·4가 아니면 [`WzError::Crypto`].
     pub fn new(key: &[u8], iv: &[u8]) -> Result<Self> {
         if key.len() != 16 && key.len() != 32 {
             return Err(WzError::Crypto(format!(
@@ -143,6 +149,7 @@ impl Snow2 {
             self.s[0] = !s8;
         }
 
+        // 원본 Snow2CryptoTransform 규약: 4바이트 IV 각 바이트를 32비트 워드 하위 바이트로 XOR한다.
         if let Some(iv) = iv.get(..4) {
             self.s[15] ^= u32::from(iv[0]);
             self.s[12] ^= u32::from(iv[1]);
