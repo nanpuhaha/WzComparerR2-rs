@@ -8,12 +8,15 @@
 //!
 //! 명령:
 //!
-//! * `gate` — 아키텍처 검사 → fmt → clippy(-D warnings) → test → golden(설정 시)
+//! * `gate` — 아키텍처 검사 → fmt → clippy(-D warnings) → test → doc → golden
+//!   (`--no-default-features` GPU 비의존 빌드도 함께 본다. ALSA가 없는 Linux에서는
+//!   `audio-cpal`을 빼고 돈다.)
 //! * `verify-arch` — 크레이트 경계 위반만 검사
-//! * `verify-ui` — `egui_kittest` UI 테스트만 실행
+//! * `verify-ui` — `egui_kittest` UI 테스트 대상 전부(`gate`의 `test`가 어차피 돌린다)
 //! * `verify-golden` — 골든 체크섬 비교(`--update`로 갱신)
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod arch;
 mod gate;
@@ -46,7 +49,7 @@ fn print_help() {
         "wcr xtask
 
 사용법:
-  cargo xtask gate            # 머지 전 전체 검증(arch → fmt → clippy → test → golden)
+  cargo xtask gate            # 머지 전 전체 검증(arch → fmt → clippy → test → doc → golden)
   cargo xtask verify-arch     # 크레이트 경계 위반 검사
   cargo xtask verify-ui       # egui_kittest UI 테스트
   cargo xtask verify-golden   # 골든 체크섬 비교 (--update 로 갱신)

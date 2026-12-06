@@ -105,7 +105,13 @@ GUI는 **`egui` + `eframe` + `egui_dock`**, 렌더는 **`wgpu`** 를 쓴다.
 
 1. **매니페스트** — `[workspace.dependencies]`의 경로 의존성만 쓴다.
 2. **검사기** — `xtask/src/arch.rs`의 `RULES`가 허용 의존성과 금지 식별자를 갖는다.
-3. **테스트** — `--no-default-features` 빌드(`wcr-render`)로 GPU 없이도 컴파일되는지 확인한다.
+3. **테스트** — `cargo xtask gate`가 **항상** `cargo clippy/test -p wcr-render --no-default-features`를
+   돌려 GPU 없이 컴파일·테스트되는지 확인한다(이 불변식이 게이트 밖에 있던 사각지대를 이슈 #20에서 없앴다).
+
+오디오 출력(`cpal`)은 Linux에서 ALSA 개발 패키지(`libasound2-dev`·`pkg-config`)를 요구한다.
+`wcr-render`의 `audio-cpal`은 기본 기능이 아니고 `wcr-app`이 자기 기본 기능으로 켠다. ALSA가 없는
+헤드리스 Linux에서는 `gate`가 `--no-default-features`(GPU는 되살림)로 돌고, 그 사실을 출력에 남긴다.
+`WCR_AUDIO=0|1`로 판정을 덮어쓸 수 있다.
 
 경계를 넓혀야 한다면 `RULES`를 고치는 **별도 커밋**을 만들고, PR 본문에 이유를 적는다.
 "일단 되게 하려고" 경계를 넘는 커밋은 반려 대상이다.
@@ -150,9 +156,11 @@ let _ = ui.button("🔁");
 
 | 명령 | 보는 것 | 언제 |
 |---|---|---|
-| `cargo xtask gate` | 전체(fmt·clippy·test·arch·golden) | 커밋 전, PR 전 |
+| `cargo xtask gate` | 전체(arch·fmt·clippy·test·`--no-default-features` 빌드·doc·golden) | 커밋 전, PR 전 |
+| `cargo doc --workspace --no-deps` | 깨진 인트라독 링크·코드블록(`gate`는 `RUSTDOCFLAGS=-D warnings`로 돌린다) | 문서·public 항목 수정 시 |
+| `cargo clippy/test -p wcr-render --no-default-features` | GPU 비의존 빌드(§4.3 불변식) | `wcr-render` 수정 시 |
 | `cargo xtask verify-arch` | 크레이트 경계 | 매니페스트/`use` 수정 시 |
-| `cargo xtask verify-ui` | `egui_kittest` UI 테스트 | 위젯 추가·변경 시 |
+| `cargo xtask verify-ui` | `egui_kittest` UI 테스트 대상 전부(`ui_smoke`·`charsim_ui`·`charsim_slice2/3`·`maprender_slice1~4`·`stage2_regressions`) | 위젯 추가·변경 시 |
 | `cargo test -p wcr-app --test formal_state_model` | 문서 캐시·pin·트리 세대·점프 불변식(길이 k 전수) | `document.rs`·`state.rs`·`tree.rs` 수정 시 |
 | `cargo test -p wcr-app --test stage2_regressions` | 2단계 리뷰에서 실제로 났던 결함 9건 | 트리·검색·점프·내보내기 수정 시 |
 | `cargo xtask verify-golden` | 골든 체크섬 | 파서/렌더 출력 변경 시 |
