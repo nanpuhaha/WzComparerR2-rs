@@ -478,12 +478,7 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
     }
     // 포탈 이동(MAP-08) — 커서가 포탈 위에 있으면 그 맵으로 갈 수 있다.
     if let Some(index) = state.maprender.hovered_portal {
-        let destination = state
-            .maprender
-            .data
-            .as_ref()
-            .and_then(|data| data.portals.get(index))
-            .and_then(|portal| portal.to_map);
+        let destination = state.maprender.portal_destination(index);
         if let Some(destination) = destination {
             let hint = state.maprender.portal_hint(index).unwrap_or("").to_owned();
             ui.horizontal(|ui| {

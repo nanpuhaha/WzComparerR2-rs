@@ -331,8 +331,10 @@ pub struct MapRenderState {
     pub last_full_png: Option<PathBuf>,
     /// 파티클 시스템들(MAP-06).
     pub particle_systems: Vec<ParticleRuntime>,
-    /// 스파인 배경들(MAP-12).
+    /// 스파인 배경·오브젝트(MAP-12).
     pub spine_items: Vec<SpineRuntime>,
+    /// `Graph.img` 포탈 연결(포탈 번호→목적지, MAP-08).
+    pub graph: Vec<PortalGraph>,
     /// 고른 스파인(선택기).
     pub selected_spine: usize,
     /// 라이트맵(MAP-05)을 켤지.
@@ -387,6 +389,7 @@ impl Default for MapRenderState {
             last_full_png: None,
             particle_systems: Vec::new(),
             spine_items: Vec::new(),
+            graph: Vec::new(),
             selected_spine: 0,
             lightmap_enabled: false,
             water_enabled: false,
@@ -439,6 +442,7 @@ impl MapRenderState {
         self.preview_armed = false;
         self.particle_systems.clear();
         self.spine_items.clear();
+        self.graph.clear();
         self.selected_spine = 0;
         self.dirty = true;
     }
@@ -772,6 +776,18 @@ impl MapRenderState {
     #[must_use]
     pub fn portal_hint(&self, index: usize) -> Option<&str> {
         self.portal_hints.get(index).map(String::as_str)
+    }
+
+    /// 포탈의 이동 목적지 — `tm`이 없으면 `Graph.img`의 `targetMap`을 쓴다.
+    #[must_use]
+    pub fn portal_destination(&self, index: usize) -> Option<i32> {
+        let portal = self.data.as_ref()?.portals.get(index)?;
+        portal.to_map.or_else(|| {
+            self.graph
+                .iter()
+                .find(|entry| entry.portal_num == portal.index as i32)
+                .map(|entry| entry.target_map)
+        })
     }
 
     /// 맵 데이터로 시뮬레이션을 (다시) 만든다. 스텝 수는 0으로 돌아간다.
@@ -1662,10 +1678,11 @@ impl crate::state::AppState {
         }
 
         // 포탈 안내(Graph.img · AreaCode.img · 문서 안 String/Map.img).
-        let (hints, areas, names) = self.collect_portal_hints(document, &data);
+        let (hints, areas, names, graph) = self.collect_portal_hints(document, &data);
         self.maprender.areas = areas;
         self.maprender.map_names = names;
         self.maprender.portal_hints = hints;
+        self.maprender.graph = graph;
         if !self.maprender.portal_hints.is_empty() {
             note.push_str(&format!(" · 포탈 {}개", self.maprender.portal_hints.len()));
         }
@@ -1686,7 +1703,12 @@ impl crate::state::AppState {
         &self,
         document: &Document,
         data: &MapData,
-    ) -> (Vec<String>, Vec<(i32, String)>, HashMap<i32, String>) {
+    ) -> (
+        Vec<String>,
+        Vec<(i32, String)>,
+        HashMap<i32, String>,
+        Vec<PortalGraph>,
+    ) {
         let map_id = data.id.unwrap_or(0);
         let mut graph = Vec::new();
         if let Some(image) = open_first_image(document, "Map/Map/Graph.img") {
@@ -1713,7 +1735,7 @@ impl crate::state::AppState {
             .iter()
             .map(|portal| hint_for(portal, &graph, &names, &areas))
             .collect();
-        (hints, areas, names)
+        (hints, areas, names, graph)
     }
 
     /// 지금 카메라·옵션으로 합성해 텍스처를 만든다.
@@ -2128,7 +2150,7 @@ impl crate::state::AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::{describe_map, hint_for, key_candidates};
+    use super::{MapRenderState, describe_map, hint_for, key_candidates};
     use std::collections::HashMap;
     use wcr_core::map::{Portal, PortalKind};
 
@@ -2223,6 +2245,40 @@ mod tests {
             key_candidates("Map/Tile/ts.img/bsc/0"),
             vec!["Map/Tile/ts.img/bsc/0".to_owned()]
         );
+    }
+
+    #[test]
+    fn portal_destination_falls_back_to_graph() {
+        let portal = Portal {
+            index: 3,
+            name: Some("pt3".to_owned()),
+            kind: PortalKind::Visible,
+            x: 10,
+            y: 20,
+            horizontal_impact: 0,
+            vertical_impact: 0,
+            h_range: 0,
+            v_range: 0,
+            to_map: None,
+            to_name: None,
+            script: None,
+            image: 0,
+            enchant_portal: false,
+            shown_at_minimap: false,
+        };
+        let state = MapRenderState {
+            data: Some(wcr_core::map::MapData {
+                portals: vec![portal],
+                ..wcr_core::map::MapData::default()
+            }),
+            graph: vec![wcr_core::map::PortalGraph {
+                portal_num: 3,
+                target_map: 100_000_001,
+            }],
+            ..MapRenderState::default()
+        };
+        assert_eq!(state.portal_destination(0), Some(100_000_001));
+        assert_eq!(state.portal_destination(1), None);
     }
 
     #[test]
