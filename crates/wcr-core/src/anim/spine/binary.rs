@@ -144,7 +144,11 @@ pub fn read(bytes: &[u8]) -> Result<SkeletonData, SpineError> {
         reader.read_int()?;
         reader.read_bool()?;
         reader.read_bool()?;
-        for _ in 0..11 {
+        // offsetRotation·offsetX·offsetY·offsetScaleX·offsetScaleY·offsetShearY +
+        // mixRotate·mixX·mixY·mixScaleX·mixScaleY·mixShearY = 12개(spine-ts 4.1
+        // `readSkeletonData`). 예전에는 11개만 읽어 변환 제약이 있는 스켈레톤이
+        // 4바이트씩 어긋나 끝까지 읽지 못했다(실데이터 29개).
+        for _ in 0..12 {
             reader.read_f32()?;
         }
     }
@@ -185,15 +189,19 @@ pub fn read(bytes: &[u8]) -> Result<SkeletonData, SpineError> {
     // 연결 메시는 파일에 별도 목록이 없다(원본은 스킨을 읽으면서 모아 둔 목록을 쓴다).
     // 여기서는 연결 메시도 그림만 쓰므로 따로 해석하지 않는다.
 
-    // 이벤트 — 건너뛴다.
+    // 이벤트 정의 — 이벤트 타임라인이 오디오 값 두 개를 더 읽는지 알아야 해서 모아 둔다.
     let event_count = reader.read_int()?.max(0);
+    let mut event_audio: Vec<bool> = Vec::with_capacity(event_count as usize);
     for _ in 0..event_count {
         reader.read_string_ref()?;
-        reader.read_int()?;
+        // `intValue`는 가변이 아닌 고정 4바이트 정수다(spine-ts `readInt(false)`).
+        reader.read_i32()?;
         reader.read_f32()?;
         reader.read_string()?;
         let audio = reader.read_string()?;
-        if audio.is_some_and(|audio| !audio.is_empty()) {
+        let has_audio = audio.is_some_and(|audio| !audio.is_empty());
+        event_audio.push(has_audio);
+        if has_audio {
             reader.read_f32()?;
             reader.read_f32()?;
         }
@@ -205,7 +213,7 @@ pub fn read(bytes: &[u8]) -> Result<SkeletonData, SpineError> {
         let name = reader
             .read_string()?
             .ok_or_else(|| SpineError::Binary("애니메이션 이름이 없다".to_owned()))?;
-        let animation = reader.read_animation(&name)?;
+        let animation = reader.read_animation(&name, &event_audio)?;
         data.animations.insert(name, animation);
     }
     if reader.position != bytes.len() {
@@ -583,7 +591,11 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn read_animation(&mut self, name: &str) -> Result<AnimationData, SpineError> {
+    fn read_animation(
+        &mut self,
+        name: &str,
+        event_audio: &[bool],
+    ) -> Result<AnimationData, SpineError> {
         let mut animation = AnimationData {
             name: name.to_owned(),
             duration: 0.0,
@@ -736,14 +748,19 @@ impl<'a> Reader<'a> {
             self.read_int()?;
             let frames = self.read_int()?.max(0);
             let _bezier = self.read_int()?;
+            // 원본은 첫 키의 시각·값을 먼저 읽고, 프레임마다 (값 → 다음 키의 시각·값 → 커브) 순서다.
+            // 커브를 다음 키 시각보다 먼저 읽으면 3바이트씩 어긋난다.
+            let _time = self.read_f32()?;
+            let _mix = self.read_f32()?;
+            let _softness = self.read_f32()?;
             for frame in 0..frames {
-                self.read_f32()?;
-                self.read_f32()?;
-                self.read_f32()?;
-                self.read_i8()?;
-                self.read_bool()?;
-                self.read_bool()?;
+                let _bend = self.read_i8()?;
+                let _compress = self.read_bool()?;
+                let _stretch = self.read_bool()?;
                 if frame + 1 < frames {
+                    let _next_time = self.read_f32()?;
+                    let _next_mix = self.read_f32()?;
+                    let _next_softness = self.read_f32()?;
                     self.read_curve(2)?;
                 }
             }
@@ -754,12 +771,18 @@ impl<'a> Reader<'a> {
             self.read_int()?;
             let frames = self.read_int()?.max(0);
             let _bezier = self.read_int()?;
+            // mixRotate·mixX·mixY·mixScaleX·mixScaleY·mixShearY = 6개.
+            self.read_f32()?;
+            for _ in 0..6 {
+                self.read_f32()?;
+            }
             for frame in 0..frames {
-                for _ in 0..7 {
-                    self.read_f32()?;
-                }
                 if frame + 1 < frames {
-                    self.read_curve(7)?;
+                    self.read_f32()?;
+                    for _ in 0..6 {
+                        self.read_f32()?;
+                    }
+                    self.read_curve(6)?;
                 }
             }
         }
@@ -773,12 +796,16 @@ impl<'a> Reader<'a> {
                 let frames = self.read_int()?.max(0);
                 let _bezier = self.read_int()?;
                 let channels = if kind == 2 { 3 } else { 1 };
-                for frame in 0..frames {
+                self.read_f32()?;
+                for _ in 0..channels {
                     self.read_f32()?;
-                    for _ in 0..channels {
-                        self.read_f32()?;
-                    }
+                }
+                for frame in 0..frames {
                     if frame + 1 < frames {
+                        self.read_f32()?;
+                        for _ in 0..channels {
+                            self.read_f32()?;
+                        }
                         self.read_curve(channels)?;
                     }
                 }
@@ -799,16 +826,18 @@ impl<'a> Reader<'a> {
                     let frames = self.read_int()?.max(0);
                     if kind == 0 {
                         let _bezier = self.read_int()?;
+                        let _time = self.read_f32()?;
                         for frame in 0..frames {
-                            self.read_f32()?;
                             let end = self.read_int()?.max(0);
                             if end > 0 {
-                                let start = self.read_int()?.max(0);
-                                for _ in 0..end.saturating_sub(start) {
+                                // 파일에는 `start` 다음에 **end개**의 값이 온다(끝은 start+end).
+                                let _start = self.read_int()?.max(0);
+                                for _ in 0..end {
                                     self.read_f32()?;
                                 }
                             }
                             if frame + 1 < frames {
+                                let _next_time = self.read_f32()?;
                                 self.read_curve(1)?;
                             }
                         }
@@ -845,11 +874,20 @@ impl<'a> Reader<'a> {
         let event_count = self.read_int()?.max(0);
         for _ in 0..event_count {
             self.read_f32()?;
-            self.read_int()?;
-            self.read_int()?;
+            let event_index = self.read_int()?;
+            self.read_i32()?;
             self.read_f32()?;
             if self.read_bool()? {
                 self.read_string()?;
+            }
+            if usize::try_from(event_index)
+                .ok()
+                .and_then(|index| event_audio.get(index))
+                .copied()
+                .unwrap_or(false)
+            {
+                self.read_f32()?;
+                self.read_f32()?;
             }
         }
 
@@ -971,6 +1009,136 @@ mod tests {
             animation.timelines.first(),
             Some(super::Timeline::Bone { .. })
         ));
+    }
+
+    fn push_string(out: &mut Vec<u8>, text: &str) {
+        out.push((text.len() + 1) as u8);
+        out.extend_from_slice(text.as_bytes());
+    }
+
+    fn push_f32(out: &mut Vec<u8>, value: f32) {
+        out.extend_from_slice(&value.to_bits().to_be_bytes());
+    }
+
+    /// 합성 4.1 바이너리: 변환 제약 1개(정의 12 float), 오디오 이벤트 1개, deform 타임라인 1개.
+    ///
+    /// 예전 판독기는 세 곳이 원본(spine-ts 4.1 `SkeletonBinary.ts`)과 달랐다.
+    /// * 변환 제약 정의에서 float를 11개만 읽어 4바이트씩 밀렸다.
+    /// * 이벤트 정의의 `intValue`를 가변 int로 읽었다(원본은 고정 4바이트).
+    /// * deform 타임라인이 (시각, 개수, 값, 커브) 순으로 읽어 프레임마다 3바이트씩 밀렸다.
+    fn advanced() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0_i32.to_be_bytes());
+        out.extend_from_slice(&0_i32.to_be_bytes());
+        out.push(7);
+        out.extend_from_slice(b"4.1.24");
+        for value in [0.0_f32, 0.0, 100.0, 100.0] {
+            push_f32(&mut out, value);
+        }
+        out.push(0); // nonessential
+        out.push(1); // strings
+        push_string(&mut out, "img");
+        out.push(1); // bones
+        push_string(&mut out, "root");
+        for value in [0.0_f32, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0] {
+            push_f32(&mut out, value);
+        }
+        out.push(0); // transform mode
+        out.push(0); // skinRequired
+        out.push(1); // slots
+        push_string(&mut out, "slot");
+        out.push(0); // bone
+        out.extend_from_slice(&0xffff_ffff_u32.to_be_bytes());
+        out.extend_from_slice(&0xffff_ffff_u32.to_be_bytes());
+        out.push(2); // attachment name ref
+        out.push(0); // blend
+        out.push(0); // ik count
+        // 변환 제약 1개 — 정의는 float 12개다.
+        out.push(1);
+        push_string(&mut out, "tf");
+        out.push(0); // order
+        out.push(0); // skinRequired
+        out.push(1); // bones
+        out.push(0);
+        out.push(0); // target
+        out.push(1); // local
+        out.push(1); // relative
+        for _ in 0..12 {
+            push_f32(&mut out, 1.0);
+        }
+        out.push(0); // path count
+        out.push(1); // default skin slot count
+        out.push(0); // slot 0
+        out.push(1); // attachments
+        out.push(0); // attachment name ref (null)
+        out.push(1); // name ref → "img"
+        out.push(0); // region
+        out.push(0); // path ref
+        for value in [0.0_f32, 0.0, 0.0, 1.0, 1.0, 32.0, 16.0] {
+            push_f32(&mut out, value);
+        }
+        out.extend_from_slice(&0xffff_ffff_u32.to_be_bytes());
+        out.push(0); // sequence
+        out.push(0); // named skins
+        // 오디오가 있는 이벤트 1개.
+        out.push(1);
+        out.push(1); // 이벤트 이름 stringRef → "img"
+        out.extend_from_slice(&7_i32.to_be_bytes()); // intValue(고정 4바이트)
+        push_f32(&mut out, 0.5);
+        out.push(0); // stringValue null
+        push_string(&mut out, "hit.wav");
+        push_f32(&mut out, 0.8); // volume
+        push_f32(&mut out, 0.1); // balance
+        // 애니메이션 1개.
+        out.push(1);
+        push_string(&mut out, "idle");
+        out.push(0); // timeline count
+        out.push(0); // slot timelines
+        out.push(0); // bone timelines
+        out.push(0); // ik timelines
+        out.push(0); // transform timelines
+        out.push(0); // path timelines
+        // deform 타임라인 1개.
+        out.push(1);
+        out.push(0); // skin index
+        out.push(1); // slots
+        out.push(0); // slot index
+        out.push(1); // attachments
+        out.push(1); // attachment name ref → "img"
+        out.push(0); // kind = ATTACHMENT_DEFORM
+        out.push(2); // frame count
+        out.push(1); // bezier count
+        push_f32(&mut out, 0.0); // 첫 키 시각
+        out.push(1); // end
+        out.push(0); // start
+        push_f32(&mut out, 768.0); // 값(첫 바이트 0x44 — 예전 판독기는 이걸 end로 읽는다)
+        push_f32(&mut out, 1.0); // 둘째 키 시각
+        out.push(2); // 첫 키의 커브(베지어)
+        for value in [0.25_f32, 0.25, 0.75, 0.75] {
+            push_f32(&mut out, value);
+        }
+        out.push(0); // 둘째 키: end 0 (변형 없음)
+        out.push(0); // draw order
+        // 이벤트 타임라인 1개 — 정의에 오디오가 있으므로 volume·balance를 더 읽는다.
+        out.push(1);
+        push_f32(&mut out, 0.5); // 시각
+        out.push(0); // event index
+        out.extend_from_slice(&3_i32.to_be_bytes()); // intValue
+        push_f32(&mut out, 0.25);
+        out.push(0); // stringValue 없음
+        push_f32(&mut out, 0.8);
+        push_f32(&mut out, 0.1);
+        out
+    }
+
+    #[test]
+    fn reads_transform_deform_and_event_binary() {
+        let bytes = advanced();
+        let data = read(&bytes).expect("binary");
+        assert_eq!(data.version, "4.1.24");
+        assert!(data.warnings.is_empty(), "남은 바이트: {:?}", data.warnings);
+        assert_eq!(data.animations.len(), 1);
+        assert!(data.animations.contains_key("idle"));
     }
 
     #[test]
