@@ -1174,8 +1174,12 @@ mod tests {
             Atlas::parse("img.png\nsize:16,16\nimg\nbounds:0,0,8,8\n").expect("atlas"),
         );
         let pose = asset.pose(Some("move"), 0.5, None);
-        let center_y =
-            pose.quads[0].corners.iter().map(|corner| corner[1]).sum::<f32>() / 4.0;
+        let center_y = pose.quads[0]
+            .corners
+            .iter()
+            .map(|corner| corner[1])
+            .sum::<f32>()
+            / 4.0;
         // y는 셋업 값 7을 유지해야 한다(예전에는 0으로 덮였다).
         assert!((center_y - 7.0).abs() < 0.5, "center_y={center_y}");
     }
