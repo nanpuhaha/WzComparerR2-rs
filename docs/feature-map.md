@@ -349,20 +349,20 @@ wcr-app/src/
 
 | ID | 기능 | 근거 | Rust | 난이도 | 주의 |
 |---|---|---|---|---|---|
-| MAP-01 | 씬 그래프/레이어 | `MapScene.cs`, `SceneNode.cs`, `Patches2/*` | `wcr-render::map` + `wcr-core::map` | L | back/layer0-7/fly/top/front/effect. **구현(12-04)**: 컨테이너 순서(뒤 배경 → 층별 obj→tile → 앞 배경)를 그대로. 남음: fly/top/effect 노드 |
-| MAP-02 | 맵 데이터 로딩 | `MapData.cs`(1,780) | `wcr-core::map` | XL | obj/tile/back/foothold/portal/reactor/life. **구현(12-04, ADR 0015)**: info·miniMap·back·8개 층·foothold·life·portal·ladderRope. `no`(정수/문자열)·`life/id`(문자열) 혼재 처리. 남음: reactor/particle/light/effect |
-| MAP-03 | 렌더 파이프라인 | `FrmMapRender2.SceneRendering.cs`, `MsSpriteRenderer.cs`, `MeshBatcher.cs` | `wcr-render::map` | XL | 배치/아틀라스/정렬. **구현(12-04)**: CPU RGBA8 합성(시차·스크롤·타일·알파), `GetMeshBack` 식 그대로. 남음: wgpu 배치·아틀라스·가산 혼합·애니메이션 |
-| MAP-04 | 카메라/줌/해상도 | `Camera.cs`, `MapRenderTimer.cs` | `wcr-render::map` | M | 정수 스케일. **구현(12-04)**: 중심·배율·뷰포트 분리, 커서 고정 줌, 월드 경계 고정, `fit_all`. 남음: `1.1^ZoomLevel` 단계·screenMode 적응 |
+| MAP-01 | 씬 그래프/레이어 | `MapScene.cs`, `SceneNode.cs`, `Patches2/*` | `wcr-render::map` + `wcr-core::map` | L | back/layer0-7/fly/top/front/effect. **구현(12-04)**: 컨테이너 순서(뒤 배경 → 층별 obj→tile → 앞 배경)를 그대로. 남음: fly/top/effect 노드. **Slice 2~4(12-05)**: 층 안 `Obj→Reactor→Tile`, `Fly`·`Effect`, 배경 스파인(`ani=2`)을 같은 패스에서 그린다. |
+| MAP-02 | 맵 데이터 로딩 | `MapData.cs`(1,780) | `wcr-core::map` | XL | obj/tile/back/foothold/portal/reactor/life. **구현(12-04, ADR 0015)**: info·miniMap·back·8개 층·foothold·life·portal·ladderRope. `no`(정수/문자열)·`life/id`(문자열) 혼재 처리. 남음: reactor/particle/light/effect. **Slice 2~4(12-05)**: reactor·particle·light 판독, `ObjMotion`(moveType/moveNode), `Graph.img`·`AreaCode.img`(`map::graph`), `info/link` 후보 4종. |
+| MAP-03 | 렌더 파이프라인 | `FrmMapRender2.SceneRendering.cs`, `MsSpriteRenderer.cs`, `MeshBatcher.cs` | `wcr-render::map` | XL | 배치/아틀라스/정렬. **구현(12-04)**: CPU RGBA8 합성(시차·스크롤·타일·알파), `GetMeshBack` 식 그대로. 남음: wgpu 배치·아틀라스·가산 혼합·애니메이션. **Slice 2~4(12-05)**: `SpriteSequence`(delay·a0→a1 보간)·가산 혼합·`ObjMotion` 보정·`screenMode`(1024×768)·CPU 라이트맵/물 오버레이. wgpu 배치·아틀라스는 남음. |
+| MAP-04 | 카메라/줌/해상도 | `Camera.cs`, `MapRenderTimer.cs` | `wcr-render::map` | M | 정수 스케일. **구현(12-04)**: 중심·배율·뷰포트 분리, 커서 고정 줌, 월드 경계 고정, `fit_all`. 남음: `1.1^ZoomLevel` 단계·screenMode 적응. **Slice 2(12-05)**: 해상도 프리셋(창 크기·800×600·1024×768)을 `screenMode` 판정에 쓴다. |
 | MAP-05 | 조명/물 셰이더 | `LightRenderer.cs`, `Effects/ShaderMaterials.cs`, `Native/*` | `map::light` + `shader::*` | XL | DXBC 23종 재작성. **구현(12-05)**: 23종 이름·`light`/`waterBack`/`waterFront` 파라미터 표·WGSL 원문·CPU 라이트맵/물. 정본 `docs/shader-params.md` |
-| MAP-06 | 파티클 | `Particles/*`(14) | `map::particle` | L | desc1/3, 블렌드, 컴퓨트. **구현(12-05)**: data_type 0/1/2/3 판독·파라미터 표본·결정적 CPU 시뮬레이션·회전/가산 그리기. compute 연산·트레일은 남음 |
-| MAP-07 | 지형/이동/충돌 | `FootholdManager.cs`, seotbeo `BehaviorController.cs` | `map::foothold, mob_ai` | XL | 발판 그룹, 점프/비행 |
+| MAP-06 | 파티클 | `Particles/*`(14) | `map::particle` | L | desc1/3, 블렌드, 컴퓨트. **구현(12-05)**: data_type 0/1/2/3 판독·파라미터 표본·결정적 CPU 시뮬레이션·회전/가산 그리기. compute 연산·트레일은 남음. **Slice 4(12-05)**: `Particles/*` data_type 0~3 판독·`ParticleParameter` 표본·xorshift64 시드 결정적 시뮬레이션(상한 4096/이미터). PR #12에서 비유한 rate·복수 배치·`startHidden`·분산 고정. |
+| MAP-07 | 지형/이동/충돌 | `FootholdManager.cs`, seotbeo `BehaviorController.cs` | `map::foothold, mob_ai` | XL | 발판 그룹, 점프/비행. **Slice 3(12-05)**: `FootholdGraph`(그룹·prev/next·경사·투영)와 `LifeController`(걷기 2.5±2초·경계 이동·중력·착지·점프·`rx0/rx1`), `LadderRide`. 플레이어 아바타 물리·추격/비행 타겟은 남음. |
 | MAP-08 | 포탈/웨이월드맵 텔레포트 | `UI/UITeleport.cs`, `UI/UIWorldMap*.cs` | `ui::worldmap` | L | Graph.img 스크립트 연동. **구현(12-05)**: `WorldMap/*.img` 판독·월드맵 탭·스팟 클릭 텔레포트·포탈 버튼. QuestLimit/스크립트 조건은 남음 |
-| MAP-09 | 미니맵 | `UI/UIMiniMap.cs`, `UIMinimap2.cs`, `UIMiniMap3.cs` | `ui::minimap` | L | 축척/마스크 |
+| MAP-09 | 미니맵 | `UI/UIMiniMap.cs`, `UIMinimap2.cs`, `UIMiniMap3.cs` | `ui::minimap` | L | 축척/마스크. **Slice 2(12-05)**: `render_minimap`(width/height/center·`_outlink` 캔버스 합성 + 카메라 사각형 오버레이), 탭 토글. `canvasN`·포탈/NPC 아이콘·마스크는 남음. |
 | MAP-10 | 인게임 UI(채팅/툴팁/옵션/댄마쿠) | `UI/UIChatBox.cs`, `Tooltip2.cs`, `UIOptions.cs`, `UIDanmaku.cs`; 채팅 명령은 `FrmMapRender2.cs` 스위치(`/summon`, `/spine`, `/skill`, `/minimap`, `/map`, `/scene`, `/back`, `/date`, `/history`, `/home`, `/multibgm`, `/quest`, `/questex`, `/ani`, `/help`) + `CommandParser.cs`(옵션) | `ui::*` (egui) | XL | EmptyKeys 대체, 명령어는 기능 ID와 1:1 매핑. **구현(12-05)**: egui 채팅·옵션·단축키(명령 7종)·포탈 툴팁. 댄마쿠·명령 15종 전부는 남음 |
 | MAP-11 | 오디오/BGM/효과음 | `Music.cs`, `FrmMapRender2` 사운드 캐시 | `wcr-render::audio` | M | Bass 대체 **완료**(ADR 0011): `symphonia`(순수 Rust)로 MP3→f32 PCM, `cpal`로 장치 출력. 채널·샘플레이트는 선형 보간으로 장치에 맞추고, 희소하게 추가한 의존성 경계는 `xtask verify-arch`가 강제. 장치가 없으면 `NullBackend` 무음 폴백. 샘플 캐시·BGM 크로스페이드·핫플러그 재열기는 다음 단계 |
-| MAP-12 | 스파인 오브젝트/선택기 | `Animation/*`, `UI/UISpineSelector.cs` | `map::spine` | L | v2/v4. **구현(12-05)**: JSON 2.x/4.x·바이너리 4.x·애틀러스·타임라인 포즈·선택기. 2.x 바이너리·IK/deform은 남음 |
-| MAP-13 | 스킬 프리뷰/드래그 아이템 | `Patches2/SkillItem.cs`, `Draggable*.cs` | `map::patches` | M | 가이드/스냅 |
-| MAP-14 | 캡처(스크린샷/녹화) | `Patches2/CaptureRectItem.cs`, `FrmCaptureAniOptions` | `capture.rs` | M | GIF/APNG 연동 |
+| MAP-12 | 스파인 오브젝트/선택기 | `Animation/*`, `UI/UISpineSelector.cs` | `map::spine` | L | v2/v4. **구현(12-05)**: JSON 2.x/4.x·바이너리 4.x·애틀러스·타임라인 포즈·선택기. 2.x 바이너리·IK/deform은 남음. **Slice 2~4(12-05)**: `anim::spine` 런타임(JSON 2.x/4.x·바이너리 4.1·애틀러스·rotate/attachment/color/drawOrder)과 탭 선택기. PR #12에서 4.0/4.2 거부·스킨 키·ALPHA/RGB·drawOrder·TransformMode를 고쳤다. IK/deform/2.x 바이너리는 남음. |
+| MAP-13 | 스킬 프리뷰/드래그 아이템 | `Patches2/SkillItem.cs`, `Draggable*.cs` | `map::patches` | M | 가이드/스냅. **Slice 3(12-05)**: `MapViewOptions::previews`(월드 좌표 배치·끌기·지우기·통계). 스킬 ID→이펙트 경로 자동 해석은 남음. |
+| MAP-14 | 캡처(스크린샷/녹화) | `Patches2/CaptureRectItem.cs`, `FrmCaptureAniOptions` | `capture.rs` | M | GIF/APNG 연동. **Slice 3(12-05)**: 전체 맵 PNG(2048 블록 합성, 16M 픽셀 초과 시 비율 축소, 불투명 검정 배경), `parallax_center` 고정으로 이음매 제거. 녹화(APNG/GIF/MP4)는 EXP-03. |
 
 ### E. Avatar·애니메이션
 
@@ -382,7 +382,7 @@ wcr-app/src/
 
 | ID | 기능 | 근거 | Rust | 난이도 | 주의 |
 |---|---|---|---|---|---|
-| APP-01 | 데스크톱 셸(트리/탭/미리보기/상태바) | `MainForm*.cs`(수천 줄), `PictureBoxEx.cs`, `HistoryList.cs` | `wcr-app::{document,path,tabs,app}` | XL | DotNetBar → `egui_dock`. 1차 슬라이스(12-03): 문서 열기(WZ·폴더·MS)·경로 기반 트리·캔버스/사운드/UOL 미리보기(ADR 0007). 2차 슬라이스(12-03): 파일/폴더 대화상자·최근 문서·창/패널 상태 저장(ADR 0008), PNG 내보내기(ADR 0009), 사운드 재생 엔진(ADR 0010). 3차(12-04): 거대 트리 가상화(`tree::VisibleTree`+`show_rows`)·이미지 LRU·이미지 내부 검색 탭(SRCH-02). 아직: 툴팁/CharaSim 탭 |
+| APP-01 | 데스크톱 셸(트리/탭/미리보기/상태바) | `MainForm*.cs`(수천 줄), `PictureBoxEx.cs`, `HistoryList.cs` | `wcr-app::{document,path,tabs,app}` | XL | DotNetBar → `egui_dock`. 1차 슬라이스(12-03): 문서 열기(WZ·폴더·MS)·경로 기반 트리·캔버스/사운드/UOL 미리보기(ADR 0007). 2차 슬라이스(12-03): 파일/폴더 대화상자·최근 문서·창/패널 상태 저장(ADR 0008), PNG 내보내기(ADR 0009), 사운드 재생 엔진(ADR 0010). 3차(12-04): 거대 트리 가상화(`tree::VisibleTree`+`show_rows`)·이미지 LRU·이미지 내부 검색 탭(SRCH-02). 아직: 툴팁/CharaSim 탭. 3차(12-04) 이후: 이미지 LRU·검색 탭, MapRender·CharaSim·EasyComparer·Catalog·Batch·WorldMap 탭, `open_path` 원자 교체(이전 문서 상태·캐시 전부 초기화, 고정 해제 시 상한까지 축출). 남은 것: 툴팁 탭(원본 `Tooltip2.cs`). |
 | APP-02 | 옵션/설정 저장 | `Config/*`(ConfigManager, 섹션 속성), `WcR2Config.cs` | `wcr-app::settings` + `dialog` | M | 원본 INI는 리플렉션 기반이라 1:1 대응 없음 → `key=value` 텍스트로 자체 구현(ADR 0008). `rfd` 대신 **앱 안 대화상자**(.wz/.ms 필터·폴더 모드·경로 입력)로 CI/헤드리스에서 클릭 검증. 패널 비율은 `DockState` 직렬화 대신 분할 `fraction`을 읽어 복원. 저장은 임시 파일→rename, 깨진 줄은 항목별 기본값 |
 | APP-03 | 이미지 처리 옵션(배경/알파/모자이크) | `Config/ImageHandlerConfig.cs`, `MosaicInfo.cs`, `FrmQuickViewSetting` | `render::paint` | M | |
 | APP-04 | 플러그인 호스트 | `PluginBase/*`, `PluginLoadContext.cs` | `app::plugin` | M | Rust에선 WASM/dylib |
