@@ -408,11 +408,11 @@ pub struct Life {
     /// `mobTime` — 리스폰 주기(ms).
     pub mob_time: i32,
     /// `cy`.
-    pub cy: i32,
+    pub cy: Option<i32>,
     /// `rx0` — 이동 범위 왼쪽.
-    pub rx0: i32,
+    pub rx0: Option<i32>,
     /// `rx1` — 이동 범위 오른쪽.
-    pub rx1: i32,
+    pub rx1: Option<i32>,
 }
 
 impl Life {
@@ -434,9 +434,9 @@ impl Life {
             hide: flag_of(node.find("hide")),
             flip: flag_of(node.find("f")),
             mob_time: int_of(node.find("mobTime")).unwrap_or(0),
-            cy: int_of(node.find("cy")).unwrap_or(0),
-            rx0: int_of(node.find("rx0")).unwrap_or(0),
-            rx1: int_of(node.find("rx1")).unwrap_or(0),
+            cy: int_of(node.find("cy")),
+            rx0: int_of(node.find("rx0")),
+            rx1: int_of(node.find("rx1")),
         }
     }
     /// 스프라이트 키(`Mob|Npc/<id>.img/stand/0`).
@@ -792,11 +792,22 @@ mod tests {
         assert_eq!(life.kind, LifeKind::Npc);
         assert_eq!(life.id, 9_010_000);
         assert_eq!(life.foothold, 44);
+        assert_eq!(life.cy, None);
+        assert_eq!(life.rx0, None);
+        assert_eq!(life.rx1, None);
         assert_eq!(life.kind.label(), "NPC");
         assert_eq!(
             life.sprite_key().as_deref(),
             Some("Npc/9010000.img/stand/0")
         );
+
+        npc.push(WzNode::int("cy", 0));
+        npc.push(WzNode::int("rx0", 0));
+        npc.push(WzNode::int("rx1", 0));
+        let zero_coords = Life::from_node(&npc, 0);
+        assert_eq!(zero_coords.cy, Some(0));
+        assert_eq!(zero_coords.rx0, Some(0));
+        assert_eq!(zero_coords.rx1, Some(0));
     }
 
     #[test]
