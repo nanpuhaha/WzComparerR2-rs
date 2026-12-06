@@ -38,6 +38,8 @@ pub mod graph;
 pub mod items;
 pub mod life_ai;
 pub mod minimap;
+pub mod particle;
+pub mod worldmap;
 
 use wcr_wz::{WzImage, WzNode, WzValue};
 
@@ -50,6 +52,8 @@ pub use graph::{PortalGraph, area_code_of, area_codes, area_name, graph_portals}
 pub use items::{Back, Obj, ObjMotion, ObjMoveNode, Tile, TileMode};
 pub use life_ai::{LifeAnimation, LifeController, LifeMotion, LifePose, LifeSimulation};
 pub use minimap::{MiniMapInfo, SpriteRef};
+pub use particle::{ParticleDesc, ParticleInstance, ParticleSystem};
+pub use worldmap::{WorldMapImage, WorldMapLink, WorldMapSpot};
 
 use crate::chara::value::{read_int, value_text};
 

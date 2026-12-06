@@ -9,6 +9,7 @@ pub mod maprender;
 pub mod properties;
 pub mod search;
 pub mod viewer;
+pub mod worldmap;
 pub mod wz_tree;
 
 use egui::{Id, Ui, WidgetText};
@@ -27,6 +28,8 @@ pub enum Tab {
     CharaSim,
     /// 중앙: 맵 미리보기(MAP-01~04).
     MapRender,
+    /// 중앙: 월드맵 뷰어/텔레포트(MAP-08).
+    WorldMap,
     /// 중앙: EasyComparer 차이 비교(CHR-11).
     EasyCompare,
     /// 우측 하단: 문자열 사전 카탈로그(Slice 3).
@@ -50,6 +53,7 @@ impl Tab {
             Self::Viewer => "뷰어",
             Self::CharaSim => "CharaSim",
             Self::MapRender => "MapRender",
+            Self::WorldMap => "월드맵",
             Self::EasyCompare => "EasyComparer",
             Self::Catalog => "카탈로그",
             Self::Batch => "일괄 내보내기",
@@ -84,6 +88,7 @@ impl TabViewer for WcrTabViewer<'_> {
             Tab::Viewer => viewer::show(ui, self.state),
             Tab::CharaSim => charasim::show(ui, self.state),
             Tab::MapRender => maprender::show(ui, self.state),
+            Tab::WorldMap => worldmap::show(ui, self.state),
             Tab::EasyCompare => easycompare::show(ui, self.state),
             Tab::Catalog => catalog::show(ui, self.state),
             Tab::Batch => batch::show(ui, self.state),

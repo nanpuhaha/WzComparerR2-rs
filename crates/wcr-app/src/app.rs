@@ -341,6 +341,13 @@ impl WcrApp {
                 },
             );
 
+        // 텔레포트 등이 요청한 탭으로 옮긴다.
+        if let Some(tab) = self.state.pending_tab.take()
+            && let Some((node, index)) = self.dock.main_surface().find_tab(&tab)
+        {
+            let _ = self.dock.main_surface_mut().set_active_tab(node, index);
+        }
+
         // 분할 바를 놓았을 때만 패널 비율을 저장한다(매 프레임 쓰지 않는다).
         if ui.input(|input| input.pointer.any_released()) {
             let fractions = capture_layout(&self.dock);
@@ -471,6 +478,7 @@ pub fn default_layout_with(fractions: LayoutFractions) -> DockState<Tab> {
         Tab::CharaSim,
         Tab::EasyCompare,
         Tab::MapRender,
+        Tab::WorldMap,
     ]);
 
     let surface = dock.main_surface_mut();

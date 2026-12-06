@@ -202,7 +202,11 @@ impl Back {
         match self.ani {
             0 => Some("back".to_owned()),
             1 => Some("ani".to_owned()),
-            2 => Some(format!("spine{}", self.spine_no?)),
+            2 => Some(match self.spine_no {
+                Some(number) => format!("spine{number}"),
+                // `spineNo`가 없는 배경은 폴더 이름이 `spine`이다(원본 `$"spine{null}"` = "spine").
+                None => "spine".to_owned(),
+            }),
             _ => None,
         }
     }

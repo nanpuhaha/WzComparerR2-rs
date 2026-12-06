@@ -41,9 +41,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::TextureHandle;
+use wcr_core::anim::spine::{Atlas, BlendMode, SkeletonData, SpineAsset, binary};
 use wcr_core::map::{
-    LifeSimulation, MapData, ObjMotion, Portal, PortalGraph, SpriteRef, area_codes, area_name,
-    graph_portals,
+    LifeSimulation, MapData, ObjMotion, ParticleDesc, ParticleSystem, Portal, PortalGraph,
+    SpriteRef, area_codes, area_name, graph_portals,
 };
 use wcr_render::map::{
     DEFAULT_FRAME_DELAY, MapCamera, MapViewOptions, MapViewStats, MinimapOptions, PreviewPlacement,
@@ -229,6 +230,40 @@ pub struct PlacedPreview {
     pub flip: bool,
 }
 
+/// 파티클 시스템 하나(맵 배치 단위).
+#[derive(Debug)]
+pub struct ParticleRuntime {
+    /// 배치 이름(진단).
+    pub name: String,
+    /// 설명이 들어 있던 이미지(`_inlink` 기준).
+    pub base: String,
+    /// 시뮬레이션.
+    pub system: ParticleSystem,
+    /// 시드(초기화에 다시 쓴다).
+    pub seed: u64,
+    /// 배치(월드 x, y, 시작 숨김).
+    pub placements: Vec<(f32, f32, bool)>,
+}
+
+/// 스파인 배경 하나(MAP-12).
+#[derive(Debug)]
+pub struct SpineRuntime {
+    /// 화면에 보여 줄 이름(배경 세트/번호).
+    pub label: String,
+    /// 스켈레톤 노드 키(`Map/Back/<세트>.img/spineN/<no>`).
+    pub key: String,
+    /// 스켈레톤·애틀러스.
+    pub asset: SpineAsset,
+    /// 배치 좌표.
+    pub x: i32,
+    /// 배치 좌표.
+    pub y: i32,
+    /// 좌우 뒤집기.
+    pub flip: bool,
+    /// 고른 애니메이션.
+    pub animation: Option<String>,
+}
+
 /// MapRender 탭 상태.
 #[derive(Debug)]
 pub struct MapRenderState {
@@ -258,6 +293,8 @@ pub struct MapRenderState {
     pub portal_hints: Vec<String>,
     /// 커서가 가리키는 포탈 index.
     pub hovered_portal: Option<usize>,
+    /// 캔버스에서 눌러 고정한 포탈(버튼으로 이동할 때 쓴다 — 호버를 벗어나도 유지된다).
+    pub selected_portal: Option<usize>,
     /// 미니맵 캔버스(해석 캐시, 없으면 배경만).
     minimap_canvas: Option<Arc<RasterImage>>,
     /// 지역 이름(`AreaCode.img`, 툴팁 보조).
@@ -294,6 +331,28 @@ pub struct MapRenderState {
     pub preview_armed: bool,
     /// 마지막 전체 맵 캡처 경로.
     pub last_full_png: Option<PathBuf>,
+    /// 파티클 시스템들(MAP-06).
+    pub particle_systems: Vec<ParticleRuntime>,
+    /// 스파인 배경·오브젝트(MAP-12).
+    pub spine_items: Vec<SpineRuntime>,
+    /// `Graph.img` 포탈 연결(포탈 번호→목적지, MAP-08).
+    pub graph: Vec<PortalGraph>,
+    /// 고른 스파인(선택기).
+    pub selected_spine: usize,
+    /// 라이트맵(MAP-05)을 켤지.
+    pub lightmap_enabled: bool,
+    /// 물 오버레이(MAP-05)를 켤지.
+    pub water_enabled: bool,
+    /// 채팅 로그(MAP-10).
+    pub chat: Vec<String>,
+    /// 채팅 입력.
+    pub chat_input: String,
+    /// 채팅 상자를 볼지.
+    pub show_chat: bool,
+    /// 단축키 안내를 볼지.
+    pub show_hotkeys: bool,
+    /// 옵션 창을 볼지.
+    pub show_options: bool,
 }
 
 impl Default for MapRenderState {
@@ -312,6 +371,7 @@ impl Default for MapRenderState {
             minimap_key: None,
             portal_hints: Vec::new(),
             hovered_portal: None,
+            selected_portal: None,
             minimap_canvas: None,
             areas: Vec::new(),
             map_names: HashMap::new(),
@@ -330,6 +390,17 @@ impl Default for MapRenderState {
             preview_drag: None,
             preview_armed: false,
             last_full_png: None,
+            particle_systems: Vec::new(),
+            spine_items: Vec::new(),
+            graph: Vec::new(),
+            selected_spine: 0,
+            lightmap_enabled: false,
+            water_enabled: false,
+            chat: Vec::new(),
+            chat_input: String::new(),
+            show_chat: true,
+            show_hotkeys: false,
+            show_options: false,
         }
     }
 }
@@ -362,6 +433,7 @@ impl MapRenderState {
         self.minimap_canvas = None;
         self.portal_hints.clear();
         self.hovered_portal = None;
+        self.selected_portal = None;
         self.areas.clear();
         self.map_names.clear();
         self.cache.clear();
@@ -372,7 +444,10 @@ impl MapRenderState {
         self.placed_previews.clear();
         self.preview_drag = None;
         self.preview_armed = false;
-        self.last_full_png = None;
+        self.particle_systems.clear();
+        self.spine_items.clear();
+        self.graph.clear();
+        self.selected_spine = 0;
         self.dirty = true;
     }
 
@@ -392,13 +467,285 @@ impl MapRenderState {
             return;
         }
         self.options.time_ms = (self.options.time_ms.saturating_add(delta)) % ANIMATION_WRAP_MS;
+        let dt = delta as f32 / 1000.0;
+        for particle in &mut self.particle_systems {
+            particle.system.step(dt);
+        }
         self.dirty = true;
     }
 
-    /// 애니메이션 시각을 0으로 되돌린다.
+    /// 애니메이션 시각을 0으로 되돌린다(파티클도 처음부터).
     pub fn reset_animation(&mut self) {
         self.options.time_ms = 0;
+        for particle in &mut self.particle_systems {
+            let desc = particle.system.desc().clone();
+            let mut system = ParticleSystem::new(desc, particle.seed);
+            for (x, y, hidden) in &particle.placements {
+                system.add_placement(*x, *y, *hidden);
+            }
+            particle.system = system;
+        }
         self.dirty = true;
+    }
+
+    /// 맵의 파티클·스파인 자원을 읽는다(그림 해석 전, 노드만).
+    fn load_effects(&mut self, document: &Document, data: &MapData) {
+        let base_image = self.base_image.clone();
+        self.particle_systems.clear();
+        let mut seed = 0x5eed_u64;
+        for (particle_index, particle) in data.particles.iter().enumerate() {
+            for (placement_index, placement) in particle.placements.iter().enumerate() {
+                let path = placement
+                    .path
+                    .as_deref()
+                    .or(particle.path.as_deref())
+                    .map(|path| path.replace('\\', "/"));
+                let key = path
+                    .as_ref()
+                    .map(|path| format!("{path}/{}", particle.name))
+                    .unwrap_or_else(|| format!("Effect/particle.img/{}", particle.name));
+                let primary = with_resolved_node(document, &base_image, &key, |_image, node| {
+                    ParticleDesc::from_node(node).ok()
+                })
+                .flatten();
+                // 본문이 없으면 `Effect/particle.img`로 물러난다. 이때 실제로 연 키를
+                // `base`에 남겨야 그림(`SpriteRef::Inlink`)이 같은 이미지 안에서 풀린다.
+                let fallback = format!("Effect/particle.img/{}", particle.name);
+                let resolved = match primary {
+                    Some(desc) => Some((key, desc)),
+                    None => with_resolved_node(document, &base_image, &fallback, |_image, node| {
+                        ParticleDesc::from_node(node).ok()
+                    })
+                    .flatten()
+                    .map(|desc| (fallback, desc)),
+                };
+                let Some((base, desc)) = resolved else {
+                    continue;
+                };
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let mut system = ParticleSystem::new(desc, seed);
+                system.add_placement(
+                    placement.x as f32,
+                    placement.y as f32,
+                    placement.start_hidden,
+                );
+                self.particle_systems.push(ParticleRuntime {
+                    name: format!("{}/{placement_index}", particle.name),
+                    base,
+                    system,
+                    seed,
+                    placements: vec![(
+                        placement.x as f32,
+                        placement.y as f32,
+                        placement.start_hidden,
+                    )],
+                });
+            }
+            let _ = particle_index;
+        }
+        self.spine_items.clear();
+        for back in &data.backs {
+            if back.ani != 2 {
+                continue;
+            }
+            let Some(key) = back.sprite_key() else {
+                continue;
+            };
+            let loaded = with_resolved_node(document, &base_image, &key, |image, node| {
+                let spine_name = match node.find("spine").map(|node| &node.value) {
+                    Some(WzValue::String(name)) => name.clone(),
+                    _ => return None,
+                };
+                let atlas_text = match node
+                    .find(&format!("{spine_name}.atlas"))
+                    .map(|node| &node.value)
+                {
+                    Some(WzValue::String(text)) => text.clone(),
+                    _ => return None,
+                };
+                if let Some(WzValue::String(text)) = node
+                    .find(&format!("{spine_name}.json"))
+                    .map(|node| &node.value)
+                {
+                    return SkeletonData::from_json(text)
+                        .ok()
+                        .map(|data| (atlas_text, data));
+                }
+                let raw = match node
+                    .find(&format!("{spine_name}.skel"))
+                    .map(|node| &node.value)
+                {
+                    Some(WzValue::RawData(raw)) => *raw,
+                    _ => return None,
+                };
+                let bytes = image.raw_data_bytes(&raw).ok()?;
+                binary::read(&bytes).ok().map(|data| (atlas_text, data))
+            })
+            .flatten();
+            let Some((atlas_text, data)) = loaded else {
+                continue;
+            };
+            let Ok(atlas) = Atlas::parse(&atlas_text) else {
+                continue;
+            };
+            let animation = back
+                .spine_ani
+                .clone()
+                .filter(|name| data.animations.contains_key(name))
+                .or_else(|| data.animation_names().first().cloned());
+            self.spine_items.push(SpineRuntime {
+                label: format!(
+                    "{}/{}",
+                    back.set.as_deref().unwrap_or("-"),
+                    back.no.as_deref().unwrap_or("-")
+                ),
+                key,
+                asset: SpineAsset::new(data, atlas),
+                x: back.x,
+                y: back.y,
+                flip: back.flip,
+                animation,
+            });
+        }
+        // 오브젝트 스파인(원본 `PreloadResource(ObjItem)` + `InnerLoadAnimationData`).
+        for layer in &data.layers {
+            for object in &layer.objects {
+                if object.hide || object.light {
+                    continue;
+                }
+                let Some(key) = object.sprite_key() else {
+                    continue;
+                };
+                let loaded = with_resolved_node(document, &base_image, &key, |image, node| {
+                    let spine_name = match node.find("spine").map(|node| &node.value) {
+                        Some(WzValue::String(name)) => name.clone(),
+                        _ => return None,
+                    };
+                    let atlas_text = match node
+                        .find(&format!("{spine_name}.atlas"))
+                        .map(|node| &node.value)
+                    {
+                        Some(WzValue::String(text)) => text.clone(),
+                        _ => return None,
+                    };
+                    if let Some(WzValue::String(text)) = node
+                        .find(&format!("{spine_name}.json"))
+                        .map(|node| &node.value)
+                    {
+                        return SkeletonData::from_json(text)
+                            .ok()
+                            .map(|data| (atlas_text, data));
+                    }
+                    let raw = match node
+                        .find(&format!("{spine_name}.skel"))
+                        .map(|node| &node.value)
+                    {
+                        Some(WzValue::RawData(raw)) => *raw,
+                        _ => return None,
+                    };
+                    let bytes = image.raw_data_bytes(&raw).ok()?;
+                    binary::read(&bytes).ok().map(|data| (atlas_text, data))
+                })
+                .flatten();
+                let Some((atlas_text, data)) = loaded else {
+                    continue;
+                };
+                let Ok(atlas) = Atlas::parse(&atlas_text) else {
+                    continue;
+                };
+                let animation = object
+                    .spine_ani
+                    .clone()
+                    .filter(|name| data.animations.contains_key(name))
+                    .or_else(|| data.animation_names().first().cloned());
+                self.spine_items.push(SpineRuntime {
+                    label: format!("오브젝트 {}/{}", object.set.as_deref().unwrap_or("-"), key),
+                    key,
+                    asset: SpineAsset::new(data, atlas),
+                    x: object.x,
+                    y: object.y,
+                    flip: object.flip,
+                    animation,
+                });
+            }
+        }
+        if self.selected_spine >= self.spine_items.len() {
+            self.selected_spine = 0;
+        }
+        self.chat.push(format!(
+            "파티클 {}개 시스템 · 스파인 배경 {}개",
+            self.particle_systems.len(),
+            self.spine_items.len()
+        ));
+        // 채팅은 최근 200줄만 남긴다(명령 경로와 같은 상한).
+        if self.chat.len() > 200 {
+            let overflow = self.chat.len() - 200;
+            self.chat.drain(0..overflow);
+        }
+    }
+
+    /// 파티클 그림 목록(렌더 입력).
+    #[must_use]
+    pub fn particle_draws(&self) -> Vec<wcr_render::map::ParticleDraw> {
+        let mut out = Vec::new();
+        for particle in &self.particle_systems {
+            for instance in particle.system.particles() {
+                let key = sprite_key(&particle.base, &instance.texture);
+                out.push(wcr_render::map::ParticleDraw {
+                    key,
+                    x: instance.x,
+                    y: instance.y,
+                    size: instance.size,
+                    scale: instance.scale,
+                    rotation: instance.rotation,
+                    color: instance.color,
+                    additive: instance.additive,
+                });
+            }
+        }
+        out
+    }
+
+    /// 스파인 사각형 목록(렌더 입력).
+    #[must_use]
+    pub fn spine_draws(&self) -> Vec<wcr_render::map::SpineDraw> {
+        let mut out = Vec::new();
+        let time = self.options.time_ms as f32 / 1000.0;
+        for item in &self.spine_items {
+            let pose = item
+                .asset
+                .pose(item.animation.as_deref(), time, Some("default"));
+            for quad in pose.quads {
+                // `f = 1` 배치는 좌우 뒤집기다 — 배치 x를 축으로 `x' = 2x - x`로 반전한다.
+                let center = item.x as f32;
+                let mut corners = quad
+                    .corners
+                    .map(|corner| [corner[0] + center, corner[1] + item.y as f32]);
+                if item.flip {
+                    // 기하만 배치 x 기준으로 반전한다 — 같은 UV를 그대로 두므로 그림도 거울이 된다.
+                    for corner in &mut corners {
+                        corner[0] = 2.0 * center - corner[0];
+                    }
+                }
+                out.push(wcr_render::map::SpineDraw {
+                    key: format!("{}/{}", item.key, quad.page),
+                    corners,
+                    uvs: quad.uvs,
+                    color: quad.color,
+                    additive: matches!(quad.blend, BlendMode::Additive),
+                });
+            }
+        }
+        out
+    }
+
+    /// 스파인 선택기의 애니메이션 이름 목록.
+    #[must_use]
+    pub fn spine_animation_names(&self) -> Vec<String> {
+        self.spine_items
+            .get(self.selected_spine)
+            .map(|item| item.asset.animation_names())
+            .unwrap_or_default()
     }
 
     /// 화면 좌표 근처의 포탈과 안내 문구(가장 가까운 하나).
@@ -451,6 +798,23 @@ impl MapRenderState {
     #[must_use]
     pub fn portal_hint(&self, index: usize) -> Option<&str> {
         self.portal_hints.get(index).map(String::as_str)
+    }
+
+    /// 포탈의 이동 목적지 — `tm`이 없으면 `Graph.img`의 `targetMap`을 쓴다.
+    ///
+    /// `sp` 포탈처럼 `tm = 999999999`(이동 없음)를 쓰는 경우는 목적지가 아니다 — 걸러 내야
+    /// `Graph.img` 폴고가 쓰이고 `(999999999)` 이동 버튼이 생기지 않는다.
+    #[must_use]
+    pub fn portal_destination(&self, index: usize) -> Option<i32> {
+        let portal = self.data.as_ref()?.portals.get(index)?;
+        let valid = |id: i32| id > 0 && id != NO_DESTINATION_MAP;
+        portal.to_map.filter(|id| valid(*id)).or_else(|| {
+            self.graph
+                .iter()
+                .find(|entry| entry.portal_num == portal.index as i32)
+                .map(|entry| entry.target_map)
+                .filter(|id| valid(*id))
+        })
     }
 
     /// 맵 데이터로 시뮬레이션을 (다시) 만든다. 스텝 수는 0으로 돌아간다.
@@ -853,7 +1217,7 @@ fn join_relative(dir: &str, relative: &str) -> Option<String> {
 }
 
 /// 키를 (이미지 경로, 이미지 안 경로)로 바꾼다. 문서 배치에 따라 앞 조각을 떼어 본다.
-fn resolve_image_and_inner(
+pub(crate) fn resolve_image_and_inner(
     document: &Document,
     base_image: &str,
     key: &str,
@@ -934,8 +1298,40 @@ impl SpriteSource for Resolver<'_> {
     }
 }
 
+/// 파티클 텍스처 참조 → 해석기 키.
+fn sprite_key(base_image: &str, reference: &wcr_core::map::SpriteRef) -> String {
+    match reference {
+        wcr_core::map::SpriteRef::Outlink(path) => path.clone(),
+        wcr_core::map::SpriteRef::Inlink(path) if path.is_empty() => base_image.to_owned(),
+        wcr_core::map::SpriteRef::Inlink(path) => format!("{base_image}/{path}"),
+    }
+}
+
+/// 키 하나를 노드까지 열어 값을 만든다(파티클·스파인 로딩).
+fn with_resolved_node<T>(
+    document: &Document,
+    base_image: &str,
+    key: &str,
+    read: impl FnOnce(&WzImage, &WzNode) -> T,
+) -> Option<T> {
+    for candidate in key_candidates(key) {
+        let Some((image_path, inner)) = resolve_image_and_inner(document, base_image, &candidate)
+        else {
+            continue;
+        };
+        let Ok(image) = document.open_image_by_path(&image_path) else {
+            continue;
+        };
+        let Some(node) = image.root.find_path(&inner) else {
+            continue;
+        };
+        return Some(read(&image, node));
+    }
+    None
+}
+
 /// `A/B.img/inner/path` → (`A/B.img`, `inner/path`).
-fn split_at_image(path: &str) -> Option<(String, String)> {
+pub(crate) fn split_at_image(path: &str) -> Option<(String, String)> {
     let components: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     let position = components
         .iter()
@@ -1079,6 +1475,90 @@ fn hint_for(
 }
 
 impl crate::state::AppState {
+    /// 채팅 한 줄을 남긴다(최근 200줄).
+    pub fn map_chat_push(&mut self, message: impl Into<String>) {
+        self.maprender.chat.push(message.into());
+        if self.maprender.chat.len() > 200 {
+            let overflow = self.maprender.chat.len() - 200;
+            self.maprender.chat.drain(0..overflow);
+        }
+    }
+
+    /// 채팅 입력을 명령으로 실행한다(MAP-10 — 원본 `/map`, `/minimap`, `/spine`, `/help`).
+    pub fn run_map_chat_command(&mut self) {
+        let command = self.maprender.chat_input.trim().to_owned();
+        self.maprender.chat_input.clear();
+        if command.is_empty() {
+            return;
+        }
+        self.map_chat_push(format!("> {command}"));
+        let mut parts = command.split_whitespace();
+        let name = parts.next().unwrap_or_default();
+        match name {
+            "/help" | "/도움말" => {
+                self.map_chat_push("/map <ID> 맵 이동 · /minimap 미니맵 · /spine 스파인 · /light 라이트맵 · /water 물 · /reset 시간 초기화");
+            }
+            "/map" | "/이동" => {
+                let Some(id) = parts.next().and_then(|text| text.parse::<i32>().ok()) else {
+                    self.map_chat_push("사용법: /map 100000000");
+                    return;
+                };
+                match self.teleport_to_map(id) {
+                    Ok(()) => self.map_chat_push(format!("맵 {id}로 이동")),
+                    Err(error) => self.map_chat_push(error),
+                }
+            }
+            "/minimap" => {
+                self.maprender.options.show_minimap = !self.maprender.options.show_minimap;
+                self.maprender.mark_dirty();
+                self.map_chat_push(format!(
+                    "미니맵 {}",
+                    if self.maprender.options.show_minimap {
+                        "켬"
+                    } else {
+                        "끔"
+                    }
+                ));
+            }
+            "/spine" => {
+                // 선택기는 상단 컨트롤 바에 있다(옵션 창이 아니다).
+                self.map_chat_push(format!(
+                    "스파인 배경 {}개 — 위쪽 '스파인' 컨트롤에서 고르세요",
+                    self.maprender.spine_items.len()
+                ));
+            }
+            "/light" | "/조명" => {
+                self.maprender.lightmap_enabled = !self.maprender.lightmap_enabled;
+                self.maprender.mark_dirty();
+                self.map_chat_push(format!(
+                    "라이트맵 {}",
+                    if self.maprender.lightmap_enabled {
+                        "켬"
+                    } else {
+                        "끔"
+                    }
+                ));
+            }
+            "/water" | "/물" => {
+                self.maprender.water_enabled = !self.maprender.water_enabled;
+                self.maprender.mark_dirty();
+                self.map_chat_push(format!(
+                    "물 오버레이 {}",
+                    if self.maprender.water_enabled {
+                        "켬"
+                    } else {
+                        "끔"
+                    }
+                ));
+            }
+            "/reset" => {
+                self.maprender.reset_animation();
+                self.map_chat_push("시각·파티클을 처음으로");
+            }
+            other => self.map_chat_push(format!("모르는 명령: {other} (/help)")),
+        }
+    }
+
     /// 선택한 노드가 맵이면 데이터를 읽고(바뀌었을 때만) 화면 크기로 다시 그린다.
     ///
     /// UI는 이 함수를 매 프레임 부르고 `maprender.preview`를 그리기만 한다(상태는 UI 밖).
@@ -1225,14 +1705,16 @@ impl crate::state::AppState {
         }
 
         // 포탈 안내(Graph.img · AreaCode.img · 문서 안 String/Map.img).
-        let (hints, areas, names) = self.collect_portal_hints(document, &data);
+        let (hints, areas, names, graph) = self.collect_portal_hints(document, &data);
         self.maprender.areas = areas;
         self.maprender.map_names = names;
         self.maprender.portal_hints = hints;
+        self.maprender.graph = graph;
         if !self.maprender.portal_hints.is_empty() {
             note.push_str(&format!(" · 포탈 {}개", self.maprender.portal_hints.len()));
         }
 
+        self.maprender.load_effects(document, &data);
         self.maprender.cache.clear();
         self.maprender.error = None;
         self.maprender.note = Some(note);
@@ -1248,7 +1730,12 @@ impl crate::state::AppState {
         &self,
         document: &Document,
         data: &MapData,
-    ) -> (Vec<String>, Vec<(i32, String)>, HashMap<i32, String>) {
+    ) -> (
+        Vec<String>,
+        Vec<(i32, String)>,
+        HashMap<i32, String>,
+        Vec<PortalGraph>,
+    ) {
         let map_id = data.id.unwrap_or(0);
         let mut graph = Vec::new();
         if let Some(image) = open_first_image(document, "Map/Map/Graph.img") {
@@ -1275,7 +1762,7 @@ impl crate::state::AppState {
             .iter()
             .map(|portal| hint_for(portal, &graph, &names, &areas))
             .collect();
-        (hints, areas, names)
+        (hints, areas, names, graph)
     }
 
     /// 지금 카메라·옵션으로 합성해 텍스처를 만든다.
@@ -1290,6 +1777,13 @@ impl crate::state::AppState {
         let mut options = self.maprender.options.clone();
         options.life_poses = self.maprender.life_poses();
         options.previews = self.maprender.preview_placements();
+        options.particles = self.maprender.particle_draws();
+        options.spine = self.maprender.spine_draws();
+        options.apply_light = self.maprender.lightmap_enabled && data.light.is_some();
+        options.water = self
+            .maprender
+            .water_enabled
+            .then(wcr_render::shader::WaterSettings::default);
 
         let mut resolver = Resolver {
             document: self.document.as_ref(),
@@ -1609,6 +2103,13 @@ impl crate::state::AppState {
         let mut options = self.maprender.options.clone();
         options.life_poses = self.maprender.life_poses();
         options.previews = self.maprender.preview_placements();
+        options.particles = self.maprender.particle_draws();
+        options.spine = self.maprender.spine_draws();
+        options.apply_light = self.maprender.lightmap_enabled && data.light.is_some();
+        options.water = self
+            .maprender
+            .water_enabled
+            .then(wcr_render::shader::WaterSettings::default);
         // 캡처 전체를 한 화면처럼 본다 — 시차 배경 기준점을 맵 중심 하나로 고정한다.
         options.parallax_center = Some((
             world.left as f32 + world.width() as f32 / 2.0,
@@ -1676,7 +2177,7 @@ impl crate::state::AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::{describe_map, hint_for, key_candidates};
+    use super::{MapRenderState, describe_map, hint_for, key_candidates};
     use std::collections::HashMap;
     use wcr_core::map::{Portal, PortalKind};
 
@@ -1771,6 +2272,40 @@ mod tests {
             key_candidates("Map/Tile/ts.img/bsc/0"),
             vec!["Map/Tile/ts.img/bsc/0".to_owned()]
         );
+    }
+
+    #[test]
+    fn portal_destination_falls_back_to_graph() {
+        let portal = Portal {
+            index: 3,
+            name: Some("pt3".to_owned()),
+            kind: PortalKind::Visible,
+            x: 10,
+            y: 20,
+            horizontal_impact: 0,
+            vertical_impact: 0,
+            h_range: 0,
+            v_range: 0,
+            to_map: None,
+            to_name: None,
+            script: None,
+            image: 0,
+            enchant_portal: false,
+            shown_at_minimap: false,
+        };
+        let state = MapRenderState {
+            data: Some(wcr_core::map::MapData {
+                portals: vec![portal],
+                ..wcr_core::map::MapData::default()
+            }),
+            graph: vec![wcr_core::map::PortalGraph {
+                portal_num: 3,
+                target_map: 100_000_001,
+            }],
+            ..MapRenderState::default()
+        };
+        assert_eq!(state.portal_destination(0), Some(100_000_001));
+        assert_eq!(state.portal_destination(1), None);
     }
 
     #[test]

@@ -353,14 +353,14 @@ wcr-app/src/
 | MAP-02 | 맵 데이터 로딩 | `MapData.cs`(1,780) | `wcr-core::map` | XL | obj/tile/back/foothold/portal/reactor/life. **구현(12-04, ADR 0015)**: info·miniMap·back·8개 층·foothold·life·portal·ladderRope. `no`(정수/문자열)·`life/id`(문자열) 혼재 처리. 남음: reactor/particle/light/effect |
 | MAP-03 | 렌더 파이프라인 | `FrmMapRender2.SceneRendering.cs`, `MsSpriteRenderer.cs`, `MeshBatcher.cs` | `wcr-render::map` | XL | 배치/아틀라스/정렬. **구현(12-04)**: CPU RGBA8 합성(시차·스크롤·타일·알파), `GetMeshBack` 식 그대로. 남음: wgpu 배치·아틀라스·가산 혼합·애니메이션 |
 | MAP-04 | 카메라/줌/해상도 | `Camera.cs`, `MapRenderTimer.cs` | `wcr-render::map` | M | 정수 스케일. **구현(12-04)**: 중심·배율·뷰포트 분리, 커서 고정 줌, 월드 경계 고정, `fit_all`. 남음: `1.1^ZoomLevel` 단계·screenMode 적응 |
-| MAP-05 | 조명/물 셰이더 | `LightRenderer.cs`, `Effects/ShaderMaterials.cs`, `Native/*` | `map::light` + `shader::*` | XL | DXBC 23종 재작성 |
-| MAP-06 | 파티클 | `Particles/*`(14) | `map::particle` | L | desc1/3, 블렌드, 컴퓨트 |
+| MAP-05 | 조명/물 셰이더 | `LightRenderer.cs`, `Effects/ShaderMaterials.cs`, `Native/*` | `map::light` + `shader::*` | XL | DXBC 23종 재작성. **구현(12-05)**: 23종 이름·`light`/`waterBack`/`waterFront` 파라미터 표·WGSL 원문·CPU 라이트맵/물. 정본 `docs/shader-params.md` |
+| MAP-06 | 파티클 | `Particles/*`(14) | `map::particle` | L | desc1/3, 블렌드, 컴퓨트. **구현(12-05)**: data_type 0/1/2/3 판독·파라미터 표본·결정적 CPU 시뮬레이션·회전/가산 그리기. compute 연산·트레일은 남음 |
 | MAP-07 | 지형/이동/충돌 | `FootholdManager.cs`, seotbeo `BehaviorController.cs` | `map::foothold, mob_ai` | XL | 발판 그룹, 점프/비행 |
-| MAP-08 | 포탈/웨이월드맵 텔레포트 | `UI/UITeleport.cs`, `UI/UIWorldMap*.cs` | `ui::worldmap` | L | Graph.img 스크립트 연동 |
+| MAP-08 | 포탈/웨이월드맵 텔레포트 | `UI/UITeleport.cs`, `UI/UIWorldMap*.cs` | `ui::worldmap` | L | Graph.img 스크립트 연동. **구현(12-05)**: `WorldMap/*.img` 판독·월드맵 탭·스팟 클릭 텔레포트·포탈 버튼. QuestLimit/스크립트 조건은 남음 |
 | MAP-09 | 미니맵 | `UI/UIMiniMap.cs`, `UIMinimap2.cs`, `UIMiniMap3.cs` | `ui::minimap` | L | 축척/마스크 |
-| MAP-10 | 인게임 UI(채팅/툴팁/옵션/댄마쿠) | `UI/UIChatBox.cs`, `Tooltip2.cs`, `UIOptions.cs`, `UIDanmaku.cs`; 채팅 명령은 `FrmMapRender2.cs` 스위치(`/summon`, `/spine`, `/skill`, `/minimap`, `/map`, `/scene`, `/back`, `/date`, `/history`, `/home`, `/multibgm`, `/quest`, `/questex`, `/ani`, `/help`) + `CommandParser.cs`(옵션) | `ui::*` (egui) | XL | EmptyKeys 대체, 명령어는 기능 ID와 1:1 매핑 |
+| MAP-10 | 인게임 UI(채팅/툴팁/옵션/댄마쿠) | `UI/UIChatBox.cs`, `Tooltip2.cs`, `UIOptions.cs`, `UIDanmaku.cs`; 채팅 명령은 `FrmMapRender2.cs` 스위치(`/summon`, `/spine`, `/skill`, `/minimap`, `/map`, `/scene`, `/back`, `/date`, `/history`, `/home`, `/multibgm`, `/quest`, `/questex`, `/ani`, `/help`) + `CommandParser.cs`(옵션) | `ui::*` (egui) | XL | EmptyKeys 대체, 명령어는 기능 ID와 1:1 매핑. **구현(12-05)**: egui 채팅·옵션·단축키(명령 7종)·포탈 툴팁. 댄마쿠·명령 15종 전부는 남음 |
 | MAP-11 | 오디오/BGM/효과음 | `Music.cs`, `FrmMapRender2` 사운드 캐시 | `wcr-render::audio` | M | Bass 대체 **완료**(ADR 0011): `symphonia`(순수 Rust)로 MP3→f32 PCM, `cpal`로 장치 출력. 채널·샘플레이트는 선형 보간으로 장치에 맞추고, 희소하게 추가한 의존성 경계는 `xtask verify-arch`가 강제. 장치가 없으면 `NullBackend` 무음 폴백. 샘플 캐시·BGM 크로스페이드·핫플러그 재열기는 다음 단계 |
-| MAP-12 | 스파인 오브젝트/선택기 | `Animation/*`, `UI/UISpineSelector.cs` | `map::spine` | L | v2/v4 |
+| MAP-12 | 스파인 오브젝트/선택기 | `Animation/*`, `UI/UISpineSelector.cs` | `map::spine` | L | v2/v4. **구현(12-05)**: JSON 2.x/4.x·바이너리 4.x·애틀러스·타임라인 포즈·선택기. 2.x 바이너리·IK/deform은 남음 |
 | MAP-13 | 스킬 프리뷰/드래그 아이템 | `Patches2/SkillItem.cs`, `Draggable*.cs` | `map::patches` | M | 가이드/스냅 |
 | MAP-14 | 캡처(스크린샷/녹화) | `Patches2/CaptureRectItem.cs`, `FrmCaptureAniOptions` | `capture.rs` | M | GIF/APNG 연동 |
 
@@ -467,6 +467,7 @@ wcr-app/src/
 
 - `FrameAnimationData`/`FrameAnimator`: 프레임 지연(절대/상대), 반복, 상태 머신(`StateMachineAnimator`, MapRender), 반복 프레임(`RepeatableFrame*`).
 - Spine: `ISpineAnimationData`, `ISpineAnimator`, `SpineAnimationDataV2/V4`, `SpineLoader`, `WzSpineTextureLoader` — **Spine v2와 v4를 동시에** 지원. Rust 공식 런타임이 없으므로 (a) `spine-rs` 계열 크레이트 검증 또는 (b) JSON/바이너리 로더 + 타임라인 보간 직접 구현. 후자를 권장(의존성/라이선스 명확).
+  **구현(12-05)**: `wcr-core::anim::spine`이 (b)를 택했다 — 애틀러스, JSON 2.x/4.x, 바이너리 4.1(공식 spine-ts `SkeletonBinary` 4.1 형식: 2×int32 해시, 빅엔디언 float, 7비트 varint, 문자열 `길이+1`. 4.0/4.2는 JSON 경로), rotate/translate/scale/shear/attachment/color/drawOrder 포즈. 로컬 실데이터 `2024Winter`가 4.1.24다.
 
 ---
 
