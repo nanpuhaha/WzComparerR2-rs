@@ -1,0 +1,368 @@
+//! MapRender Slice 4 통합 테스트(합성 픽스처).
+//!
+//! `wcr_wz::testkit::sample_maprender_slice4_bytes`를 실제 파일로 써서 앱의 열기 경로로
+//! **물·빛 셰이더 모델(MAP-05)·파티클(MAP-06)·스파인 JSON(MAP-12)·월드맵/텔레포트(MAP-08)·
+//! 인게임 UI(MAP-10)**를 확인한다. 게임 자산은 쓰지 않는다.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use egui_kittest::Harness;
+use kittest::Queryable as _;
+use wcr_app::tabs::{maprender, worldmap};
+use wcr_app::{AppState, NodePath};
+use wcr_wz::testkit;
+
+struct Fixture {
+    dir: PathBuf,
+}
+
+impl Fixture {
+    fn map() -> (Self, PathBuf) {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wcr-map4-{}-{sequence}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("임시 폴더");
+        let path = dir.join("Map.wz");
+        std::fs::write(&path, testkit::sample_maprender_slice4_bytes()).expect("픽스처 쓰기");
+        (Self { dir }, path)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+fn expanded_state(path: &std::path::Path) -> AppState {
+    let mut state = AppState::empty();
+    state.open_path(path).expect("픽스처 열기");
+    state.expand_all();
+    state.ensure_tree_rows();
+    let images: Vec<NodePath> = state
+        .tree
+        .rows()
+        .iter()
+        .filter(|row| {
+            state
+                .document()
+                .is_some_and(|document| document.is_image_node(&row.path))
+        })
+        .map(|row| row.path.clone())
+        .collect();
+    for path in images {
+        state.toggle(&path);
+    }
+    while state.ensure_expanded_images() {}
+    state.expand_all();
+    state.ensure_tree_rows();
+    state
+}
+
+fn find_row(state: &AppState, name: &str) -> Option<NodePath> {
+    state
+        .tree
+        .rows()
+        .iter()
+        .map(|row| row.path.clone())
+        .find(|candidate| {
+            state
+                .document()
+                .and_then(|document| document.node(candidate))
+                .is_some_and(|node| node.name == name)
+        })
+}
+
+fn selected_state() -> (Fixture, AppState) {
+    let (fixture, path) = Fixture::map();
+    let mut state = expanded_state(&path);
+    let row = find_row(&state, "100000000.img").expect("맵 이미지 행");
+    state.select(&row);
+    (fixture, state)
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+#[test]
+fn particles_and_spine_are_loaded_and_drawn() {
+    let (_fixture, mut state) = selected_state();
+    let context = egui::Context::default();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    assert!(state.maprender.is_loaded());
+    assert_eq!(
+        state.maprender.particle_systems.len(),
+        1,
+        "파티클 배치 하나"
+    );
+    assert_eq!(state.maprender.spine_items.len(), 1, "스파인 배경 하나");
+    assert_eq!(
+        state.maprender.spine_items[0].animation.as_deref(),
+        Some("idle")
+    );
+    assert!(!state.maprender.spine_draws().is_empty());
+
+    state.maprender.playing = true;
+    for _ in 0..20 {
+        state.maprender.advance_animation(33.0);
+    }
+    state.refresh_maprender(&context, (200.0, 160.0));
+    assert!(
+        state.maprender.stats.particle_sprites > 0,
+        "파티클이 그려져야 한다: {:?}",
+        state.maprender.stats
+    );
+    assert!(state.maprender.stats.spine > 0);
+}
+
+#[test]
+fn lightmap_and_water_change_the_frame_deterministically() {
+    let (_fixture, mut state) = selected_state();
+    let context = egui::Context::default();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    let plain = state
+        .maprender
+        .preview
+        .as_ref()
+        .expect("preview")
+        .image
+        .pixels()
+        .to_vec();
+    state.maprender.lightmap_enabled = true;
+    state.maprender.mark_dirty();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    assert!(state.maprender.stats.lightmap);
+    let lit = state
+        .maprender
+        .preview
+        .as_ref()
+        .expect("preview")
+        .image
+        .pixels()
+        .to_vec();
+    assert_ne!(fnv1a64(&plain), fnv1a64(&lit), "라이트맵이 화면을 바꾼다");
+
+    state.maprender.water_enabled = true;
+    state.maprender.mark_dirty();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    assert!(state.maprender.stats.water);
+    // 같은 입력을 다시 그리면 같은 픽셀(결정적).
+    let first = state
+        .maprender
+        .preview
+        .as_ref()
+        .expect("preview")
+        .image
+        .pixels()
+        .to_vec();
+    state.maprender.mark_dirty();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    let second = state
+        .maprender
+        .preview
+        .as_ref()
+        .expect("preview")
+        .image
+        .pixels()
+        .to_vec();
+    assert_eq!(first, second);
+}
+
+#[test]
+fn worldmap_loads_spots_and_teleports() {
+    let (_fixture, mut state) = selected_state();
+    let context = egui::Context::default();
+    state.refresh_worldmap(&context, (320.0, 240.0));
+    assert_eq!(
+        state.worldmap.entries.len(),
+        1,
+        "{:?}",
+        state.worldmap.error
+    );
+    let entry = state.worldmap.current().expect("월드맵");
+    assert_eq!(entry.map.spots.len(), 1);
+    assert_eq!(entry.map.spots[0].title.as_deref(), Some("테스트 마을"));
+    // 본체 64×48을 320×240에 맞추면 가운데 스팟이 화면 중앙에 온다.
+    let hit = state.worldmap_spot_at((160.0, 120.0), (320.0, 240.0));
+    assert_eq!(
+        hit,
+        Some((0, 100000001)),
+        "error={:?} image={:?} origin={:?} rect={:?}",
+        state.worldmap.error,
+        state
+            .worldmap
+            .image
+            .as_ref()
+            .map(|image| (image.width(), image.height())),
+        state.worldmap.current().map(|entry| entry.map.base_origin),
+        state.worldmap_rect((320.0, 240.0))
+    );
+    state.teleport_to_map(100000001).expect("텔레포트");
+    let selected = state.selected.clone().expect("선택");
+    let name = state
+        .document()
+        .and_then(|document| document.node(&selected))
+        .map(|node| node.name.clone());
+    assert_eq!(name.as_deref(), Some("100000001.img"));
+    assert_eq!(state.pending_tab, Some(wcr_app::tabs::Tab::MapRender));
+}
+
+#[test]
+fn chat_commands_control_the_view() {
+    let (_fixture, mut state) = selected_state();
+    state.maprender.chat_input = "/map 100000001".to_owned();
+    state.run_map_chat_command();
+    let selected = state.selected.clone().expect("선택");
+    let name = state
+        .document()
+        .and_then(|document| document.node(&selected))
+        .map(|node| node.name.clone());
+    assert_eq!(name.as_deref(), Some("100000001.img"));
+    state.maprender.chat_input = "/light".to_owned();
+    state.run_map_chat_command();
+    assert!(state.maprender.lightmap_enabled);
+    state.maprender.chat_input = "/water".to_owned();
+    state.run_map_chat_command();
+    assert!(state.maprender.water_enabled);
+    state.maprender.chat_input = "/help".to_owned();
+    state.run_map_chat_command();
+    assert!(
+        state
+            .maprender
+            .chat
+            .iter()
+            .any(|line| line.contains("/map <ID>"))
+    );
+}
+
+#[test]
+fn ui_overlays_are_accessible() {
+    let (_fixture, state) = selected_state();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1000.0, 900.0))
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, state: &mut AppState| maprender::show(ui, state), state);
+    harness.run();
+    harness.get_by_label("옵션").click();
+    harness.run();
+    assert!(harness.state().maprender.show_options);
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "{:?}",
+        harness.unnamed_widgets()
+    );
+}
+
+#[test]
+fn hotkeys_overlay_opens() {
+    let (_fixture, state) = selected_state();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1000.0, 900.0))
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, state: &mut AppState| maprender::show(ui, state), state);
+    harness.run();
+    harness.get_by_label("단축키").click();
+    harness.run();
+    assert!(harness.state().maprender.show_hotkeys);
+}
+
+#[test]
+fn worldmap_tab_renders_with_accessible_controls() {
+    let (_fixture, mut state) = selected_state();
+    state.refresh_worldmap(&egui::Context::default(), (320.0, 240.0));
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(700.0, 600.0))
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, state: &mut AppState| worldmap::show(ui, state), state);
+    harness.run();
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "{:?}",
+        harness.unnamed_widgets()
+    );
+    assert!(harness.state().worldmap.current().is_some());
+}
+
+fn golden_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../golden/map")
+}
+
+fn slice4_report(state: &mut AppState) -> String {
+    let context = egui::Context::default();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    state.maprender.playing = true;
+    for _ in 0..30 {
+        state.maprender.advance_animation(33.0);
+    }
+    state.maprender.lightmap_enabled = true;
+    state.maprender.water_enabled = true;
+    state.maprender.mark_dirty();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    let data = state.maprender.data.as_ref().expect("맵 데이터");
+    let mut lines = data.summary_lines();
+    let stats = &state.maprender.stats;
+    lines.push(format!(
+        "slice4 particles={} particle_sprites={} spine={} lightmap={} water={} culled={} missing={}",
+        state.maprender.particle_systems.len(),
+        stats.particle_sprites,
+        stats.spine,
+        stats.lightmap,
+        stats.water,
+        stats.culled,
+        stats.missing
+    ));
+    for system in &state.maprender.particle_systems {
+        lines.push(format!(
+            "particle {} @{} alive={}",
+            system.name,
+            system.base,
+            system.system.particle_count()
+        ));
+    }
+    for item in &state.maprender.spine_items {
+        lines.push(format!(
+            "spine {} {} animations={} selected={}",
+            item.label,
+            item.key,
+            item.asset.animation_names().len(),
+            item.animation.as_deref().unwrap_or("-")
+        ));
+    }
+    state.refresh_worldmap(&context, (320.0, 240.0));
+    for entry in &state.worldmap.entries {
+        lines.push(format!("worldmap {}", entry.map.summary_line()));
+    }
+    if let Some(preview) = state.maprender.preview.as_ref() {
+        lines.push(format!(
+            "frame {}x{} fnv1a={:016x}",
+            preview.width,
+            preview.height,
+            fnv1a64(preview.image.pixels())
+        ));
+    }
+    lines.join("\n")
+}
+
+#[test]
+fn golden_slice4_map_report() {
+    let (_fixture, mut state) = selected_state();
+    let report = slice4_report(&mut state);
+    let dir = golden_dir();
+    if std::env::var("WCR_UPDATE_GOLDEN").ok().as_deref() == Some("1") {
+        std::fs::create_dir_all(&dir).expect("골든 폴더");
+        std::fs::write(dir.join("slice4_report.txt"), &report).expect("골든 쓰기");
+        return;
+    }
+    let expected = std::fs::read_to_string(dir.join("slice4_report.txt"))
+        .expect("골든 리포트가 없다 — WCR_UPDATE_GOLDEN=1로 만든다");
+    assert_eq!(report, expected);
+}

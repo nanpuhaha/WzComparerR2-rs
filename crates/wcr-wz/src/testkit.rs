@@ -3067,6 +3067,366 @@ fn build_map_huge_capture_tile() -> Vec<u8> {
     builder.finish()
 }
 
+/// MapRender Slice 4 픽스처 — 파티클·스파인(JSON)·조명·월드맵.
+///
+/// 맵 `Map/Map1/100000000.img` 하나에 고전 파티클 배치(`leaf`), 스파인 배경(`spineA`,
+/// `ani = 2`, `spineAni = "idle"`), 조명(`light`)을 넣고, 월드맵 `Map/WorldMap/WorldMap.img`의
+/// 스팟이 `100000001.img`를 가리킨다. 스파인은 `.skel` 대신 **JSON**을 넣는다(픽스처 빌더가
+/// RawData를 쓰지 않는다 — 바이너리는 실데이터 `real_wz_slice4`에서 확인한다).
+pub fn sample_maprender_slice4_bytes() -> Vec<u8> {
+    let map = build_map_slice4_map();
+    let target = build_map_slice4_target();
+    let particle = build_map_slice4_particle();
+    let particle_canvas = build_map_slice4_particle_canvas();
+    let spine = build_map_slice4_spine();
+    let worldmap = build_map_slice4_worldmap();
+    let background = build_map_slice4_background();
+
+    let entries = vec![
+        Spec::Dir {
+            name: "Map",
+            children: vec![
+                Spec::Dir {
+                    name: "Map1",
+                    children: vec![
+                        Spec::Image {
+                            name: "100000000.img",
+                            utf16_name: false,
+                            name_by_offset: false,
+                            payload: &map,
+                        },
+                        Spec::Image {
+                            name: "100000001.img",
+                            utf16_name: false,
+                            name_by_offset: false,
+                            payload: &target,
+                        },
+                    ],
+                },
+                Spec::Dir {
+                    name: "Particle",
+                    children: vec![
+                        Spec::Image {
+                            name: "MapParticle.img",
+                            utf16_name: false,
+                            name_by_offset: false,
+                            payload: &particle,
+                        },
+                        Spec::Dir {
+                            name: "_Canvas",
+                            children: vec![Spec::Image {
+                                name: "MapParticle.img",
+                                utf16_name: false,
+                                name_by_offset: false,
+                                payload: &particle_canvas,
+                            }],
+                        },
+                    ],
+                },
+                Spec::Dir {
+                    name: "WorldMap",
+                    children: vec![Spec::Image {
+                        name: "WorldMap.img",
+                        utf16_name: false,
+                        name_by_offset: false,
+                        payload: &worldmap,
+                    }],
+                },
+            ],
+        },
+        Spec::Dir {
+            name: "Back",
+            children: vec![
+                Spec::Image {
+                    name: "spineA.img",
+                    utf16_name: false,
+                    name_by_offset: false,
+                    payload: &spine,
+                },
+                Spec::Image {
+                    name: "bgA.img",
+                    utf16_name: false,
+                    name_by_offset: false,
+                    payload: &background,
+                },
+            ],
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_map_slice4_map() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("VRLeft", ImgValue::Int(0)),
+                ("VRTop", ImgValue::Int(0)),
+                ("VRRight", ImgValue::Int(200)),
+                ("VRBottom", ImgValue::Int(120)),
+                ("town", ImgValue::Int(1)),
+            ]),
+        ),
+        (
+            "back",
+            ImgValue::Object(vec![
+                (
+                    "0",
+                    ImgValue::Object(vec![
+                        ("bS", ImgValue::String("bgA")),
+                        ("no", ImgValue::Int(0)),
+                        ("ani", ImgValue::Int(0)),
+                        ("x", ImgValue::Int(0)),
+                        ("y", ImgValue::Int(0)),
+                        ("rx", ImgValue::Int(-100)),
+                        ("ry", ImgValue::Int(-100)),
+                        ("type", ImgValue::Int(0)),
+                    ]),
+                ),
+                (
+                    "1",
+                    ImgValue::Object(vec![
+                        ("bS", ImgValue::String("spineA")),
+                        ("no", ImgValue::Int(0)),
+                        ("ani", ImgValue::Int(2)),
+                        ("spineNo", ImgValue::Int(0)),
+                        ("spineAni", ImgValue::String("idle")),
+                        ("x", ImgValue::Int(100)),
+                        ("y", ImgValue::Int(80)),
+                        ("rx", ImgValue::Int(-100)),
+                        ("ry", ImgValue::Int(-100)),
+                        ("type", ImgValue::Int(0)),
+                    ]),
+                ),
+            ]),
+        ),
+        (
+            "particle",
+            ImgValue::Object(vec![(
+                "leaf",
+                ImgValue::Object(vec![
+                    ("path", ImgValue::String("Map/Particle/MapParticle.img")),
+                    (
+                        "0",
+                        ImgValue::Object(vec![("x", ImgValue::Int(100)), ("y", ImgValue::Int(60))]),
+                    ),
+                ]),
+            )]),
+        ),
+        (
+            "light",
+            ImgValue::Object(vec![
+                ("mode", ImgValue::Int(0)),
+                ("back_color", ImgValue::UInt(0xFF30_3030)),
+                ("ambient_color", ImgValue::UInt(0xFFFF_FFFF)),
+                ("directional_light_color", ImgValue::UInt(0xFFFF_FFFF)),
+                ("luminance_limit", ImgValue::Float(1.0)),
+                (
+                    "0",
+                    ImgValue::Object(vec![
+                        ("type", ImgValue::Int(0)),
+                        ("x", ImgValue::Int(100)),
+                        ("y", ImgValue::Int(60)),
+                        ("color", ImgValue::UInt(0xFFFF_FFFF)),
+                        ("inner_radius", ImgValue::Float(20.0)),
+                        ("outer_radius", ImgValue::Float(80.0)),
+                        ("inner_angle", ImgValue::Float(0.0)),
+                        ("outer_angle", ImgValue::Float(0.0)),
+                        ("direction_angle", ImgValue::Float(0.0)),
+                    ]),
+                ),
+            ]),
+        ),
+    ]);
+    builder.finish()
+}
+
+fn build_map_slice4_target() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "info",
+        ImgValue::Object(vec![
+            ("VRLeft", ImgValue::Int(0)),
+            ("VRTop", ImgValue::Int(0)),
+            ("VRRight", ImgValue::Int(40)),
+            ("VRBottom", ImgValue::Int(30)),
+        ]),
+    )]);
+    builder.finish()
+}
+
+fn build_map_slice4_particle() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "leaf",
+        ImgValue::Object(vec![
+            ("totalParticle", ImgValue::Int(8)),
+            ("angle", ImgValue::Float(90.0)),
+            ("angleVar", ImgValue::Float(30.0)),
+            ("duration", ImgValue::Float(-1.0)),
+            ("blendFuncSrc", ImgValue::Int(5)),
+            ("blendFuncDst", ImgValue::Int(2)),
+            ("startColor", ImgValue::UInt(0xFFFF_FFFF)),
+            ("endColor", ImgValue::UInt(0x80FF_FFFF)),
+            ("life", ImgValue::Float(1.0)),
+            ("lifeVar", ImgValue::Float(0.0)),
+            ("startSize", ImgValue::Float(4.0)),
+            ("endSize", ImgValue::Float(8.0)),
+            ("posX", ImgValue::Float(0.0)),
+            ("posY", ImgValue::Float(0.0)),
+            (
+                "GRAVITY",
+                ImgValue::Object(vec![
+                    ("x", ImgValue::Float(0.0)),
+                    ("y", ImgValue::Float(50.0)),
+                    ("speed", ImgValue::Float(10.0)),
+                ]),
+            ),
+            (
+                "texture",
+                ImgValue::CanvasWithChildren {
+                    width: 16,
+                    height: 16,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &SLICE4_PARTICLE_PIXELS,
+                    children: vec![(
+                        "_outlink",
+                        ImgValue::String("Map/Particle/_Canvas/MapParticle.img/leaf/texture"),
+                    )],
+                },
+            ),
+        ]),
+    )]);
+    builder.finish()
+}
+
+fn build_map_slice4_particle_canvas() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "leaf",
+        ImgValue::Object(vec![(
+            "texture",
+            ImgValue::Canvas {
+                width: 16,
+                height: 16,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &SLICE4_PARTICLE_PIXELS,
+            },
+        )]),
+    )]);
+    builder.finish()
+}
+
+const SLICE4_SPINE_ATLAS: &str = "page.png\nsize:32,16\npma:false\nimg\nbounds:0,0,32,16\n";
+const SLICE4_SPINE_JSON: &str = r#"{
+  "skeleton": {"spine": "4.1.24", "width": 32, "height": 16},
+  "bones": [{"name": "root"}],
+  "slots": [{"name": "slot", "bone": "root", "attachment": "img"}],
+  "skins": {"default": {"attachments": {"slot": {"img": {
+    "width": 32, "height": 16, "x": 0, "y": 0
+  }}}}},
+  "animations": {"idle": {"bones": {"root": {
+    "rotate": [{"time": 0, "angle": 0}, {"time": 1, "angle": 30}]
+  }}, "duration": 1}}
+}"#;
+
+fn build_map_slice4_spine() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "spine0",
+        ImgValue::Object(vec![(
+            "0",
+            ImgValue::Object(vec![
+                ("spine", ImgValue::String("skelA")),
+                ("skelA.atlas", ImgValue::String(SLICE4_SPINE_ATLAS)),
+                ("skelA.json", ImgValue::String(SLICE4_SPINE_JSON)),
+                (
+                    "page.png",
+                    ImgValue::Canvas {
+                        width: 32,
+                        height: 16,
+                        format: 2,
+                        scale: 0,
+                        pages: 0,
+                        pixels: &SLICE4_SPINE_PIXELS,
+                    },
+                ),
+            ]),
+        )]),
+    )]);
+    builder.finish()
+}
+
+fn build_map_slice4_background() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "back",
+        ImgValue::Object(vec![(
+            "0",
+            ImgValue::Canvas {
+                width: 200,
+                height: 120,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels: &SLICE4_BACKGROUND_PIXELS,
+            },
+        )]),
+    )]);
+    builder.finish()
+}
+
+fn build_map_slice4_worldmap() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![("WorldMap", ImgValue::String("WorldMap"))]),
+        ),
+        (
+            "BaseImg",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::CanvasWithChildren {
+                    width: 64,
+                    height: 48,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &SLICE4_WORLDMAP_PIXELS,
+                    children: vec![("origin", ImgValue::Vector(32, 24))],
+                },
+            )]),
+        ),
+        (
+            "MapList",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![
+                    ("spot", ImgValue::Vector(0, 0)),
+                    ("type", ImgValue::Int(0)),
+                    ("title", ImgValue::String("테스트 마을")),
+                    (
+                        "mapNo",
+                        ImgValue::Object(vec![("0", ImgValue::Int(100000001))]),
+                    ),
+                ]),
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
+static SLICE4_PARTICLE_PIXELS: [u8; 16 * 16 * 4] = [220; 16 * 16 * 4];
+static SLICE4_BACKGROUND_PIXELS: [u8; 200 * 120 * 4] = [120; 200 * 120 * 4];
+static SLICE4_SPINE_PIXELS: [u8; 32 * 16 * 4] = [180; 32 * 16 * 4];
+static SLICE4_WORLDMAP_PIXELS: [u8; 64 * 48 * 4] = [90; 64 * 48 * 4];
+
 #[cfg(test)]
 mod tests {
     use super::{MS_FILE_NAME, WZ_FILE_NAME, sample_ms_bytes, sample_wz_bytes};
