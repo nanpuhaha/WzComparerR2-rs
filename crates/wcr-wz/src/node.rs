@@ -370,6 +370,20 @@ pub struct WzNode {
     pub children: Vec<WzNode>,
 }
 
+impl Drop for WzNode {
+    fn drop(&mut self) {
+        if self.children.is_empty() {
+            return;
+        }
+        let mut stack = std::mem::take(&mut self.children);
+        while let Some(mut node) = stack.pop() {
+            if !node.children.is_empty() {
+                stack.append(&mut node.children);
+            }
+        }
+    }
+}
+
 impl WzNode {
     /// 이름과 값을 가진 노드를 만든다.
     pub fn new(name: impl Into<String>, value: WzValue) -> Self {
@@ -427,15 +441,14 @@ impl WzNode {
         Some(current)
     }
 
-    /// 자신을 포함한 모든 노드를 전위 순회한다.
+    /// 자신을 포함한 모든 노드를 전위 순회한다(반복 스택 사용으로 깊은 트리 스택 오버플로 방지).
     pub fn walk<'a>(&'a self, visit: &mut impl FnMut(&'a Self, usize)) {
-        self.walk_inner(visit, 0);
-    }
-
-    fn walk_inner<'a>(&'a self, visit: &mut impl FnMut(&'a Self, usize), depth: usize) {
-        visit(self, depth);
-        for child in &self.children {
-            child.walk_inner(visit, depth + 1);
+        let mut stack = vec![(self, 0_usize)];
+        while let Some((node, depth)) = stack.pop() {
+            visit(node, depth);
+            for child in node.children.iter().rev() {
+                stack.push((child, depth + 1));
+            }
         }
     }
 
@@ -472,21 +485,21 @@ impl WzNode {
             .collect()
     }
 
-    /// 부모 기준 상대경로를 정규화한다(`.`/`..` 처리).
+    /// 부모 기준 상대경로를 정규화한다(`.`/`..` 및 `/`/`\` 구분자 처리).
     ///
     /// `base_dir`는 기준 디렉터리(예: `Mob/0100000`), `relative`는 UOL 문자열(예: `../0100001`).
-    /// 루트 위로 올라가면 `None`(트리를 벗어남)이다. 선행 `/`는 루트 기준 절대경로로 본다.
+    /// 루트 위로 올라가면 `None`(트리를 벗어남)이다. 선행 `/` 또는 `\`는 루트 기준 절대경로로 본다.
     #[must_use]
     pub fn normalize_path(base_dir: &str, relative: &str) -> Option<String> {
-        let mut parts: Vec<&str> = if relative.starts_with('/') {
+        let mut parts: Vec<&str> = if relative.starts_with(['/', '\\']) {
             Vec::new()
         } else {
             base_dir
-                .split('/')
+                .split(['/', '\\'])
                 .filter(|part| !part.is_empty())
                 .collect()
         };
-        for segment in relative.split('/') {
+        for segment in relative.split(['/', '\\']) {
             match segment {
                 "" | "." => {}
                 ".." => {
@@ -568,9 +581,14 @@ impl UolResolution {
 
 /// 한 트리 안에서 UOL 사슬을 따라간다(순환·상한 방어 포함).
 fn resolve_uol_in(root: &WzNode, from: &str, max_hops: usize) -> UolResolution {
-    let mut current = from.trim_matches('/').to_owned();
+    let mut current = from
+        .trim_matches(['/', '\\'])
+        .split(['/', '\\'])
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>()
+        .join("/");
     let mut visited: Vec<String> = Vec::new();
-    for _ in 0..max_hops.max(1) {
+    for hop in 0..=max_hops {
         if visited.iter().any(|seen| seen == &current) {
             return UolResolution::Cycle(current);
         }
@@ -580,6 +598,9 @@ fn resolve_uol_in(root: &WzNode, from: &str, max_hops: usize) -> UolResolution {
         let WzValue::Uol(target) = &node.value else {
             return UolResolution::Found(current);
         };
+        if hop == max_hops {
+            return UolResolution::Cycle(current);
+        }
         visited.push(current.clone());
         let parent = match current.rfind('/') {
             Some(index) => &current[..index],
@@ -777,5 +798,61 @@ mod tests {
         assert_eq!(node.value.type_name(), "image");
         assert!(!node.value.is_directory());
         assert_eq!(node.value, WzValue::Image(image));
+    }
+
+    #[test]
+    fn normalize_path_handles_backslashes() {
+        assert_eq!(
+            WzNode::normalize_path("a\\b", "..\\c"),
+            Some("a/c".to_owned())
+        );
+        assert_eq!(
+            WzNode::normalize_path("a/b", "\\abs\\x"),
+            Some("abs/x".to_owned())
+        );
+    }
+
+    #[test]
+    fn resolve_uol_max_hops_allows_exact_hop_count() {
+        let mut root = WzNode::directory("Img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::int("target", 7));
+        info.push(WzNode::new("hop1", WzValue::Uol("target".to_owned())));
+        info.push(WzNode::new("hop2", WzValue::Uol("hop1".to_owned())));
+        info.push(WzNode::new(
+            "bs",
+            WzValue::Uol("..\\info\\target".to_owned()),
+        ));
+        root.push(info);
+
+        // max_hops == 1 이면 1-hop UOL은 Found, 2-hop UOL은 Cycle.
+        assert_eq!(
+            root.resolve_uol("info/hop1", 1),
+            UolResolution::Found("info/target".to_owned())
+        );
+        assert_eq!(
+            root.resolve_uol("info/hop2", 1),
+            UolResolution::Cycle("info/hop1".to_owned())
+        );
+        assert_eq!(
+            root.resolve_uol("info/hop2", 2),
+            UolResolution::Found("info/target".to_owned())
+        );
+        assert_eq!(
+            root.resolve_uol("info/bs", 1),
+            UolResolution::Found("info/target".to_owned())
+        );
+    }
+
+    #[test]
+    fn deep_tree_walk_node_count_and_drop_do_not_overflow_stack() {
+        let mut leaf = WzNode::int("leaf", 1);
+        for depth in 0..12_000 {
+            let mut parent = WzNode::directory(format!("n{depth}"));
+            parent.push(leaf);
+            leaf = parent;
+        }
+        assert_eq!(leaf.node_count(), 12_001);
+        drop(leaf);
     }
 }

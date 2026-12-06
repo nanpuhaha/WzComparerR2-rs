@@ -478,7 +478,7 @@ impl MsFile {
             crate::crypto::KeyKind::Kms,
             crate::crypto::KeyKind::Gms,
         ] {
-            match WzImage::parse(name.clone(), 0, None, data.clone(), kind) {
+            match WzImage::parse_for_probe(name.clone(), 0, None, data.clone(), kind) {
                 Ok(image) => return Ok(image),
                 Err(err @ WzError::Unsupported(_)) => return Err(err),
                 Err(err) => {
