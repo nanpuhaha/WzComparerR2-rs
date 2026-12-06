@@ -78,13 +78,13 @@ impl Foothold {
     /// 왼쪽 벽인가(원본 `LeftWall`).
     #[must_use]
     pub const fn is_left_wall(&self) -> bool {
-        self.is_wall() && self.y1 <= self.y2
+        self.is_vertical() && self.y1 <= self.y2
     }
 
     /// 오른쪽 벽인가(원본 `RightWall`).
     #[must_use]
     pub const fn is_right_wall(&self) -> bool {
-        self.is_wall() && self.y1 >= self.y2
+        self.is_vertical() && self.y1 >= self.y2
     }
 
     /// 기울기(높이/길이, 벽이면 0 — 원본 `SlopeFactor`).
@@ -93,10 +93,14 @@ impl Foothold {
         if self.is_wall() {
             return 0.0;
         }
-        let dx = (self.x2 - self.x1) as f32;
-        let dy = (self.y2 - self.y1) as f32;
-        let length = (dx * dx + dy * dy).sqrt();
-        if length > 0.0 { dy / length } else { 0.0 }
+        let dx = f64::from(self.x2) - f64::from(self.x1);
+        let dy = f64::from(self.y2) - f64::from(self.y1);
+        let length = dx.hypot(dy);
+        if length > 0.0 {
+            (dy / length) as f32
+        } else {
+            0.0
+        }
     }
 
     /// 기울기 법선 계수(원본 `SlopeNormalFactor`).
@@ -105,10 +109,14 @@ impl Foothold {
         if self.is_wall() {
             return 1.0;
         }
-        let dx = (self.x2 - self.x1) as f32;
-        let dy = (self.y2 - self.y1) as f32;
-        let length = (dx * dx + dy * dy).sqrt();
-        if length > 0.0 { dx.abs() / length } else { 1.0 }
+        let dx = f64::from(self.x2) - f64::from(self.x1);
+        let dy = f64::from(self.y2) - f64::from(self.y1);
+        let length = dx.hypot(dy);
+        if length > 0.0 {
+            (dx.abs() / length) as f32
+        } else {
+            1.0
+        }
     }
 
     /// 발판이 차지하는 사각형(원본 `FootholdArea`).
@@ -349,8 +357,8 @@ impl LadderRope {
 
     /// 길이(절댓값).
     #[must_use]
-    pub fn length(&self) -> i32 {
-        (self.y2 - self.y1).abs()
+    pub const fn length(&self) -> u32 {
+        self.y2.abs_diff(self.y1)
     }
 }
 
@@ -979,5 +987,49 @@ mod tests {
         assert_eq!(map_light.lights[0].inner_radius, 40.0);
         assert!((map_light.lights[0].outer_radius - 120.5).abs() < 1e-6);
         assert!(map_light.lights[0].color.is_none());
+    }
+
+    #[test]
+    fn reversed_ceiling_is_not_classified_as_vertical_wall() {
+        let ceiling = Foothold {
+            id: 1,
+            x1: 200,
+            y1: 50,
+            x2: 100,
+            y2: 50,
+            ..Foothold::from_node(&WzNode::directory("1"), 0, 0)
+        };
+        assert!(ceiling.is_reversed());
+        assert!(ceiling.is_wall());
+        assert!(!ceiling.is_vertical());
+        assert!(!ceiling.is_left_wall());
+        assert!(!ceiling.is_right_wall());
+    }
+
+    #[test]
+    fn slope_and_ladder_length_handle_extreme_coordinates() {
+        let wide = Foothold {
+            id: 1,
+            x1: -1_500_000_000,
+            y1: -1_500_000_000,
+            x2: 1_500_000_000,
+            y2: 1_500_000_000,
+            ..Foothold::from_node(&WzNode::directory("1"), 0, 0)
+        };
+        assert!(wide.slope_factor().is_finite());
+        assert!(wide.slope_normal_factor().is_finite());
+        assert!(wide.slope_factor() > 0.0);
+        assert!(wide.slope_normal_factor() > 0.0);
+
+        let extreme_rope = LadderRope {
+            index: 0,
+            x: 0,
+            y1: i32::MIN,
+            y2: i32::MAX,
+            is_ladder: true,
+            up: false,
+            page: 0,
+        };
+        assert_eq!(extreme_rope.length(), u32::MAX);
     }
 }

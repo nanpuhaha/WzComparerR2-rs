@@ -207,12 +207,16 @@ impl FootholdGraph {
         if foothold.is_vertical() {
             return foothold.y1.min(foothold.y2);
         }
-        let dx = (foothold.x2 - foothold.x1) as f32;
+        if !x.is_finite() {
+            return foothold.y1;
+        }
+        let dx = f64::from(foothold.x2) - f64::from(foothold.x1);
         if dx == 0.0 {
             return foothold.y1;
         }
-        let t = (x - foothold.x1 as f32) / dx;
-        let value = foothold.y1 as f32 + (foothold.y2 - foothold.y1) as f32 * t;
+        let dy = f64::from(foothold.y2) - f64::from(foothold.y1);
+        let t = (f64::from(x) - f64::from(foothold.x1)) / dx;
+        let value = f64::from(foothold.y1) + dy * t;
         value as i32
     }
 
@@ -224,7 +228,7 @@ impl FootholdGraph {
 
     /// 그룹 안에서 x를 덮는 첫 발판의 높이(원본 `TryGetY`).
     ///
-    /// 원본은 그룹 사각형 밖이면 `false`이고, 발판이 없으면 `false`다.
+    /// 원본은 그룹 사각형 밖이면 `false`이고, 발판이 없으면 `false`다. 벽(수직·뒤집힘)은 뺀다.
     #[must_use]
     pub fn try_get_y(&self, group: usize, x: i32) -> Option<i32> {
         let area = self.group_area(group)?;
@@ -233,7 +237,8 @@ impl FootholdGraph {
         }
         self.group_members(group).iter().find_map(|index| {
             let foothold = self.get(*index)?;
-            (foothold.x1 <= x && foothold.x2 >= x).then(|| self.y_on(foothold, x as f32))
+            (!foothold.is_wall() && foothold.x1 <= x && foothold.x2 >= x)
+                .then(|| self.y_on(foothold, x as f32))
         })
     }
 
@@ -251,6 +256,9 @@ impl FootholdGraph {
     /// 고른다. 거리는 정수 y 차이이고, `threshold`를 넘으면 `None`이다. 벽(수직·뒤집힘)은 뺀다.
     #[must_use]
     pub fn nearest_foothold(&self, x: i32, y: i32, threshold: i32) -> Option<usize> {
+        let Ok(limit) = u32::try_from(threshold) else {
+            return None;
+        };
         let mut below: Option<(i32, usize)> = None;
         let mut upper: Option<(i32, usize)> = None;
         for group in self.groups_at_x(x) {
@@ -275,16 +283,25 @@ impl FootholdGraph {
                 }
             }
         }
-        let distance_below = below.map_or(i32::MAX, |(value, _)| value - y);
-        let distance_upper = upper.map_or(i32::MAX, |(value, _)| y - value);
-        let nearest = distance_below.min(distance_upper);
-        if nearest > threshold {
-            return None;
-        }
-        if distance_below < distance_upper {
-            below.map(|(_, index)| index)
-        } else {
-            upper.map(|(_, index)| index)
+        match (below, upper) {
+            (Some((below_y, below_index)), Some((upper_y, upper_index))) => {
+                let distance_below = below_y.abs_diff(y);
+                let distance_upper = y.abs_diff(upper_y);
+                if distance_below.min(distance_upper) > limit {
+                    None
+                } else if distance_below < distance_upper {
+                    Some(below_index)
+                } else {
+                    Some(upper_index)
+                }
+            }
+            (Some((below_y, below_index)), None) => {
+                (below_y.abs_diff(y) <= limit).then_some(below_index)
+            }
+            (None, Some((upper_y, upper_index))) => {
+                (y.abs_diff(upper_y) <= limit).then_some(upper_index)
+            }
+            (None, None) => None,
         }
     }
 
@@ -292,6 +309,9 @@ impl FootholdGraph {
     /// 아래에 있는 발판. 벽과 뒤집힌 발판은 뺀다.
     #[must_use]
     pub fn raycast(&self, x: f32, y: f32) -> Option<usize> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
         let mut below: Option<(i32, usize)> = None;
         let mut upper: Option<(i32, usize)> = None;
         for group in self.groups_at_x(x.round() as i32) {
@@ -303,11 +323,11 @@ impl FootholdGraph {
                     continue;
                 }
                 let area = foothold.area();
-                if x < area.left as f32 || x > area.right as f32 {
+                if !(area.left as f32..=area.right as f32).contains(&x) {
                     continue;
                 }
                 let value = self.y_on(foothold, x);
-                if value as f32 >= y {
+                if f64::from(value) >= f64::from(y) {
                     if below.is_none_or(|(best, _)| value < best) {
                         below = Some((value, *index));
                     }
@@ -322,6 +342,9 @@ impl FootholdGraph {
     /// 한 그룹 안에서 아래로 가장 가까운 발판(원본 `VRayCastingTestInCurGroup`).
     #[must_use]
     pub fn raycast_in_group(&self, group: usize, x: f32, y: f32) -> Option<usize> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
         let mut below: Option<(i32, usize)> = None;
         for index in self.group_members(group) {
             let Some(foothold) = self.get(*index) else {
@@ -331,11 +354,11 @@ impl FootholdGraph {
                 continue;
             }
             let area = foothold.area();
-            if x < area.left as f32 || x > area.right as f32 {
+            if !(area.left as f32..=area.right as f32).contains(&x) {
                 continue;
             }
             let value = self.y_on(foothold, x);
-            if value as f32 >= y && below.is_none_or(|(best, _)| value < best) {
+            if f64::from(value) >= f64::from(y) && below.is_none_or(|(best, _)| value < best) {
                 below = Some((value, *index));
             }
         }
@@ -359,11 +382,24 @@ impl FootholdGraph {
     /// 두 점으로 만든 이동 사각형(원본은 여백 `margin`을 더한다).
     #[must_use]
     pub fn motion_rect(from: (f32, f32), to: (f32, f32), margin: i32) -> MapRect {
+        if from.0.is_nan() || from.1.is_nan() || to.0.is_nan() || to.1.is_nan() {
+            return MapRect::default();
+        }
+        let floor_i32 = |value: f32| -> i32 {
+            f64::from(value)
+                .floor()
+                .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+        };
+        let ceil_i32 = |value: f32| -> i32 {
+            f64::from(value)
+                .ceil()
+                .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+        };
         MapRect::new(
-            from.0.min(to.0).floor() as i32 - margin,
-            from.1.min(to.1).floor() as i32 - margin,
-            from.0.max(to.0).ceil() as i32 + margin,
-            from.1.max(to.1).ceil() as i32 + margin,
+            floor_i32(from.0.min(to.0)).saturating_sub(margin),
+            floor_i32(from.1.min(to.1)).saturating_sub(margin),
+            ceil_i32(from.0.max(to.0)).saturating_add(margin),
+            ceil_i32(from.1.max(to.1)).saturating_add(margin),
         )
     }
 }
@@ -388,12 +424,15 @@ impl MapRect {
 /// `pos1 → pos2`의 진행도 `t`(0..1)를 돌려준다. 평행하거나 만나지 않으면 `None`.
 #[must_use]
 pub fn intersection_time(foothold: &Foothold, pos1: (f32, f32), pos2: (f32, f32)) -> Option<f32> {
-    let dx = f64::from(pos2.0 - pos1.0);
-    let dy = f64::from(pos2.1 - pos1.1);
-    let ex = f64::from(foothold.x2 - foothold.x1);
-    let ey = f64::from(foothold.y2 - foothold.y1);
+    if !(pos1.0.is_finite() && pos1.1.is_finite() && pos2.0.is_finite() && pos2.1.is_finite()) {
+        return None;
+    }
+    let dx = f64::from(pos2.0) - f64::from(pos1.0);
+    let dy = f64::from(pos2.1) - f64::from(pos1.1);
+    let ex = f64::from(foothold.x2) - f64::from(foothold.x1);
+    let ey = f64::from(foothold.y2) - f64::from(foothold.y1);
     let denominator = dx * ey - dy * ex;
-    if denominator == 0.0 {
+    if denominator == 0.0 || !denominator.is_finite() {
         return None;
     }
     let ox = f64::from(foothold.x1) - f64::from(pos1.0);
@@ -414,22 +453,28 @@ pub fn intersection_time(foothold: &Foothold, pos1: (f32, f32), pos2: (f32, f32)
 /// 올라갈 때) 막는다.
 #[must_use]
 pub fn blocking_contact(foothold: &Foothold, from: (f32, f32), to: (f32, f32)) -> Option<f32> {
-    let delta_x = to.0 - from.0;
-    let delta_y = to.1 - from.1;
+    if !(from.0.is_finite() && from.1.is_finite() && to.0.is_finite() && to.1.is_finite()) {
+        return None;
+    }
+    let delta_x = f64::from(to.0) - f64::from(from.0);
+    let delta_y = f64::from(to.1) - f64::from(from.1);
     if foothold.is_vertical() {
+        let wall_x = f64::from(foothold.x1);
+        let from_x = f64::from(from.0);
         let blocked = if delta_x == 0.0 {
             return None;
         } else if delta_x < 0.0 {
-            foothold.is_left_wall() && from.0 >= foothold.x1 as f32
+            foothold.is_left_wall() && from_x >= wall_x
         } else {
-            foothold.is_right_wall() && from.0 <= foothold.x1 as f32
+            foothold.is_right_wall() && from_x <= wall_x
         };
         if !blocked {
             return None;
         }
     } else {
-        let approach = (foothold.x2 - foothold.x1) as f32 * delta_y
-            - (foothold.y2 - foothold.y1) as f32 * delta_x;
+        let ex = f64::from(foothold.x2) - f64::from(foothold.x1);
+        let ey = f64::from(foothold.y2) - f64::from(foothold.y1);
+        let approach = ex * delta_y - ey * delta_x;
         if approach <= 0.0 || (foothold.is_reversed() && delta_y >= 0.0) {
             return None;
         }
@@ -440,6 +485,17 @@ pub fn blocking_contact(foothold: &Foothold, from: (f32, f32), to: (f32, f32)) -
 /// 두 선분이 교차하는가(원본 `intersects`, `onSegment` 포함).
 #[must_use]
 pub fn segments_intersect(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)) -> bool {
+    if !(a.0.is_finite()
+        && a.1.is_finite()
+        && b.0.is_finite()
+        && b.1.is_finite()
+        && c.0.is_finite()
+        && c.1.is_finite()
+        && d.0.is_finite()
+        && d.1.is_finite())
+    {
+        return false;
+    }
     let ab_c = ccw(a, b, c);
     let ab_d = ccw(a, b, d);
     let cd_a = ccw(c, d, a);
@@ -454,11 +510,12 @@ pub fn segments_intersect(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, 
 }
 
 fn on_segment(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
-    a.0.min(b.0) <= c.0 && c.0 <= a.0.max(b.0) && a.1.min(b.1) <= c.1 && c.1 <= a.1.max(b.1)
+    (a.0.min(b.0)..=a.0.max(b.0)).contains(&c.0) && (a.1.min(b.1)..=a.1.max(b.1)).contains(&c.1)
 }
 
 fn ccw(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> i32 {
-    let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+    let area = (f64::from(b.0) - f64::from(a.0)) * (f64::from(c.1) - f64::from(a.1))
+        - (f64::from(b.1) - f64::from(a.1)) * (f64::from(c.0) - f64::from(a.0));
     if area > 0.0 {
         1
     } else if area < 0.0 {
@@ -785,5 +842,117 @@ mod tests {
         let wall = super::MapRect::new(100, 0, 100, 50);
         let motion = FootholdGraph::motion_rect((90.0, 10.0), (110.0, 10.0), 20);
         assert!(wall.intersects(motion));
+    }
+
+    #[test]
+    fn extreme_coordinates_do_not_overflow_geometry() {
+        let wide = foothold(1, -1_500_000_000, 100, 1_500_000_000, 200, 0, 0);
+        let tall = foothold(2, 0, -1_500_000_000, 100, 1_500_000_000, 0, 0);
+        let group = FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![wide.clone(), tall.clone()],
+        };
+        let graph = FootholdGraph::build(&[group]);
+        assert_eq!(graph.y_on(&wide, 0.0), 150);
+        assert_eq!(graph.y_on(&tall, 50.0), 0);
+        assert!(super::intersection_time(&wide, (0.0, 0.0), (0.0, 300.0)).is_some());
+        assert!(super::blocking_contact(&wide, (0.0, 0.0), (0.0, 300.0)).is_some());
+
+        let rect = FootholdGraph::motion_rect((-3e9, -3e9), (3e9, 3e9), 20);
+        assert_eq!(rect.left, i32::MIN);
+        assert_eq!(rect.top, i32::MIN);
+        assert_eq!(rect.right, i32::MAX);
+        assert_eq!(rect.bottom, i32::MAX);
+
+        let inf_rect =
+            FootholdGraph::motion_rect((f32::NEG_INFINITY, 0.0), (f32::INFINITY, 0.0), 20);
+        assert_eq!(inf_rect.left, i32::MIN);
+        assert_eq!(inf_rect.right, i32::MAX);
+    }
+
+    #[test]
+    fn nearest_foothold_handles_i32_min_and_i32_max_threshold_sentinel() {
+        let group = FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![foothold(1, 0, 10, 100, 10, 0, 0)],
+        };
+        let graph = FootholdGraph::build(&[group]);
+        // y = i32::MIN에서도 뺄셈 오버플로 없이 threshold 초과 시 None을 돌려준다.
+        assert_eq!(graph.nearest_foothold(50, i32::MIN, 100), None);
+        // 음수 threshold는 항상 None.
+        assert_eq!(graph.nearest_foothold(50, 10, -1), None);
+
+        // upper가 없고 below 거리가 정확히 i32::MAX여도 센티널 충돌로 버려지면 안 된다.
+        let max_below = FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![foothold(10, 0, i32::MAX, 100, i32::MAX, 0, 0)],
+        };
+        let graph_max = FootholdGraph::build(&[max_below]);
+        assert_eq!(graph_max.nearest_foothold(50, 0, i32::MAX), Some(0));
+    }
+
+    #[test]
+    fn non_finite_inputs_do_not_bypass_bounds_or_create_fake_hits() {
+        let graph = graph();
+        assert_eq!(graph.raycast(f32::NAN, 0.0), None);
+        assert_eq!(graph.raycast(50.0, f32::NAN), None);
+        assert_eq!(graph.raycast(f32::INFINITY, 0.0), None);
+        assert_eq!(graph.raycast_in_group(0, f32::NAN, 0.0), None);
+        assert_eq!(graph.raycast_in_group(0, 50.0, f32::NEG_INFINITY), None);
+
+        let flat = graph.get_by_id(1).expect("발판 1");
+        assert_eq!(graph.y_on(flat, f32::NAN), 100);
+        assert_eq!(graph.y_on(flat, f32::INFINITY), 100);
+
+        assert_eq!(
+            super::intersection_time(flat, (f32::NAN, 0.0), (50.0, 200.0)),
+            None
+        );
+        assert_eq!(
+            super::blocking_contact(flat, (50.0, 0.0), (f32::NAN, 200.0)),
+            None
+        );
+        assert!(!super::segments_intersect(
+            (f32::NAN, 5.0),
+            (10.0, 5.0),
+            (10.0, 5.0),
+            (20.0, 5.0)
+        ));
+        assert!(!super::segments_intersect(
+            (0.0, 0.0),
+            (10.0, 10.0),
+            (f32::INFINITY, 5.0),
+            (5.0, 5.0)
+        ));
+        assert_eq!(
+            FootholdGraph::motion_rect((f32::NAN, 0.0), (10.0, 10.0), 20),
+            super::MapRect::default()
+        );
+    }
+
+    #[test]
+    fn try_get_y_skips_vertical_walls_and_reversed_footholds() {
+        let group = FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![
+                foothold(1, 50, 10, 50, 100, 0, 0),  // 수직 벽
+                foothold(2, 100, 50, 0, 50, 0, 0),   // 뒤집힌 발판
+                foothold(3, 0, 100, 100, 100, 0, 0), // 실제 바닥
+            ],
+        };
+        let graph = FootholdGraph::build(&[group]);
+        assert_eq!(graph.try_get_y(0, 50), Some(100));
+
+        let wall_only = FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![foothold(1, 50, 10, 50, 100, 0, 0)],
+        };
+        let wall_graph = FootholdGraph::build(&[wall_only]);
+        assert_eq!(wall_graph.try_get_y(0, 50), None);
     }
 }
