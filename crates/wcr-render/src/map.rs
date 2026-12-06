@@ -263,19 +263,57 @@ impl MapCamera {
     pub fn fit_all(world: MapRect, width: u32, height: u32) -> Self {
         let mut camera = Self::fit(world, width, height);
         if !world.is_empty() {
-            let zoom_x = width.max(1) as f32 / world.width() as f32;
-            let zoom_y = height.max(1) as f32 / world.height() as f32;
-            camera.zoom = zoom_x.min(zoom_y).clamp(MIN_ZOOM, 1.0);
+            let zoom_x = if world.width() > 0 {
+                width.max(1) as f32 / world.width() as f32
+            } else {
+                f32::INFINITY
+            };
+            let zoom_y = if world.height() > 0 {
+                height.max(1) as f32 / world.height() as f32
+            } else {
+                f32::INFINITY
+            };
+            let zoom = zoom_x.min(zoom_y);
+            camera.zoom = if zoom.is_finite() {
+                zoom.clamp(MIN_ZOOM, 1.0)
+            } else {
+                1.0
+            };
         }
         camera
     }
 
-    /// 값을 직접 지정한다(배율은 범위로 자른다).
+    /// 값을 직접 지정한다(배율은 범위로 자르고, 비유한 좌표·배율은 월드 중심으로 돌린다).
     #[must_use]
     pub fn new(center: (f32, f32), zoom: f32, width: u32, height: u32, world: MapRect) -> Self {
+        let zoom = if zoom.is_finite() {
+            zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+        } else {
+            1.0
+        };
+        let fallback = if world.is_empty() {
+            (0.0, 0.0)
+        } else {
+            (
+                ((f64::from(world.left) + f64::from(world.right)) / 2.0) as f32,
+                ((f64::from(world.top) + f64::from(world.bottom)) / 2.0) as f32,
+            )
+        };
+        let center = (
+            if center.0.is_finite() {
+                center.0
+            } else {
+                fallback.0
+            },
+            if center.1.is_finite() {
+                center.1
+            } else {
+                fallback.1
+            },
+        );
         Self {
             center,
-            zoom: zoom.clamp(MIN_ZOOM, MAX_ZOOM),
+            zoom,
             width,
             height,
             world,
@@ -327,30 +365,50 @@ impl MapCamera {
 
     /// 월드 중심을 옮긴다(경계가 켜져 있으면 붙인다).
     pub fn set_center(&mut self, x: f32, y: f32) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
         self.center = (x, y);
         self.clamp_to_world();
     }
 
     /// 화면 픽셀만큼 끌어 옮긴다(오른쪽으로 끌면 지도가 오른쪽으로 간다 → 중심은 왼쪽으로).
     pub fn pan_screen(&mut self, dx: f32, dy: f32) {
-        self.center.0 -= dx / self.zoom;
-        self.center.1 -= dy / self.zoom;
+        if !dx.is_finite() || !dy.is_finite() {
+            return;
+        }
+        let next_x = self.center.0 - dx / self.zoom;
+        let next_y = self.center.1 - dy / self.zoom;
+        if !next_x.is_finite() || !next_y.is_finite() {
+            return;
+        }
+        self.center = (next_x, next_y);
         self.clamp_to_world();
     }
 
     /// 배율을 지정한다(커서 아래 월드 점은 유지하지 않는다).
     pub fn set_zoom(&mut self, zoom: f32) {
+        if !zoom.is_finite() {
+            return;
+        }
         self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         self.clamp_to_world();
     }
 
     /// 화면의 한 점을 고정한 채 배율을 바꾼다(휠 확대).
     pub fn zoom_at(&mut self, screen: (f32, f32), factor: f32) {
+        if !screen.0.is_finite() || !screen.1.is_finite() || !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
         let before = self.screen_to_world(screen.0, screen.1);
-        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let next_zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.zoom = next_zoom;
         let after = self.screen_to_world(screen.0, screen.1);
-        self.center.0 += before.0 - after.0;
-        self.center.1 += before.1 - after.1;
+        let next_x = self.center.0 + before.0 - after.0;
+        let next_y = self.center.1 + before.1 - after.1;
+        if next_x.is_finite() && next_y.is_finite() {
+            self.center = (next_x, next_y);
+        }
         self.clamp_to_world();
     }
 
@@ -385,29 +443,46 @@ impl MapCamera {
         )
     }
 
-    /// 월드 밖으로 나가지 않게 중심을 붙인다(월드가 화면보다 작으면 가운데).
+    /// 월드 밖으로 나가지 않게 중심을 붙인다(월드가 화면보다 작거나 반올림 역전 시 가운데).
     pub fn clamp_to_world(&mut self) {
         if !self.clamp || self.world.is_empty() {
             return;
         }
-        let half_w = self.width as f32 / 2.0 / self.zoom;
-        let half_h = self.height as f32 / 2.0 / self.zoom;
-        let (world_w, world_h) = (self.world.width() as f32, self.world.height() as f32);
-        self.center.0 = if world_w <= half_w * 2.0 {
-            (self.world.left as f32 + self.world.right as f32) / 2.0
+        let zoom = f64::from(self.zoom);
+        if !zoom.is_finite() || zoom <= 0.0 {
+            return;
+        }
+        let half_w = f64::from(self.width) / 2.0 / zoom;
+        let half_h = f64::from(self.height) / 2.0 / zoom;
+
+        let left = f64::from(self.world.left);
+        let right = f64::from(self.world.right);
+        let min_x = left + half_w;
+        let max_x = right - half_w;
+        self.center.0 = if min_x >= max_x {
+            ((left + right) / 2.0) as f32
         } else {
-            self.center.0.clamp(
-                self.world.left as f32 + half_w,
-                self.world.right as f32 - half_w,
-            )
+            let cx = if self.center.0.is_finite() {
+                f64::from(self.center.0)
+            } else {
+                (left + right) / 2.0
+            };
+            cx.clamp(min_x, max_x) as f32
         };
-        self.center.1 = if world_h <= half_h * 2.0 {
-            (self.world.top as f32 + self.world.bottom as f32) / 2.0
+
+        let top = f64::from(self.world.top);
+        let bottom = f64::from(self.world.bottom);
+        let min_y = top + half_h;
+        let max_y = bottom - half_h;
+        self.center.1 = if min_y >= max_y {
+            ((top + bottom) / 2.0) as f32
         } else {
-            self.center.1.clamp(
-                self.world.top as f32 + half_h,
-                self.world.bottom as f32 - half_h,
-            )
+            let cy = if self.center.1.is_finite() {
+                f64::from(self.center.1)
+            } else {
+                (top + bottom) / 2.0
+            };
+            cy.clamp(min_y, max_y) as f32
         };
     }
 }
@@ -660,13 +735,16 @@ pub fn render_map(
     options: &MapViewOptions,
 ) -> (RasterImage, MapViewStats) {
     let mut frame = RasterImage::new(camera.width(), camera.height());
-    if options.background.a > 0 {
-        frame.fill(options.background);
-    }
     let mut stats = MapViewStats {
         life: data.life.len(),
         ..MapViewStats::default()
     };
+    if frame.is_empty() {
+        return (frame, stats);
+    }
+    if options.background.a > 0 {
+        frame.fill(options.background);
+    }
     let mut painter = FramePainter {
         camera,
         frame: &mut frame,
@@ -742,19 +820,35 @@ impl FramePainter<'_> {
                     }
                 }
                 // 원본 `LayerNode`의 컨테이너 순서: `Obj` → `Reactor` → `Tile` → `Foothold`.
+                if options.show_reactors && level == i32::from(reactor_level) {
+                    self.draw_reactors(data, sprites, options);
+                }
                 if options.show_tiles {
-                    let mut tiles: Vec<&Tile> = layer.tiles.iter().collect();
-                    tiles.sort_by_key(|tile| {
-                        (tile_z(layer, tile, sprites, options.time_ms), tile.index)
+                    let mut tiles: Vec<(&Tile, Option<SpriteFrame>)> =
+                        Vec::with_capacity(layer.tiles.len());
+                    for tile in &layer.tiles {
+                        let sprite = match layer.tile_sprite_key(tile) {
+                            Some(key) => self.fetch(&key, sprites, options.time_ms),
+                            None => {
+                                self.stats.missing += 1;
+                                None
+                            }
+                        };
+                        tiles.push((tile, sprite));
+                    }
+                    tiles.sort_by_key(|(tile, sprite)| {
+                        (sprite.as_ref().map(|s| s.z).unwrap_or(0), tile.index)
                     });
-                    for tile in tiles {
-                        if self.draw_tile(layer, tile, sprites, options) {
+                    for (tile, sprite) in tiles {
+                        if let Some(sprite) = sprite
+                            && self.draw_tile_sprite(tile, &sprite)
+                        {
                             self.stats.tiles += 1;
                         }
                     }
                 }
-            }
-            if options.show_reactors && level == i32::from(reactor_level) {
+            } else if options.show_reactors && level == i32::from(reactor_level) {
+                // 희소 레이어(해당 층이 `data.layers`에 없는 경우) 폴백.
                 self.draw_reactors(data, sprites, options);
             }
             // 원본 `LayerNode.Foothold` 컨테이너 — 타일 뒤, 이 층에 붙은 생명체.
@@ -787,6 +881,8 @@ impl FramePainter<'_> {
         // 물·빛(MAP-05) — 장면 위에 한 번 적용한다(원본 `ApplyLightMap`과 같은 순서).
         self.apply_light(data, sprites, options);
         self.apply_water(options);
+        let view_w = self.camera.width() as f32;
+        let view_h = self.camera.height() as f32;
         if options.show_footholds {
             for group in &data.footholds {
                 for foothold in &group.footholds {
@@ -796,6 +892,18 @@ impl FramePainter<'_> {
                     let (x2, y2) = self
                         .camera
                         .world_to_screen(foothold.x2 as f32, foothold.y2 as f32);
+                    if !x1.is_finite()
+                        || !y1.is_finite()
+                        || !x2.is_finite()
+                        || !y2.is_finite()
+                        || x1.max(x2) < 0.0
+                        || x1.min(x2) >= view_w
+                        || y1.max(y2) < 0.0
+                        || y1.min(y2) >= view_h
+                    {
+                        self.stats.culled += 1;
+                        continue;
+                    }
                     self.frame.draw_line(
                         x1.round() as i32,
                         y1.round() as i32,
@@ -820,6 +928,17 @@ impl FramePainter<'_> {
                 let (_, y2) = self
                     .camera
                     .world_to_screen(rope.x as f32, rope.bottom() as f32);
+                if !x.is_finite()
+                    || !y1.is_finite()
+                    || !y2.is_finite()
+                    || x < 0.0
+                    || x >= view_w
+                    || y1.max(y2) < 0.0
+                    || y1.min(y2) >= view_h
+                {
+                    self.stats.culled += 1;
+                    continue;
+                }
                 self.frame.draw_line(
                     x.round() as i32,
                     y1.round() as i32,
@@ -840,6 +959,16 @@ impl FramePainter<'_> {
                 let (x, y) = self
                     .camera
                     .world_to_screen(portal.x as f32, portal.y as f32);
+                if !x.is_finite() || !y.is_finite() {
+                    self.stats.culled += 1;
+                    continue;
+                }
+                let cx = x.round();
+                let cy = y.round();
+                if cx + 4.0 < 0.0 || cx - 4.0 >= view_w || cy + 4.0 < 0.0 || cy - 20.0 >= view_h {
+                    self.stats.culled += 1;
+                    continue;
+                }
                 let color = match portal.kind {
                     wcr_core::map::PortalKind::StartPoint => Color {
                         r: 255,
@@ -854,7 +983,7 @@ impl FramePainter<'_> {
                         a: 240,
                     },
                 };
-                let center = (x.round() as i32, y.round() as i32);
+                let center = (cx as i32, cy as i32);
                 self.frame
                     .draw_line(center.0, center.1 - 12, center.0, center.1 + 4, color);
                 self.frame.draw_circle(center.0, center.1 - 16, 4, color);
@@ -1185,6 +1314,8 @@ impl FramePainter<'_> {
         sprites: &mut dyn SpriteSource,
         options: &MapViewOptions,
     ) -> bool {
+        const MAX_BACK_TILES: i64 = 65_536;
+
         if !visible_in_screen_mode(back, options, (self.camera.width(), self.camera.height())) {
             self.stats.culled += 1;
             return false;
@@ -1197,15 +1328,19 @@ impl FramePainter<'_> {
             return false;
         };
         let (image_width, image_height) = (sprite.image.width(), sprite.image.height());
-        let (mut world_x, mut world_y) = (back.x as f32, back.y as f32);
+        if image_width == 0 || image_height == 0 {
+            self.stats.culled += 1;
+            return false;
+        }
+        let (mut world_x, mut world_y) = (f64::from(back.x), f64::from(back.y));
         let step_x = back
             .tile_step_x(image_width)
-            .map(|step| step as f32)
-            .unwrap_or(image_width as f32);
+            .map(f64::from)
+            .unwrap_or_else(|| f64::from(image_width));
         let step_y = back
             .tile_step_y(image_height)
-            .map(|step| step as f32)
-            .unwrap_or(image_height as f32);
+            .map(f64::from)
+            .unwrap_or_else(|| f64::from(image_height));
 
         if back.flow_x.is_some() || back.flow_y.is_some() {
             if let Some(rate) = back.flow_x
@@ -1223,34 +1358,118 @@ impl FramePainter<'_> {
             if back.tile_mode.scroll_horizontal() {
                 world_x += back_scroll_offset(back, back.rx, back.wx, step_x, options.time_ms);
             } else {
-                world_x += anchor.0 * (100 + back.rx) as f32 / 100.0;
+                world_x += f64::from(anchor.0) * (100_i64 + i64::from(back.rx)) as f64 / 100.0;
             }
             if back.tile_mode.scroll_vertical() {
                 world_y += back_scroll_offset(back, back.ry, back.wy, step_y, options.time_ms);
             } else {
-                world_y += anchor.1 * (100 + back.ry) as f32 / 100.0;
+                world_y += f64::from(anchor.1) * (100_i64 + i64::from(back.ry)) as f64 / 100.0;
             }
         }
-        let (screen_x, screen_y) = self
-            .camera
-            .world_to_screen(world_x.floor(), world_y.floor());
+        let zoom = f64::from(self.camera.zoom());
+        let screen_x = (world_x.floor() - f64::from(self.camera.center().0)) * zoom
+            + f64::from(self.camera.width()) / 2.0;
+        let screen_y = (world_y.floor() - f64::from(self.camera.center().1)) * zoom
+            + f64::from(self.camera.height()) / 2.0;
 
         // 기준점은 뒤집힘도 반영한다(원본 `MeshBatcher.DrawItem`의 `FlipX` 기준점 =
         // `(Width - Origin.X, Origin.Y)`). 배경도 `flip`이면 같은 규칙이다.
-        let (left, top) = self.sprite_topleft(screen_x, screen_y, &sprite, back.flip);
+        let origin_x = if back.flip {
+            f64::from(image_width) - f64::from(sprite.origin.0)
+        } else {
+            f64::from(sprite.origin.0)
+        };
+        let left = screen_x - origin_x * zoom;
+        let top = screen_y - f64::from(sprite.origin.1) * zoom;
 
         // 타일 범위: 화면 사각형을 덮는 인덱스.
         let repeat_x = back.tile_mode.horizontal() && step_x > 0.0;
         let repeat_y = back.tile_mode.vertical() && step_y > 0.0;
-        if !repeat_x && !repeat_y && !self.sprite_visible(left, top, &sprite) {
+        if !repeat_x && !repeat_y && !self.sprite_visible(left as f32, top as f32, &sprite) {
             self.stats.culled += 1;
             return false;
         }
+
+        // 1×1 단색·스텁 타일은 수십억 회 `blit` 대신 화면 덮개 영역을 직접 한 번 채운다.
+        if image_width == 1 && image_height == 1 && (repeat_x || repeat_y) {
+            let tile_screen = zoom.round().max(1.0);
+            let raw_step_x = step_x * zoom;
+            let raw_step_y = step_y * zoom;
+            if (!repeat_x || raw_step_x <= tile_screen) && (!repeat_y || raw_step_y <= tile_screen)
+            {
+                let alpha = mul_alpha(back.alpha, sprite.alpha);
+                if alpha == 0 {
+                    self.stats.culled += 1;
+                    return false;
+                }
+                let Some(source) = sprite.image.pixel(0, 0) else {
+                    self.stats.culled += 1;
+                    return false;
+                };
+                if source[3] == 0 || (u32::from(source[3]) * u32::from(alpha)) < 255 {
+                    self.stats.culled += 1;
+                    return false;
+                }
+                let frame_w = i64::from(self.frame.width());
+                let frame_h = i64::from(self.frame.height());
+                let (x0, x1) = if repeat_x {
+                    (0_i64, frame_w)
+                } else {
+                    (
+                        (left.floor() as i64).max(0),
+                        ((left.floor() + tile_screen) as i64).min(frame_w),
+                    )
+                };
+                let (y0, y1) = if repeat_y {
+                    (0_i64, frame_h)
+                } else {
+                    (
+                        (top.floor() as i64).max(0),
+                        ((top.floor() + tile_screen) as i64).min(frame_h),
+                    )
+                };
+                if x0 >= x1 || y0 >= y1 {
+                    self.stats.culled += 1;
+                    return false;
+                }
+                for py in y0..y1 {
+                    for px in x0..x1 {
+                        let Some(dest) = self.frame.pixel(px as i32, py as i32) else {
+                            continue;
+                        };
+                        let blended = if sprite.blend {
+                            blend_additive(dest, source, alpha)
+                        } else {
+                            blend(dest, source, alpha)
+                        };
+                        if let Some(blended) = blended {
+                            self.frame.set_pixel(
+                                px as i32,
+                                py as i32,
+                                Color {
+                                    r: blended[0],
+                                    g: blended[1],
+                                    b: blended[2],
+                                    a: blended[3],
+                                },
+                            );
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+
+        let screen_step_x = (step_x * zoom).max(1.0);
+        let screen_step_y = (step_y * zoom).max(1.0);
+        let sprite_screen_w = f64::from(image_width) * zoom;
+        let sprite_screen_h = f64::from(image_height) * zoom;
         let (start_x, end_x) = if repeat_x {
             tile_indices(
                 left,
-                step_x * self.camera.zoom(),
-                self.camera.width() as f32,
+                screen_step_x,
+                sprite_screen_w,
+                f64::from(self.camera.width()),
             )
         } else {
             (0, 1)
@@ -1258,23 +1477,39 @@ impl FramePainter<'_> {
         let (start_y, end_y) = if repeat_y {
             tile_indices(
                 top,
-                step_y * self.camera.zoom(),
-                self.camera.height() as f32,
+                screen_step_y,
+                sprite_screen_h,
+                f64::from(self.camera.height()),
             )
         } else {
             (0, 1)
         };
+        let count_x = end_x.saturating_sub(start_x).max(0);
+        let count_y = end_y.saturating_sub(start_y).max(0);
+        let (stride_x, stride_y) = if count_x.saturating_mul(count_y) > MAX_BACK_TILES {
+            let overlap_x = (sprite_screen_w / screen_step_x).floor().max(1.0) as i64;
+            let overlap_y = (sprite_screen_h / screen_step_y).floor().max(1.0) as i64;
+            (overlap_x, overlap_y)
+        } else {
+            (1, 1)
+        };
+
         let mut drawn = false;
-        for ty in start_y..end_y {
-            for tx in start_x..end_x {
-                let x = left + tx as f32 * step_x * self.camera.zoom();
-                let y = top + ty as f32 * step_y * self.camera.zoom();
-                if !self.sprite_visible(x, y, &sprite) {
-                    continue;
+        let mut blits = 0_i64;
+        let mut ty = start_y;
+        while ty < end_y && blits < MAX_BACK_TILES {
+            let mut tx = start_x;
+            while tx < end_x && blits < MAX_BACK_TILES {
+                let x = (left + tx as f64 * screen_step_x) as f32;
+                let y = (top + ty as f64 * screen_step_y) as f32;
+                if self.sprite_visible(x, y, &sprite) {
+                    self.blit(&sprite, x, y, back.flip, back.alpha);
+                    drawn = true;
+                    blits += 1;
                 }
-                self.blit(&sprite, x, y, back.flip, back.alpha);
-                drawn = true;
+                tx = tx.saturating_add(stride_x);
             }
+            ty = ty.saturating_add(stride_y);
         }
         if !drawn {
             self.stats.culled += 1;
@@ -1357,11 +1592,20 @@ impl FramePainter<'_> {
                     {
                         keys.push(key);
                     }
-                    self.fetch_any(&keys, sprites, options.time_ms)
+                    if keys.is_empty() {
+                        self.stats.missing += 1;
+                        None
+                    } else {
+                        self.fetch_any(&keys, sprites, options.time_ms)
+                    }
                 }
-                None => life
-                    .sprite_key()
-                    .and_then(|key| self.fetch(&key, sprites, options.time_ms)),
+                None => match life.sprite_key() {
+                    Some(key) => self.fetch(&key, sprites, options.time_ms),
+                    None => {
+                        self.stats.missing += 1;
+                        None
+                    }
+                },
             };
             items.push((life, sprite));
         }
@@ -1401,9 +1645,13 @@ impl FramePainter<'_> {
     ) {
         let mut items: Vec<(&wcr_core::map::Reactor, Option<SpriteFrame>)> = Vec::new();
         for reactor in &data.reactors {
-            let sprite = reactor
-                .sprite_key()
-                .and_then(|key| self.fetch(&key, sprites, options.time_ms));
+            let sprite = match reactor.sprite_key() {
+                Some(key) => self.fetch(&key, sprites, options.time_ms),
+                None => {
+                    self.stats.missing += 1;
+                    None
+                }
+            };
             items.push((reactor, sprite));
         }
         items.sort_by_key(|(reactor, sprite)| {
@@ -1495,28 +1743,15 @@ impl FramePainter<'_> {
         true
     }
 
-    /// 타일 하나.
-    fn draw_tile(
-        &mut self,
-        layer: &wcr_core::map::Layer,
-        tile: &Tile,
-        sprites: &mut dyn SpriteSource,
-        options: &MapViewOptions,
-    ) -> bool {
-        let Some(key) = layer.tile_sprite_key(tile) else {
-            self.stats.missing += 1;
-            return false;
-        };
-        let Some(sprite) = self.fetch(&key, sprites, options.time_ms) else {
-            return false;
-        };
+    /// 미리 가져온 타일 스프라이트 하나를 그린다.
+    fn draw_tile_sprite(&mut self, tile: &Tile, sprite: &SpriteFrame) -> bool {
         let (x, y) = self.camera.world_to_screen(tile.x as f32, tile.y as f32);
-        let (left, top) = self.sprite_topleft(x, y, &sprite, false);
-        if !self.sprite_visible(left, top, &sprite) {
+        let (left, top) = self.sprite_topleft(x, y, sprite, false);
+        if !self.sprite_visible(left, top, sprite) {
             self.stats.culled += 1;
             return false;
         }
-        self.blit(&sprite, left, top, false, 255);
+        self.blit(sprite, left, top, false, 255);
         true
     }
 
@@ -1584,19 +1819,18 @@ impl FramePainter<'_> {
             }
             self.blit(&sprite, left, top, preview.flip, preview.alpha);
             self.stats.previews += 1;
-            let width = (sprite.image.width() as f32 * self.camera.zoom())
-                .ceil()
-                .max(0.0) as u32;
-            let height = (sprite.image.height() as f32 * self.camera.zoom())
-                .ceil()
-                .max(0.0) as u32;
-            self.stats.preview_rects.push((
-                index,
-                left.round() as i32,
-                top.round() as i32,
-                width,
-                height,
-            ));
+            if sprite.image.width() > 0 && sprite.image.height() > 0 {
+                let zoom = self.camera.zoom();
+                let width = (sprite.image.width() as f32 * zoom).round().max(1.0) as u32;
+                let height = (sprite.image.height() as f32 * zoom).round().max(1.0) as u32;
+                self.stats.preview_rects.push((
+                    index,
+                    left.floor() as i32,
+                    top.floor() as i32,
+                    width,
+                    height,
+                ));
+            }
         }
     }
 
@@ -1627,35 +1861,39 @@ impl FramePainter<'_> {
     /// 혼합(`blend`)이면 목적지에 더한다(원본 `BlendState.Additive`).
     fn blit(&mut self, sprite: &SpriteFrame, left: f32, top: f32, flip: bool, alpha: u8) {
         let alpha = mul_alpha(alpha, sprite.alpha);
-        if alpha == 0 {
+        if alpha == 0 || !left.is_finite() || !top.is_finite() {
             return;
         }
         let zoom = self.camera.zoom();
+        if !zoom.is_finite() || zoom <= 0.0 {
+            return;
+        }
         let width = sprite.image.width();
         let height = sprite.image.height();
         if width == 0 || height == 0 {
             return;
         }
-        let start_x = left.floor() as i32;
-        let start_y = top.floor() as i32;
-        let screen_w = (width as f32 * zoom).round().max(1.0) as i32;
-        let screen_h = (height as f32 * zoom).round().max(1.0) as i32;
-        let frame_w = self.frame.width() as i32;
-        let frame_h = self.frame.height() as i32;
-        for dy in 0..screen_h {
-            let y = start_y + dy;
-            if y < 0 || y >= frame_h {
-                continue;
-            }
+        let start_x = left.floor() as i64;
+        let start_y = top.floor() as i64;
+        let screen_w = (f64::from(width) * f64::from(zoom)).round().max(1.0) as i64;
+        let screen_h = (f64::from(height) * f64::from(zoom)).round().max(1.0) as i64;
+        let frame_w = i64::from(self.frame.width());
+        let frame_h = i64::from(self.frame.height());
+        let dy_start = (-start_y).max(0);
+        let dy_end = (frame_h - start_y).min(screen_h);
+        let dx_start = (-start_x).max(0);
+        let dx_end = (frame_w - start_x).min(screen_w);
+        if dy_start >= dy_end || dx_start >= dx_end {
+            return;
+        }
+        for dy in dy_start..dy_end {
+            let y = (start_y + dy) as i32;
             let source_y = ((dy as f32 + 0.5) / zoom).floor() as u32;
             if source_y >= height {
                 continue;
             }
-            for dx in 0..screen_w {
-                let x = start_x + dx;
-                if x < 0 || x >= frame_w {
-                    continue;
-                }
+            for dx in dx_start..dx_end {
+                let x = (start_x + dx) as i32;
                 let source_x = ((dx as f32 + 0.5) / zoom).floor() as u32;
                 if source_x >= width {
                     continue;
@@ -1664,6 +1902,9 @@ impl FramePainter<'_> {
                 let Some(source) = sprite.image.pixel(source_x as i32, source_y as i32) else {
                     continue;
                 };
+                if source[3] == 0 || (u32::from(source[3]) * u32::from(alpha)) < 255 {
+                    continue;
+                }
                 let Some(dest) = self.frame.pixel(x, y) else {
                     continue;
                 };
@@ -1825,44 +2066,35 @@ fn ordered_backs(data: &MapData, front: bool) -> Vec<&Back> {
     backs
 }
 
-/// 타일의 그리기 z(원본 `MeshItem.Z0` = 프레임의 `z`).
-///
-/// 정렬 키로 쓰므로 해석 비용을 아끼려고 첫 항목만 정렬 전에 한 번 물어본다(같은 키는 같은 z).
-fn tile_z(
-    layer: &wcr_core::map::Layer,
-    tile: &Tile,
-    sprites: &mut dyn SpriteSource,
-    time_ms: u32,
-) -> i32 {
-    layer
-        .tile_sprite_key(tile)
-        .and_then(|key| sprites.frame(&key, time_ms))
-        .map(|sprite| sprite.z)
-        .unwrap_or(0)
-}
-
 /// 원본 `GetBackScrollOffset` — 스크롤 배경의 시간 오프셋.
-fn back_scroll_offset(back: &Back, rate: i32, explicit: i32, tile: f32, time_ms: u32) -> f32 {
+fn back_scroll_offset(back: &Back, rate: i32, explicit: i32, tile: f64, time_ms: u32) -> f64 {
     let reference = if back.absolute_distance && explicit != 0 {
-        explicit.unsigned_abs() as f32
+        f64::from(explicit.unsigned_abs())
     } else {
         100.0
     };
-    let mut offset = rate as f32 * reference * time_ms as f32 / 20_000.0;
+    let mut offset = f64::from(rate) * reference * f64::from(time_ms) / 20_000.0;
     if tile > 0.0 {
         offset %= tile;
     }
     offset
 }
 
-/// 화면 한 축을 덮는 타일 인덱스 범위(음수 포함).
-fn tile_indices(start: f32, step: f32, screen: f32) -> (i32, i32) {
-    if step <= 0.0 {
+/// 화면 한 축을 덮는 타일 인덱스 범위(음수 포함, 중첩 타일 포함).
+fn tile_indices(start: f64, step: f64, sprite_extent: f64, screen: f64) -> (i64, i64) {
+    if !start.is_finite()
+        || !step.is_finite()
+        || !sprite_extent.is_finite()
+        || !screen.is_finite()
+        || step <= 0.0
+    {
         return (0, 1);
     }
-    let first = (-start / step).floor() as i32 - 1;
-    let last = ((screen - start) / step).ceil() as i32 + 1;
-    (first, last.max(first + 1))
+    let first_f = ((-start - sprite_extent.max(0.0)) / step).floor() - 1.0;
+    let last_f = ((screen - start) / step).ceil() + 1.0;
+    let first = first_f.clamp(-1e15, 1e15) as i64;
+    let last = last_f.clamp(-1e15, 1e15) as i64;
+    (first, last.max(first.saturating_add(1)))
 }
 
 /// 원본 `IsBackVisible` — `screenMode`가 있으면 해당 화면 모드에서만 그린다.
@@ -1884,7 +2116,7 @@ fn visible_in_screen_mode(back: &Back, options: &MapViewOptions, viewport: (u32,
     if back.screen_mode & 2 != 0 && screen == (1024, 768) {
         return true;
     }
-    back.screen_mode == options.display_mode + 1
+    i64::from(back.screen_mode) == i64::from(options.display_mode) + 1
 }
 
 /// 생명체가 붙은 층(원본 `LoadLife`: `fh`가 있으면 그 발판의 층, 없으면 `None`=하늘).
@@ -1972,18 +2204,70 @@ fn blend(dest: [u8; 4], source: [u8; 4], alpha: u8) -> Option<[u8; 4]> {
 
 /// 선·원·사각형(디버그 표식). `RasterImage`에 직접 그린다.
 impl RasterImage {
-    /// 선 하나(브레젠험).
+    /// 선 하나(뷰포트 클리핑 + `i64` 브레젠험).
     pub fn draw_line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: Color) {
-        let mut x = x0;
-        let mut y = y0;
-        let dx = (x1 - x0).abs();
-        let dy = -(y1 - y0).abs();
-        let sx = if x0 < x1 { 1 } else { -1 };
-        let sy = if y0 < y1 { 1 } else { -1 };
+        if self.is_empty() || color.a == 0 {
+            return;
+        }
+        let w_max_i32 = (self.width() - 1).min(i32::MAX as u32) as i32;
+        let h_max_i32 = (self.height() - 1).min(i32::MAX as u32) as i32;
+        let (cx0, cy0, cx1, cy1) = if x0 >= 0
+            && y0 >= 0
+            && x0 <= w_max_i32
+            && y0 <= h_max_i32
+            && x1 >= 0
+            && y1 >= 0
+            && x1 <= w_max_i32
+            && y1 <= h_max_i32
+        {
+            (i64::from(x0), i64::from(y0), i64::from(x1), i64::from(y1))
+        } else {
+            let x0f = f64::from(x0);
+            let y0f = f64::from(y0);
+            let dx = f64::from(x1) - x0f;
+            let dy = f64::from(y1) - y0f;
+            let w_max = f64::from(self.width() - 1);
+            let h_max = f64::from(self.height() - 1);
+            let mut t0 = 0.0_f64;
+            let mut t1 = 1.0_f64;
+            for (p, q) in [(-dx, x0f), (dx, w_max - x0f), (-dy, y0f), (dy, h_max - y0f)] {
+                if p == 0.0 {
+                    if q < 0.0 {
+                        return;
+                    }
+                } else {
+                    let r = q / p;
+                    if p < 0.0 {
+                        if r > t1 {
+                            return;
+                        }
+                        t0 = t0.max(r);
+                    } else {
+                        if r < t0 {
+                            return;
+                        }
+                        t1 = t1.min(r);
+                    }
+                }
+            }
+            (
+                (x0f + t0 * dx).round().clamp(0.0, w_max) as i64,
+                (y0f + t0 * dy).round().clamp(0.0, h_max) as i64,
+                (x0f + t1 * dx).round().clamp(0.0, w_max) as i64,
+                (y0f + t1 * dy).round().clamp(0.0, h_max) as i64,
+            )
+        };
+
+        let mut x = cx0;
+        let mut y = cy0;
+        let dx = (cx1 - cx0).abs();
+        let dy = -(cy1 - cy0).abs();
+        let sx = if cx0 < cx1 { 1_i64 } else { -1_i64 };
+        let sy = if cy0 < cy1 { 1_i64 } else { -1_i64 };
         let mut error = dx + dy;
         loop {
-            self.set_pixel(x, y, color);
-            if x == x1 && y == y1 {
+            self.set_pixel(x as i32, y as i32, color);
+            if x == cx1 && y == cy1 {
                 break;
             }
             let double = 2 * error;
@@ -1998,12 +2282,29 @@ impl RasterImage {
         }
     }
 
-    /// 속이 찬 원.
+    /// 속이 찬 원(뷰포트 클리핑 + 오버플로 방지).
     pub fn draw_circle(&mut self, cx: i32, cy: i32, radius: i32, color: Color) {
-        for dy in -radius..=radius {
-            for dx in -radius..=radius {
-                if dx * dx + dy * dy <= radius * radius {
-                    self.set_pixel(cx + dx, cy + dy, color);
+        if radius < 0 || color.a == 0 || self.is_empty() {
+            return;
+        }
+        let cx64 = i64::from(cx);
+        let cy64 = i64::from(cy);
+        let r = i64::from(radius);
+        let x0 = (cx64 - r).max(0);
+        let y0 = (cy64 - r).max(0);
+        let x1 = (cx64 + r).min(i64::from(self.width()) - 1);
+        let y1 = (cy64 + r).min(i64::from(self.height()) - 1);
+        if x0 > x1 || y0 > y1 {
+            return;
+        }
+        let r_sq = i128::from(r) * i128::from(r);
+        for py in y0..=y1 {
+            let dy = i128::from(py - cy64);
+            let dy_sq = dy * dy;
+            for px in x0..=x1 {
+                let dx = i128::from(px - cx64);
+                if dx * dx + dy_sq <= r_sq {
+                    self.set_pixel(px as i32, py as i32, color);
                 }
             }
         }
@@ -2117,18 +2418,30 @@ pub fn render_minimap(
         return frame;
     }
     // 월드 → 미니맵 픽셀(캔버스가 들어간 사각형 기준 — 레터박스 여백을 지킨다).
-    let scale_x = draw_w as f32 / region.width() as f32;
-    let scale_y = draw_h as f32 / region.height() as f32;
-    let map_x =
-        |world: i32| -> i32 { draw_x + ((world - region.left) as f32 * scale_x).round() as i32 };
-    let map_y =
-        |world: i32| -> i32 { draw_y + ((world - region.top) as f32 * scale_y).round() as i32 };
+    // `f64`로 투영하고 먼저 클램프한 뒤 `i32`로 바꿔 큰 `camera` 좌표에서도 오버플로가 없다.
+    let region_w = f64::from(region.right) - f64::from(region.left);
+    let region_h = f64::from(region.bottom) - f64::from(region.top);
+    if region_w <= 0.0 || region_h <= 0.0 || draw_w <= 0 || draw_h <= 0 {
+        return frame;
+    }
+    let scale_x = f64::from(draw_w) / region_w;
+    let scale_y = f64::from(draw_h) / region_h;
     let right_edge = draw_x + draw_w - 1;
     let bottom_edge = draw_y + draw_h - 1;
-    let left = map_x(camera.left).clamp(draw_x, right_edge);
-    let right = map_x(camera.right).clamp(draw_x, right_edge);
-    let top = map_y(camera.top).clamp(draw_y, bottom_edge);
-    let bottom = map_y(camera.bottom).clamp(draw_y, bottom_edge);
+    let map_x = |world: i32| -> i32 {
+        let projected =
+            f64::from(draw_x) + ((f64::from(world) - f64::from(region.left)) * scale_x).round();
+        projected.clamp(f64::from(draw_x), f64::from(right_edge)) as i32
+    };
+    let map_y = |world: i32| -> i32 {
+        let projected =
+            f64::from(draw_y) + ((f64::from(world) - f64::from(region.top)) * scale_y).round();
+        projected.clamp(f64::from(draw_y), f64::from(bottom_edge)) as i32
+    };
+    let left = map_x(camera.left);
+    let right = map_x(camera.right);
+    let top = map_y(camera.top);
+    let bottom = map_y(camera.bottom);
     frame.draw_rect(left, top, right, bottom, options.camera_color);
     frame
 }
@@ -3787,5 +4100,218 @@ mod slice2_tests {
         map.particles[0].placements[0].x = 53;
         let (_, stats) = render_map(&map, &camera, &mut sprites, &options);
         assert_eq!(stats.particles, 1, "{stats:?}");
+    }
+
+    #[test]
+    fn camera_rejects_non_finite_inputs_and_handles_f32_ulp_clamp() {
+        let world = MapRect::new(67_108_869, 0, 67_108_883, 100);
+        // f32 정밀도 한계(ULP=8)에서 예전에는 min_x > max_x로 패닉했다.
+        let mut cam = MapCamera::new((67_108_875.0, 50.0), 1.0, 12, 12, world);
+        cam.clamp_to_world();
+        assert!(cam.center().0.is_finite() && cam.center().1.is_finite());
+
+        // NaN / Inf 입력은 모두 거부되어야 한다.
+        let nan_cam = MapCamera::new((f32::NAN, f32::INFINITY), f32::NAN, 100, 100, world);
+        assert!(nan_cam.center().0.is_finite() && nan_cam.center().1.is_finite());
+        assert_eq!(nan_cam.zoom(), 1.0);
+
+        let before = cam.clone();
+        cam.set_zoom(f32::NAN);
+        assert_eq!(cam.zoom(), before.zoom());
+        cam.set_zoom(f32::INFINITY);
+        assert_eq!(cam.zoom(), before.zoom());
+        cam.zoom_at((f32::NAN, 5.0), 2.0);
+        assert_eq!(cam.zoom(), before.zoom());
+        cam.zoom_at((5.0, 5.0), -1.0);
+        assert_eq!(cam.zoom(), before.zoom());
+        cam.set_center(f32::NAN, 10.0);
+        assert_eq!(cam.center(), before.center());
+        cam.pan_screen(f32::INFINITY, 0.0);
+        assert_eq!(cam.center(), before.center());
+    }
+
+    #[test]
+    fn draw_line_and_circle_clip_extreme_coordinates_and_portals_cull_offscreen() {
+        let mut img = RasterImage::new(20, 20);
+        img.draw_line(-100, 5, 1_100_000_000, 5, Color::WHITE);
+        assert_eq!(img.pixel(0, 5), Some([255, 255, 255, 255]));
+        assert_eq!(img.pixel(19, 5), Some([255, 255, 255, 255]));
+        img.draw_circle(i32::MAX, i32::MAX, i32::MAX, Color::WHITE);
+        img.draw_circle(10, 10, i32::MIN, Color::WHITE);
+
+        let mut map = empty_map();
+        map.portals.push(wcr_core::map::Portal {
+            index: 0,
+            name: Some("far".to_owned()),
+            kind: wcr_core::map::PortalKind::Visible,
+            x: 10_000,
+            y: 10_000,
+            horizontal_impact: 0,
+            vertical_impact: 0,
+            h_range: 0,
+            v_range: 0,
+            to_map: None,
+            to_name: None,
+            script: None,
+            image: 0,
+            enchant_portal: false,
+            shown_at_minimap: false,
+        });
+        let mut sprites = Scripted::default();
+        let cam = MapCamera::new((10.0, 10.0), 1.0, 20, 20, MapRect::new(0, 0, 20, 20));
+        let (_, stats) = render_map(
+            &map,
+            &cam,
+            &mut sprites,
+            &MapViewOptions {
+                show_portals: true,
+                ..MapViewOptions::default()
+            },
+        );
+        assert_eq!(stats.portals, 0);
+        assert!(stats.culled >= 1);
+    }
+
+    #[test]
+    fn overlapping_back_tiles_and_1x1_tiny_step_do_not_miss_or_hang() {
+        // cx < image_width 인 중첩 타일: 왼쪽 화면 밖(-40..-10)에서 시작해 화면(0..10)을 덮는다.
+        let mut map = empty_map();
+        map.backs.push(Back {
+            index: 0,
+            set: Some("bg".to_owned()),
+            no: Some("0".to_owned()),
+            x: 40,
+            y: 0,
+            cx: 10,
+            cy: 0,
+            rx: -100,
+            ry: -100,
+            tile_mode: TileMode::HORIZONTAL,
+            alpha: 255,
+            ..Back::default()
+        });
+        let mut sprites = Scripted::default();
+        sprites.add("Map/Back/bg.img/back/0", [50, 150, 200, 255], (50, 20));
+        let cam = MapCamera::new((20.0, 10.0), 1.0, 40, 20, MapRect::new(0, 0, 40, 20));
+        let (image, stats) = render_map(&map, &cam, &mut sprites, &MapViewOptions::default());
+        assert_eq!(stats.backs, 1);
+        for x in 0..40 {
+            assert_eq!(image.pixel(x, 10), Some([50, 150, 200, 255]), "x={x}");
+        }
+
+        // 1×1 타일 + cx=1, cy=1 + zoom=0.02 + 1920×1080도 즉시 1×1 빠른 경로로 채운다.
+        let mut tiny_map = empty_map();
+        tiny_map.backs.push(Back {
+            index: 0,
+            set: Some("tiny".to_owned()),
+            no: Some("0".to_owned()),
+            x: 0,
+            y: 0,
+            cx: 1,
+            cy: 1,
+            rx: 0,
+            ry: 0,
+            tile_mode: TileMode::BOTH,
+            alpha: 255,
+            ..Back::default()
+        });
+        sprites.add("Map/Back/tiny.img/back/0", [10, 20, 30, 255], (1, 1));
+        let big_cam = MapCamera::new((0.0, 0.0), 0.02, 1920, 1080, MapRect::new(0, 0, 100, 100));
+        let (big_img, big_stats) = render_map(
+            &tiny_map,
+            &big_cam,
+            &mut sprites,
+            &MapViewOptions::default(),
+        );
+        assert_eq!(big_stats.backs, 1);
+        assert_eq!(big_img.pixel(0, 0), Some([10, 20, 30, 255]));
+        assert_eq!(big_img.pixel(1919, 1079), Some([10, 20, 30, 255]));
+    }
+
+    #[test]
+    fn reactor_draws_after_object_and_before_tile_on_its_layer() {
+        let mut map = empty_map();
+        map.layers[0].tile_set = Some("ts".to_owned());
+        map.layers[0].objects.push(Obj {
+            index: 0,
+            set: Some("s".to_owned()),
+            l0: Some("a".to_owned()),
+            l1: Some("b".to_owned()),
+            l2: Some("c".to_owned()),
+            x: 10,
+            y: 10,
+            z: 0,
+            flip: false,
+            hide: false,
+            light: false,
+            spine_ani: None,
+        });
+        map.reactors.push(Reactor {
+            index: 0,
+            id: 2_210_000,
+            x: 10,
+            y: 10,
+            ..Reactor::default()
+        });
+        map.layers[0].tiles.push(tile_at(10, 10));
+        let mut sprites = Scripted::default();
+        sprites.add("Map/Obj/s.img/a/b/c", [255, 0, 0, 255], (10, 10));
+        sprites.add("Reactor/2210000.img/0/0", [0, 0, 255, 255], (8, 8));
+        sprites.add("Map/Tile/ts.img/bsc/0", [0, 255, 0, 255], (4, 4));
+        let cam = MapCamera::new((15.0, 15.0), 1.0, 30, 30, MapRect::new(0, 0, 30, 30));
+        let (img, _) = render_map(&map, &cam, &mut sprites, &MapViewOptions::default());
+        // (11,11): Obj, Reactor, Tile 모두 겹침 -> Tile(초록)이 맨 위!
+        assert_eq!(img.pixel(11, 11), Some([0, 255, 0, 255]));
+        // (15,15): Obj(10..20)와 Reactor(10..18)만 겹침 -> Reactor(파랑)가 Obj 위!
+        assert_eq!(img.pixel(15, 15), Some([0, 0, 255, 255]));
+        // (18,18): Obj만 있음 -> 빨강!
+        assert_eq!(img.pixel(18, 18), Some([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn minimap_handles_extreme_camera_coords_and_scroll_precision_at_large_time() {
+        let mini = MiniMapInfo {
+            width: 100,
+            height: 100,
+            center_x: 0,
+            center_y: 0,
+            mag: 1,
+            ..MiniMapInfo::default()
+        };
+        let options = MinimapOptions::new(100, 100);
+        let img = render_minimap(
+            &mini,
+            None,
+            MapRect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX),
+            &options,
+        );
+        assert_eq!(img.pixel(0, 0), Some([255, 220, 40, 255]));
+        assert_eq!(img.pixel(99, 99), Some([255, 220, 40, 255]));
+
+        // 큰 시각(time_ms)에서도 f64 모듈로 정밀도가 유지된다.
+        let back = Back {
+            rx: 100,
+            ..Back::default()
+        };
+        let offset = super::back_scroll_offset(&back, 100, 0, 100.0, 2_000_000_000);
+        assert!(offset.is_finite() && offset.abs() < 100.0);
+
+        // id <= 0인 생명체/반응기는 missing 통계에 반영된다.
+        let mut map = empty_map();
+        map.life.push(Life {
+            index: 0,
+            kind: LifeKind::Mob,
+            id: 0,
+            ..Life::default()
+        });
+        map.reactors.push(Reactor {
+            index: 0,
+            id: 0,
+            ..Reactor::default()
+        });
+        let mut sprites = Scripted::default();
+        let cam = MapCamera::new((10.0, 10.0), 1.0, 20, 20, MapRect::new(0, 0, 20, 20));
+        let (_, stats) = render_map(&map, &cam, &mut sprites, &MapViewOptions::default());
+        assert_eq!(stats.missing, 2);
     }
 }
