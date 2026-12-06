@@ -155,16 +155,21 @@ impl WorldMapImage {
     }
 
     /// 스팟 아이콘들의 그림이 차지하는 범위(없으면 `None`).
+    ///
+    /// 스팟 사각형은 폭·높이가 0인 점이다. `MapRect::union`은 빈 사각형을 무시하므로
+    /// 좌표 최소·최대를 직접 모은다(예전에는 마지막 스팟만 돌아왔다).
     #[must_use]
     pub fn spot_bounds(&self) -> Option<MapRect> {
-        if self.spots.is_empty() {
-            return None;
+        let mut spots = self.spots.iter();
+        let first = spots.next()?;
+        let (mut left, mut top, mut right, mut bottom) = (first.x, first.y, first.x, first.y);
+        for spot in spots {
+            left = left.min(spot.x);
+            top = top.min(spot.y);
+            right = right.max(spot.x);
+            bottom = bottom.max(spot.y);
         }
-        let mut rect = MapRect::default();
-        for spot in &self.spots {
-            rect = rect.union(MapRect::new(spot.x, spot.y, spot.x, spot.y));
-        }
-        Some(rect)
+        Some(MapRect::new(left, top, right, bottom))
     }
 
     /// 줄 요약(골든·진단).
@@ -200,10 +205,10 @@ fn read_spot(index: u32, node: &WzNode) -> WorldMapSpot {
     let map_ids = node
         .find("mapNo")
         .map(|map_no| {
-            map_no
-                .children
-                .iter()
-                .filter_map(|child| match child.value {
+            // `mapNo` 자식 이름은 연속이 아닐 수 있다 — 숫자 이름 순서로 읽는다.
+            numbered_children(map_no)
+                .into_iter()
+                .filter_map(|(_, child)| match child.value {
                     wcr_wz::WzValue::Int(value) => Some(value),
                     wcr_wz::WzValue::Short(value) => Some(i32::from(value)),
                     _ => text_of(Some(child)).and_then(|text| text.parse().ok()),
@@ -221,7 +226,9 @@ fn read_spot(index: u32, node: &WzNode) -> WorldMapSpot {
         town_description: text_of(node.find("townDesc")),
         no_tooltip: int_of(node.find("noToolTip")).unwrap_or(0) != 0,
         no_info: int_of(node.find("noInfo")).unwrap_or(0) != 0,
-        icon: node.find("path").and_then(child_sprite_ref),
+        icon: node
+            .find("path")
+            .and_then(|path| child_sprite_ref_at(path, &format!("MapList/{index}/path"))),
         map_ids,
     }
 }
@@ -236,16 +243,11 @@ fn read_link(index: u32, node: &WzNode) -> WorldMapLink {
         link_map: link.and_then(|link| text_of(link.find("linkMap"))),
         image: link
             .and_then(|link| link.find("linkImg"))
-            .and_then(child_sprite_ref),
+            .and_then(|image| child_sprite_ref_at(image, &format!("MapLink/{index}/link/linkImg"))),
     }
 }
 
-/// 캔버스 노드의 그림 위치 — `_outlink`/`_inlink`가 있으면 그 경로, 없으면 캔버스 자체.
-fn child_sprite_ref(node: &WzNode) -> Option<SpriteRef> {
-    child_sprite_ref_at(node, "")
-}
-
-/// 캔버스 노드의 그림 위치 — 링크가 없으면 `fallback`(이미지 안 경로)을 쓴다.
+/// 캔버스 노드의 그림 위치 — 링크가 없으면 `fallback`(이미지 안 상대 경로)을 쓴다.
 ///
 /// `SpriteRef::Inlink("")`는 "지금 이미지의 루트"라는 뜻이 되어 잘못된 노드를 연다.
 /// 인라인 캔버스는 자기 경로를 넘겨 준다.
@@ -274,7 +276,7 @@ fn numbered_children(node: &WzNode) -> Vec<(u32, &WzNode)> {
 mod tests {
     use wcr_wz::{WzCanvas, WzNode, WzValue};
 
-    use super::WorldMapImage;
+    use super::{WorldMapImage, WorldMapSpot};
     use crate::map::SpriteRef;
 
     fn canvas(name: &str, link: &str) -> WzNode {
@@ -356,6 +358,55 @@ mod tests {
         assert!(map.spots[1].no_tooltip);
         assert_eq!(map.links.len(), 1);
         assert_eq!(map.links[0].link_map.as_deref(), Some("WorldMap"));
+    }
+
+    #[test]
+    fn spot_bounds_covers_every_spot() {
+        let mut map = WorldMapImage::from_name("WorldMap000");
+        map.spots = vec![
+            WorldMapSpot {
+                x: 10,
+                y: 20,
+                ..WorldMapSpot::default()
+            },
+            WorldMapSpot {
+                x: -30,
+                y: 5,
+                ..WorldMapSpot::default()
+            },
+            WorldMapSpot {
+                x: 40,
+                y: -10,
+                ..WorldMapSpot::default()
+            },
+        ];
+        let bounds = map.spot_bounds().expect("bounds");
+        assert_eq!(
+            (bounds.left, bounds.top, bounds.right, bounds.bottom),
+            (-30, -10, 40, 20)
+        );
+    }
+
+    #[test]
+    fn spot_map_numbers_are_read_in_numeric_order() {
+        let mut root = WzNode::directory("WorldMap000.img");
+        let mut base = WzNode::directory("BaseImg");
+        base.push(canvas(
+            "0",
+            "Map/WorldMap/_Canvas/WorldMap000.img/BaseImg/0",
+        ));
+        root.push(base);
+        let mut list = WzNode::directory("MapList");
+        let mut spot = WzNode::directory("0");
+        // 이름이 10, 2 순서로 저장돼도 숫자 순서(2 → 10)로 읽어야 한다.
+        let mut map_no = WzNode::directory("mapNo");
+        map_no.push(WzNode::int("10", 200000002));
+        map_no.push(WzNode::int("2", 200000001));
+        spot.push(map_no);
+        list.push(spot);
+        root.push(list);
+        let map = WorldMapImage::from_node(&root).expect("map");
+        assert_eq!(map.spots[0].map_ids, vec![200000001, 200000002]);
     }
 
     #[test]
