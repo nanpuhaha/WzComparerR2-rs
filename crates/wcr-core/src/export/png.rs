@@ -28,6 +28,8 @@ pub const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x
 
 /// zlib 저장 블록 하나에 넣을 수 있는 최대 바이트(2바이트 길이 필드).
 const STORED_BLOCK_MAX: usize = 65_535;
+/// IDAT 청크 하나에 담는 최대 바이트(1 MiB — PNG 청크 길이 `<= i32::MAX` 준수).
+const IDAT_CHUNK_MAX: usize = 1024 * 1024;
 
 /// PNG 인코딩 오류.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +87,9 @@ pub fn encode_rgba8(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Png
     if width == 0 || height == 0 {
         return Err(PngError::EmptySize { width, height });
     }
+    if i32::try_from(width).is_err() || i32::try_from(height).is_err() {
+        return Err(PngError::TooLarge { width, height });
+    }
 
     let row_bytes = (width as usize)
         .checked_mul(4)
@@ -100,14 +105,29 @@ pub fn encode_rgba8(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Png
     }
 
     // 스캔라인: 필터 타입 1바이트 + RGBA 4바이트 × 폭.
-    let stride = row_bytes + 1;
-    let mut raw = Vec::with_capacity(stride * height as usize);
+    let stride = row_bytes
+        .checked_add(1)
+        .ok_or(PngError::TooLarge { width, height })?;
+    let raw_len = stride
+        .checked_mul(height as usize)
+        .ok_or(PngError::TooLarge { width, height })?;
+    let mut raw = Vec::with_capacity(raw_len);
     for row in rgba.chunks_exact(row_bytes) {
         raw.push(0); // 필터 없음
         raw.extend_from_slice(row);
     }
 
-    let mut out = Vec::with_capacity(raw.len() + raw.len() / STORED_BLOCK_MAX * 5 + 128);
+    let compressed = zlib_stored(&raw, width, height)?;
+    let idat_chunks = compressed.len().div_ceil(IDAT_CHUNK_MAX).max(1);
+    let idat_overhead = idat_chunks
+        .checked_mul(12)
+        .and_then(|bytes| bytes.checked_add(64))
+        .ok_or(PngError::TooLarge { width, height })?;
+    let total_cap = compressed
+        .len()
+        .checked_add(idat_overhead)
+        .ok_or(PngError::TooLarge { width, height })?;
+    let mut out = Vec::with_capacity(total_cap);
     out.extend_from_slice(&PNG_SIGNATURE);
 
     let mut ihdr = [0_u8; 13];
@@ -118,19 +138,29 @@ pub fn encode_rgba8(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Png
     ihdr[10] = 0; // compression: deflate
     ihdr[11] = 0; // filter method: adaptive
     ihdr[12] = 0; // interlace: none
-    push_chunk(&mut out, b"IHDR", &ihdr);
+    push_chunk(&mut out, b"IHDR", &ihdr, width, height)?;
 
-    let compressed = zlib_stored(&raw);
-    push_chunk(&mut out, b"IDAT", &compressed);
-    push_chunk(&mut out, b"IEND", &[]);
+    for chunk in compressed.chunks(IDAT_CHUNK_MAX) {
+        push_chunk(&mut out, b"IDAT", chunk, width, height)?;
+    }
+    push_chunk(&mut out, b"IEND", &[], width, height)?;
 
     Ok(out)
 }
 
 /// zlib 스트림(저장 블록만). 헤더 `0x78 0x01`은 "deflate, 32K 창"을 뜻한다.
-fn zlib_stored(data: &[u8]) -> Vec<u8> {
-    let blocks = data.len() / STORED_BLOCK_MAX + 1;
-    let mut out = Vec::with_capacity(data.len() + blocks * 5 + 6);
+fn zlib_stored(data: &[u8], width: u32, height: u32) -> Result<Vec<u8>, PngError> {
+    let blocks = if data.is_empty() {
+        1
+    } else {
+        data.len().div_ceil(STORED_BLOCK_MAX)
+    };
+    let cap = blocks
+        .checked_mul(5)
+        .and_then(|bytes| bytes.checked_add(6))
+        .and_then(|bytes| data.len().checked_add(bytes))
+        .ok_or(PngError::TooLarge { width, height })?;
+    let mut out = Vec::with_capacity(cap);
     out.push(0x78);
     out.push(0x01);
 
@@ -139,7 +169,7 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&[0x01, 0x00, 0x00, 0xFF, 0xFF]);
     } else {
         for (index, block) in data.chunks(STORED_BLOCK_MAX).enumerate() {
-            let last = (index + 1) * STORED_BLOCK_MAX >= data.len();
+            let last = index + 1 == blocks;
             out.push(u8::from(last)); // BFINAL(1비트) + BTYPE=00, 나머지는 0 패딩
             let length = block.len() as u16;
             out.extend_from_slice(&length.to_le_bytes());
@@ -149,18 +179,27 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
     }
 
     out.extend_from_slice(&adler32(data).to_be_bytes());
-    out
+    Ok(out)
 }
 
 /// 청크 하나(길이 → 타입 → 데이터 → CRC32)를 붙인다.
-fn push_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+fn push_chunk(
+    out: &mut Vec<u8>,
+    kind: &[u8; 4],
+    data: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(), PngError> {
+    let length = i32::try_from(data.len()).map_err(|_| PngError::TooLarge { width, height })?;
+    let length_u32 = u32::try_from(length).map_err(|_| PngError::TooLarge { width, height })?;
+    out.extend_from_slice(&length_u32.to_be_bytes());
     out.extend_from_slice(kind);
     out.extend_from_slice(data);
     let mut crc = Crc32::new();
     crc.update(kind);
     crc.update(data);
     out.extend_from_slice(&crc.finish().to_be_bytes());
+    Ok(())
 }
 
 /// CRC-32(IEEE 802.3, PNG 청크용). 다항식 0xEDB88320의 반사 구현.
@@ -351,5 +390,47 @@ mod tests {
             .join("../../golden/export/rgba8_4x4.png");
         let golden = std::fs::read(&path).expect("골든 PNG 읽기");
         assert_eq!(png, golden, "{}", path.display());
+    }
+
+    #[test]
+    fn rejects_dimensions_above_png_i32_max() {
+        let too_wide = (i32::MAX as u32) + 1;
+        assert_eq!(
+            encode_rgba8(too_wide, 1, &[]).expect_err("폭 초과"),
+            PngError::TooLarge {
+                width: too_wide,
+                height: 1
+            }
+        );
+        assert_eq!(
+            encode_rgba8(1, too_wide, &[]).expect_err("높이 초과"),
+            PngError::TooLarge {
+                width: 1,
+                height: too_wide
+            }
+        );
+    }
+
+    #[test]
+    fn splits_large_payload_into_multiple_idat_chunks() {
+        // 600×600 RGBA = 1,440,000B (> 1 MiB) -> 2개 이상의 IDAT 청크로 분할된다.
+        let pixels = vec![0x2A_u8; 600 * 600 * 4];
+        let png = encode_rgba8(600, 600, &pixels).expect("인코드");
+        let parsed = chunks(&png);
+        let idat_chunks: Vec<&[u8]> = parsed
+            .iter()
+            .filter(|(kind, _)| kind == "IDAT")
+            .map(|(_, data)| data.as_slice())
+            .collect();
+        assert!(
+            idat_chunks.len() >= 2,
+            "IDAT가 분할되지 않았다: {}",
+            idat_chunks.len()
+        );
+        for chunk in &idat_chunks {
+            assert!(chunk.len() <= super::IDAT_CHUNK_MAX);
+        }
+        let raw = inflate_idat(&png);
+        assert_eq!(raw.len(), 600 * (1 + 600 * 4));
     }
 }

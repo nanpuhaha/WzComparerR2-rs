@@ -322,13 +322,17 @@ fn change(old: &Field, new: Option<&Field>) -> FieldChange {
             kind: ChangeKind::Removed,
         };
     };
-    let old_number = numeric(&old.value);
-    let new_number = numeric(&new.value);
-    let delta = old_number.zip(new_number).map(|(old, new)| new - old);
-    let kind = match delta {
-        Some(delta) if delta > 0 => ChangeKind::Increased,
-        Some(delta) if delta < 0 => ChangeKind::Decreased,
-        _ => ChangeKind::Changed,
+    let (delta, kind) = match (numeric(&old.value), numeric(&new.value)) {
+        (Some(old_number), Some(new_number)) => {
+            let delta = new_number.checked_sub(old_number);
+            let kind = match new_number.cmp(&old_number) {
+                std::cmp::Ordering::Greater => ChangeKind::Increased,
+                std::cmp::Ordering::Less => ChangeKind::Decreased,
+                std::cmp::Ordering::Equal => ChangeKind::Changed,
+            };
+            (delta, kind)
+        }
+        _ => (None, ChangeKind::Changed),
     };
     FieldChange {
         key: old.key.clone(),
@@ -351,16 +355,36 @@ fn change_added(new: &Field) -> FieldChange {
     }
 }
 
-/// 값 문자열을 정수로 읽는다(`1,200`·`-1`·`+5`). 소수·문자는 `None`.
+/// 값 문자열을 정수로 읽는다(`1,200`·`-1`·`+5`). 소수·ID 목록(`100100,100101`)·문자는 `None`.
 #[must_use]
 pub fn numeric(text: &str) -> Option<i64> {
-    let cleaned: String = text
-        .trim()
-        .chars()
-        .filter(|ch| *ch != ',' && *ch != '+')
-        .collect();
-    if cleaned.is_empty() {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
         return None;
+    }
+    if !trimmed.contains(',') {
+        return trimmed.parse().ok();
+    }
+    let (sign, digits) = if let Some(rest) = trimmed.strip_prefix('+') {
+        ("", rest)
+    } else if let Some(rest) = trimmed.strip_prefix('-') {
+        ("-", rest)
+    } else {
+        ("", trimmed)
+    };
+    let mut parts = digits.split(',');
+    let first = parts.next()?;
+    if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut cleaned = String::with_capacity(trimmed.len());
+    cleaned.push_str(sign);
+    cleaned.push_str(first);
+    for group in parts {
+        if group.len() != 3 || !group.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        cleaned.push_str(group);
     }
     cleaned.parse().ok()
 }
@@ -542,6 +566,9 @@ pub fn skill_fields(skill: &Skill, level: i32) -> Vec<Field> {
     let level = skill.clamp_level(level);
     let mut fields = Vec::new();
     for (key, expression) in skill.merged_common(level) {
+        if key.eq_ignore_ascii_case("maxLevel") {
+            continue;
+        }
         let value = match evaluate(&expression, level) {
             Some(value) => crate::chara::value::format_float(value),
             None => expression,
@@ -908,5 +935,96 @@ mod tests {
         let resolved = substitute(text, 5, Some(&Cross), SummaryOptions::default());
         // 요청 레벨(5)이 아니라 해석기가 준 레벨(10)로 계산한다.
         assert_eq!(resolved, "#c40# 피해");
+    }
+
+    #[test]
+    fn numeric_rejects_comma_separated_id_lists_and_malformed_commas() {
+        assert_eq!(numeric("1,200"), Some(1_200));
+        assert_eq!(numeric("-1,234,567"), Some(-1_234_567));
+        assert_eq!(numeric("+1,000"), Some(1_000));
+        assert_eq!(numeric("1200"), Some(1_200));
+
+        for bad in [
+            "100100,100101",
+            "9200001,9200002",
+            "1,,200",
+            ",200",
+            "1,200,",
+            "1+2",
+        ] {
+            assert_eq!(numeric(bad), None, "{bad}는 숫자가 아니다");
+        }
+
+        // 몹 소환 목록 ID 변경은 `Increased`가 아니라 `Changed`여야 한다.
+        let old_mob = crate::chara::Mob {
+            revive: vec![100_100, 100_101],
+            ..crate::chara::Mob::default()
+        };
+        let new_mob = crate::chara::Mob {
+            revive: vec![100_100, 100_102],
+            ..crate::chara::Mob::default()
+        };
+        let mob_diff = super::diff_mob(&old_mob, &new_mob, "달팽이");
+        let revive = mob_diff.find("revive").expect("revive diff");
+        assert_eq!(revive.kind, ChangeKind::Changed);
+        assert_eq!(revive.delta, None);
+    }
+
+    #[test]
+    fn change_handles_i64_subtraction_overflow_without_panicking() {
+        let old = vec![
+            Field::new("up", "상승", i64::MIN),
+            Field::new("down", "하락", i64::MAX),
+            Field::new("exact_min", "최소차", i64::MAX),
+        ];
+        let new = vec![
+            Field::new("up", "상승", 1),
+            Field::new("down", "하락", -2),
+            Field::new("exact_min", "최소차", -1),
+        ];
+        let diff = diff_fields(CharaKind::Mob, 1, "테스트", &old, &new);
+        let up = diff.find("up").expect("up");
+        assert_eq!(up.kind, ChangeKind::Increased);
+        assert_eq!(up.delta, None);
+        let down = diff.find("down").expect("down");
+        assert_eq!(down.kind, ChangeKind::Decreased);
+        assert_eq!(down.delta, None);
+        let exact_min = diff.find("exact_min").expect("exact_min");
+        assert_eq!(exact_min.kind, ChangeKind::Decreased);
+        assert_eq!(exact_min.delta, Some(i64::MIN));
+    }
+
+    #[test]
+    fn pre_bb_skill_diff_has_no_duplicate_max_level_and_detects_area_changes() {
+        let mut old = Skill {
+            id: 1_001_002,
+            ..Skill::default()
+        };
+        old.common.insert("maxLevel".to_owned(), "20".to_owned());
+        old.level_common
+            .push([("x".to_owned(), "2".to_owned())].into_iter().collect());
+        old.level_common
+            .push([("x".to_owned(), "4".to_owned())].into_iter().collect());
+        old.lt.insert("0".to_owned(), (-100, -50));
+        old.rb.insert("0".to_owned(), (100, 50));
+
+        // 동일한 Pre-BB 스킬은 차이가 전혀 없어야 한다.
+        let same = diff_skill(&old, &old.clone(), 1, "테스트");
+        assert!(same.is_empty(), "동일 스킬인데 차이가 생겼다: {same:?}");
+
+        // 레벨 수(maxLevel)와 범위(lt/rb)가 바뀌면 각각 정확히 1건씩 잡힌다.
+        let mut new = old.clone();
+        new.level_common
+            .push([("x".to_owned(), "6".to_owned())].into_iter().collect());
+        new.rb.insert("0".to_owned(), (150, 80));
+        let diff = diff_skill(&old, &new, 1, "테스트");
+        let max_level_diffs = diff
+            .fields
+            .iter()
+            .filter(|field| field.key.eq_ignore_ascii_case("maxLevel"))
+            .count();
+        assert_eq!(max_level_diffs, 1, "{diff:?}");
+        let area = diff.find("area0").expect("area0 diff");
+        assert_eq!(area.kind, ChangeKind::Changed);
     }
 }

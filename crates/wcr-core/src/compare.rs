@@ -13,6 +13,8 @@
 
 pub mod chara;
 
+use std::collections::HashMap;
+
 pub use chara::{
     ChangeKind, CharaDiff, CharaKind, DiffCounts, Field, FieldChange, diff_fields, diff_gear,
     diff_item, diff_mob, diff_npc, diff_skill, diff_skill_levels,
@@ -65,7 +67,7 @@ pub fn diff(old: &WzNode, new: &WzNode) -> Vec<Difference> {
     let mut out = Vec::new();
 
     // 루트 자체의 값이 다르면 루트 경로로 기록한다(예: 버전 문자열 노드).
-    if old.value != new.value {
+    if !values_equal(&old.value, &new.value) {
         out.push(Difference {
             path: old.name.clone(),
             kind: DifferenceKind::Changed,
@@ -78,10 +80,37 @@ pub fn diff(old: &WzNode, new: &WzNode) -> Vec<Difference> {
     out
 }
 
+fn values_equal(old: &WzValue, new: &WzValue) -> bool {
+    match (old, new) {
+        (WzValue::Float(a), WzValue::Float(b)) => {
+            (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
+        }
+        (WzValue::Double(a), WzValue::Double(b)) => {
+            (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
+        }
+        _ => old == new,
+    }
+}
+
 fn diff_children(old: &WzNode, new: &WzNode, path: &str, out: &mut Vec<Difference>) {
+    let mut new_by_name: HashMap<&str, Vec<&WzNode>> = HashMap::with_capacity(new.children.len());
+    for new_child in &new.children {
+        new_by_name
+            .entry(new_child.name.as_str())
+            .or_default()
+            .push(new_child);
+    }
+
+    let mut old_counts: HashMap<&str, usize> = HashMap::with_capacity(old.children.len());
     for old_child in &old.children {
+        let occ = old_counts.entry(old_child.name.as_str()).or_insert(0);
+        let idx = *occ;
+        *occ += 1;
         let child_path = old_child.path(path);
-        match new.find(&old_child.name) {
+        match new_by_name
+            .get(old_child.name.as_str())
+            .and_then(|list| list.get(idx))
+        {
             None => out.push(Difference {
                 path: child_path,
                 kind: DifferenceKind::Removed,
@@ -89,7 +118,7 @@ fn diff_children(old: &WzNode, new: &WzNode, path: &str, out: &mut Vec<Differenc
                 new: None,
             }),
             Some(new_child) => {
-                if old_child.value != new_child.value {
+                if !values_equal(&old_child.value, &new_child.value) {
                     out.push(Difference {
                         path: child_path.clone(),
                         kind: DifferenceKind::Changed,
@@ -102,8 +131,16 @@ fn diff_children(old: &WzNode, new: &WzNode, path: &str, out: &mut Vec<Differenc
         }
     }
 
+    let mut new_counts: HashMap<&str, usize> = HashMap::with_capacity(new.children.len());
     for new_child in &new.children {
-        if old.find(&new_child.name).is_none() {
+        let occ = new_counts.entry(new_child.name.as_str()).or_insert(0);
+        let idx = *occ;
+        *occ += 1;
+        let old_occ = old_counts
+            .get(new_child.name.as_str())
+            .copied()
+            .unwrap_or(0);
+        if idx >= old_occ {
             out.push(Difference {
                 path: new_child.path(path),
                 kind: DifferenceKind::Added,
@@ -213,5 +250,47 @@ mod tests {
     fn kind_labels() {
         assert_eq!(DifferenceKind::Added.label(), "added");
         assert_eq!(DifferenceKind::Changed.label(), "changed");
+    }
+
+    #[test]
+    fn duplicate_siblings_pair_by_occurrence_and_report_added_and_removed() {
+        let mut old = WzNode::directory("root");
+        old.push(WzNode::int("dup", 1));
+        old.push(WzNode::int("dup", 2));
+
+        let mut new = WzNode::directory("root");
+        new.push(WzNode::int("dup", 1));
+        new.push(WzNode::int("dup", 9));
+        new.push(WzNode::int("dup", 3));
+
+        let diffs = diff(&old, &new);
+        assert_eq!(diffs.len(), 2, "{diffs:?}");
+        assert_eq!(diffs[0].kind, DifferenceKind::Changed);
+        assert_eq!(diffs[0].old.as_deref(), Some("2"));
+        assert_eq!(diffs[0].new.as_deref(), Some("9"));
+        assert_eq!(diffs[1].kind, DifferenceKind::Added);
+        assert_eq!(diffs[1].new.as_deref(), Some("3"));
+
+        // 반대로 줄어들면 마지막 중복이 Removed 로 나온다.
+        let shrunk = diff(&new, &old);
+        assert_eq!(shrunk.len(), 2, "{shrunk:?}");
+        assert_eq!(shrunk[0].kind, DifferenceKind::Changed);
+        assert_eq!(shrunk[1].kind, DifferenceKind::Removed);
+        assert_eq!(shrunk[1].old.as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn identical_nan_floats_produce_no_diff() {
+        use wcr_wz::WzValue;
+
+        let mut old = WzNode::new("root", WzValue::Float(f32::NAN));
+        old.push(WzNode::new("f", WzValue::Float(f32::NAN)));
+        old.push(WzNode::new("d", WzValue::Double(f64::NAN)));
+
+        let mut new = WzNode::new("root", WzValue::Float(f32::NAN));
+        new.push(WzNode::new("f", WzValue::Float(f32::NAN)));
+        new.push(WzNode::new("d", WzValue::Double(f64::NAN)));
+
+        assert!(diff(&old, &new).is_empty());
     }
 }
