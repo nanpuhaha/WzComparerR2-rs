@@ -21,7 +21,7 @@ da62b3d862c28ed8  golden/img/synthetic.tree.txt
 af65f5d7cc7c5671  golden/img/text_v1.tree.txt
 44110eb99c64a27a  golden/img/text_v2.tree.txt
 55f72b4d28b0b298  golden/map/slice2_report.txt
-d51425cb10ac1d0a  golden/map/slice3_report.txt
+743451f9eed66dd5  golden/map/slice3_report.txt
 a0296ad598fa4538  golden/map/slice4_report.txt
 bab9b7ffb858f08f  golden/map/synthetic_report.txt
 419bbee17659bad0  golden/ms/v1_synthetic.bin
