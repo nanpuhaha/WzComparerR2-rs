@@ -3081,6 +3081,7 @@ pub fn sample_maprender_slice4_bytes() -> Vec<u8> {
     let spine = build_map_slice4_spine();
     let worldmap = build_map_slice4_worldmap();
     let background = build_map_slice4_background();
+    let object_spine = build_map_slice4_object_spine();
 
     let entries = vec![
         Spec::Dir {
@@ -3133,6 +3134,15 @@ pub fn sample_maprender_slice4_bytes() -> Vec<u8> {
                     }],
                 },
             ],
+        },
+        Spec::Dir {
+            name: "Obj",
+            children: vec![Spec::Image {
+                name: "spineB.img",
+                utf16_name: false,
+                name_by_offset: false,
+                payload: &object_spine,
+            }],
         },
         Spec::Dir {
             name: "Back",
@@ -3200,6 +3210,25 @@ fn build_map_slice4_map() -> Vec<u8> {
                     ]),
                 ),
             ]),
+        ),
+        (
+            "0",
+            ImgValue::Object(vec![(
+                "obj",
+                ImgValue::Object(vec![(
+                    "0",
+                    ImgValue::Object(vec![
+                        ("oS", ImgValue::String("spineB")),
+                        ("l0", ImgValue::Int(0)),
+                        ("l1", ImgValue::Int(0)),
+                        ("l2", ImgValue::Int(0)),
+                        ("x", ImgValue::Int(150)),
+                        ("y", ImgValue::Int(100)),
+                        ("z", ImgValue::Int(0)),
+                        ("spineAni", ImgValue::String("idle")),
+                    ]),
+                )]),
+            )]),
         ),
         (
             "particle",
@@ -3357,6 +3386,36 @@ fn build_map_slice4_spine() -> Vec<u8> {
                     },
                 ),
             ]),
+        )]),
+    )]);
+    builder.finish()
+}
+
+fn build_map_slice4_object_spine() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "0",
+        ImgValue::Object(vec![(
+            "0",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![
+                    ("spine", ImgValue::String("skelB")),
+                    ("skelB.atlas", ImgValue::String(SLICE4_SPINE_ATLAS)),
+                    ("skelB.json", ImgValue::String(SLICE4_SPINE_JSON)),
+                    (
+                        "page.png",
+                        ImgValue::Canvas {
+                            width: 32,
+                            height: 16,
+                            format: 2,
+                            scale: 0,
+                            pages: 0,
+                            pixels: &SLICE4_SPINE_PIXELS,
+                        },
+                    ),
+                ]),
+            )]),
         )]),
     )]);
     builder.finish()

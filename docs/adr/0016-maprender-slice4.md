@@ -35,7 +35,7 @@ GPU 경로는 후속 슬라이스에서 CPU 결과를 기준으로 붙인다.
 ### D3. 스파인은 자체 최소 런타임(크레이트 추가 없음)
 
 - 지원: JSON 2.x/4.x, 바이너리 4.0/4.1(빅엔디언·7비트 가변 정수), 애틀러스.
-- 포즈: rotate/translate/scale/shear·attachment·color·drawOrder 타임라인, 기본 스킨.
+- 포즈: rotate/translate/scale/shear(X/Y 단축 포함)·attachment·color·drawOrder 타임라인, 기본 스킨.
 - 그리기: 리전 첨부는 사각형, 메시는 바운딩 사각형(로컬 배경 스파인은 리전만 쓴다).
 - 제외: IK/Transform/Path 제약 적용, deform·sequence 타임라인(바이트는 읽고 건너뛴다),
   2.x 바이너리(`UnsupportedVersion`으로 알리고 JSON 경로를 쓴다).

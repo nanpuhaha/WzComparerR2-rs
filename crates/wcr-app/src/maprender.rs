@@ -258,6 +258,8 @@ pub struct SpineRuntime {
     pub x: i32,
     /// 배치 좌표.
     pub y: i32,
+    /// 좌우 뒤집기.
+    pub flip: bool,
     /// 고른 애니메이션.
     pub animation: Option<String>,
 }
@@ -589,8 +591,71 @@ impl MapRenderState {
                 asset: SpineAsset::new(data, atlas),
                 x: back.x,
                 y: back.y,
+                flip: back.flip,
                 animation,
             });
+        }
+        // 오브젝트 스파인(원본 `PreloadResource(ObjItem)` + `InnerLoadAnimationData`).
+        for layer in &data.layers {
+            for object in &layer.objects {
+                if object.hide || object.light {
+                    continue;
+                }
+                let Some(key) = object.sprite_key() else {
+                    continue;
+                };
+                let loaded = with_resolved_node(document, &base_image, &key, |image, node| {
+                    let spine_name = match node.find("spine").map(|node| &node.value) {
+                        Some(WzValue::String(name)) => name.clone(),
+                        _ => return None,
+                    };
+                    let atlas_text = match node
+                        .find(&format!("{spine_name}.atlas"))
+                        .map(|node| &node.value)
+                    {
+                        Some(WzValue::String(text)) => text.clone(),
+                        _ => return None,
+                    };
+                    if let Some(WzValue::String(text)) = node
+                        .find(&format!("{spine_name}.json"))
+                        .map(|node| &node.value)
+                    {
+                        return SkeletonData::from_json(text)
+                            .ok()
+                            .map(|data| (atlas_text, data));
+                    }
+                    let raw = match node
+                        .find(&format!("{spine_name}.skel"))
+                        .map(|node| &node.value)
+                    {
+                        Some(WzValue::RawData(raw)) => *raw,
+                        _ => return None,
+                    };
+                    let bytes = image.raw_data_bytes(&raw).ok()?;
+                    binary::read(&bytes).ok().map(|data| (atlas_text, data))
+                })
+                .flatten();
+                let Some((atlas_text, data)) = loaded else {
+                    continue;
+                };
+                let Ok(atlas) = Atlas::parse(&atlas_text) else {
+                    continue;
+                };
+                let animation = object
+                    .spine_ani
+                    .clone()
+                    .filter(|name| data.animations.contains_key(name))
+                    .or_else(|| data.animation_names().first().cloned());
+                self.spine_items.push(SpineRuntime {
+                    label: format!("오브젝트 {}/{}", object.set.as_deref().unwrap_or("-"), key),
+                    key,
+                    asset: SpineAsset::new(data, atlas),
+                    x: object.x,
+                    y: object.y,
+                    flip: object.flip,
+                    animation,
+                });
+            }
         }
         if self.selected_spine >= self.spine_items.len() {
             self.selected_spine = 0;

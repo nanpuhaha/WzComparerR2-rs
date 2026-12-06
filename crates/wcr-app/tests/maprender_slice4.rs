@@ -104,10 +104,13 @@ fn particles_and_spine_are_loaded_and_drawn() {
         1,
         "파티클 배치 하나"
     );
-    assert_eq!(state.maprender.spine_items.len(), 1, "스파인 배경 하나");
-    assert_eq!(
-        state.maprender.spine_items[0].animation.as_deref(),
-        Some("idle")
+    assert_eq!(state.maprender.spine_items.len(), 2, "배경·오브젝트 스파인");
+    assert!(
+        state
+            .maprender
+            .spine_items
+            .iter()
+            .all(|item| item.animation.as_deref() == Some("idle"))
     );
     assert!(!state.maprender.spine_draws().is_empty());
 
