@@ -3653,6 +3653,91 @@ fn build_quest_image() -> Vec<u8> {
     builder.finish()
 }
 
+/// CHR-06 링크 맵 WZ — 실제 배포본의 `info/link` 껍데기 맵과 그 연결 맵.
+///
+/// ```text
+/// 100020501.img   info/link = 100020500 (껍데기 — life·portal·miniMap이 없다)
+/// 100020500.img   info/bgm · miniMap(40x30) · life(mob 문자열 id) · portal
+/// ```
+///
+/// 원본 `Map.CreateFromNode`은 `findNode`로 연결 맵 이미지를 찾아 `miniMap`·`life`·`portal`을
+/// 그쪽에서 읽는다. 앱이 그 자리를 채우지 않으면 껍데기 맵 카드에 아무 내용도 남지 않는다.
+#[must_use]
+pub fn sample_link_map_wz_bytes() -> Vec<u8> {
+    let shell = build_link_map_shell();
+    let target = build_link_map_target();
+    let entries = vec![
+        Spec::Image {
+            name: "100020501.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &shell,
+        },
+        Spec::Image {
+            name: "100020500.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &target,
+        },
+    ];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_link_map_shell() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "info",
+        ImgValue::Object(vec![("link", ImgValue::Int(100_020_500))]),
+    )]);
+    builder.finish()
+}
+
+fn build_link_map_target() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("bgm", ImgValue::String("Bgm00/GoPicnic")),
+                ("mapMark", ImgValue::String("henesys")),
+            ]),
+        ),
+        (
+            "miniMap",
+            ImgValue::Object(vec![
+                ("width", ImgValue::Int(40)),
+                ("height", ImgValue::Int(30)),
+                ("centerX", ImgValue::Int(0)),
+                ("centerY", ImgValue::Int(0)),
+            ]),
+        ),
+        (
+            "life",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![
+                    ("type", ImgValue::String("m")),
+                    ("id", ImgValue::String("0100100")),
+                    ("x", ImgValue::Int(12)),
+                    ("cy", ImgValue::Int(7)),
+                ]),
+            )]),
+        ),
+        (
+            "portal",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![
+                    ("pt", ImgValue::Int(0)),
+                    ("x", ImgValue::Int(3)),
+                    ("y", ImgValue::Int(4)),
+                ]),
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MS_FILE_NAME, WZ_FILE_NAME, sample_ms_bytes, sample_wz_bytes};

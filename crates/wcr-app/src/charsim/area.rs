@@ -336,12 +336,16 @@ pub(super) fn matches_node(kind: CharaSimKind, node: &WzNode) -> bool {
         CharaSimKind::Quest => ["QuestInfo", "Check", "Act", "name", "summary"]
             .iter()
             .any(|field| node.find(field).is_some()),
-        // 맵: `info`와 (`life`·`portal`·`miniMap` 중 하나).
+        // 맵: `info`와 (`life`·`portal`·`miniMap`·`back` 중 하나), 또는 `info/link`만 있는
+        // 껍데기 맵. 실제 배포본의 링크 맵은 `info/link` 하나만 두고 나머지를 연결 맵에서
+        // 가져온다(`Map/Map0/003000001.img` — 실데이터 링크 맵 4,198건 중 4,185건이 이 모양).
+        // `info/link`를 받지 않으면 그 맵들은 카드가 아니라 "모델을 찾지 못했다" 오류가 된다.
         CharaSimKind::Map => {
             node.find("info").is_some()
-                && ["life", "portal", "miniMap", "back"]
+                && (["life", "portal", "miniMap", "back"]
                     .iter()
                     .any(|field| node.find(field).is_some())
+                    || node.find_path("info/link").is_some())
         }
         // 리액터: `info` 또는 클립(`0`).
         CharaSimKind::Reactor => {

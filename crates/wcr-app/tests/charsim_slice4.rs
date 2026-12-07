@@ -160,3 +160,21 @@ fn quest_card_reads_info_check_and_rewards() {
     assert!(plain.contains("[완료 보상]"), "카드: {plain}");
     assert!(plain.contains("경험치 500"), "카드: {plain}");
 }
+
+/// 링크 맵(`info/link`만 있는 껍데기) 카드가 연결 맵의 내용을 보여 줘야 한다.
+///
+/// 실제 배포본 링크 맵 4,198건 중 4,185건이 `info/link`만 가진 껍데기다. 앱이 연결 이미지를
+/// 열어 주지 않으면 카드가 만들어지지 않거나(판별 실패) 미니맵·몹 목록이 비어 버린다.
+#[test]
+fn map_link_card_resolves_linked_map() {
+    let (_fixture, path) = Fixture::new("Map.wz", &testkit::sample_link_map_wz_bytes());
+    let mut state = open_state(&path);
+    let map = find_row(&state, "100020501.img");
+    state.select(&map);
+    let (kind, title, plain) = preview(&mut state);
+    assert_eq!(kind, CharaSimKind::Map);
+    assert_eq!(title, "맵 100020501");
+    assert!(plain.contains("미니맵 40×30"), "카드: {plain}");
+    assert!(plain.contains("[몹 1종]"), "카드: {plain}");
+    assert!(plain.contains("100100"), "카드: {plain}");
+}

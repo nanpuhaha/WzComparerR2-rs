@@ -332,10 +332,32 @@ pub(crate) fn build(
             ))
         }
         CharaSimKind::Map => {
+            // `info/link`만 있는 껍데기 맵은 내용(미니맵·life·portal)이 연결 맵 이미지에 있다
+            // (실데이터 링크 맵 4,198건 중 4,185건이 이 모양). 원본 `Map.CreateFromNode`은
+            // `findNode`로 연결 이미지를 찾으므로, 같은 문서에서 그 이미지를 열어 모델이 묻는
+            // 경로(`Map/Map/Map<구역>/<ID>.img`)로 넘긴다. 원본도 링크는 **한 단계만** 푼다.
+            let mut link_bag = wcr_core::chara::NodeBag::new();
+            let link = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                root.find("info")
+                    .and_then(|info| info.find("link"))
+                    .and_then(wcr_core::chara::value::read_int_ex)
+            };
+            if let Some(link) = link {
+                let name = format!("{link:09}.img");
+                if let Some(linked_path) =
+                    find_image_node(document.root(), &NodePath::root(), &name, 3)
+                    && let Ok(linked) = document.open_image_by_path(&linked_path.name_path())
+                {
+                    link_bag
+                        .insert_image(format!("Map/Map/Map{}/{name}", link / 100_000_000), linked);
+                }
+            }
             let map = {
                 let image = document.open_image_for(path)?;
                 let root = model_root(image, &model_path)?;
-                wcr_core::chara::Map::from_node(root)
+                wcr_core::chara::Map::from_node_with(root, &link_bag)
                     .ok_or_else(|| format!("{id}: 맵 모델을 읽지 못했다"))?
             };
             let title = charsim
