@@ -35,9 +35,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     }
     ui.separator();
 
-    if state.preview.is_some() {
+    if state.preview.is_ready() {
         canvas_preview(ui, state);
-    } else if let Some(error) = state.preview_error.clone() {
+    } else if let Some(error) = state.preview.error().map(str::to_owned) {
         ui.colored_label(
             Color32::RED,
             format!("이 캔버스만 미리보기에 실패했다: {error}"),
@@ -161,7 +161,7 @@ fn sound_controls(ui: &mut Ui, state: &mut AppState) {
 
 /// 캔버스 미리보기(체커 배경 위에 정수 배율로 그린다).
 fn canvas_preview(ui: &mut Ui, state: &AppState) {
-    let Some(preview) = state.preview.as_ref() else {
+    let Some(preview) = state.preview.ready() else {
         return;
     };
     let width = preview.width as f32;

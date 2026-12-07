@@ -99,27 +99,46 @@ impl LinkedCanvasCache {
 
 /// `_outlink` 경로가 DATA 루트 밖을 가리킬 수 있는가.
 ///
-/// Windows에서는 `\`도 경로 구분자다. `/`만 나눠 `..`를 찾으면 `..\\..\\outside`가 검사를
-/// 통과해 `folder.join(part)`가 DATA 루트 밖 `_Canvas.wz`를 열 수 있다(교차 리뷰 지적).
-/// 드라이브(`C:`)·UNC 성분도 같은 이유로 막는다.
+/// Windows에서는 `\`도 경로 구분자이며 선두 `\`·`\\server\share`·`/`는 `Path::join`에서
+/// `root`를 덮어쓴다. 선두 구분자, `.`/`..`, 드라이브 콜론(`C:`)을 모두 차단한다.
 pub(super) fn outlink_is_unsafe(outlink: &str) -> bool {
+    if outlink.is_empty() || outlink.starts_with(['/', '\\']) {
+        return true;
+    }
     outlink
         .split(['/', '\\'])
         .any(|segment| matches!(segment, ".." | ".") || segment.contains(':'))
 }
 
+fn is_normal_component(segment: &str) -> bool {
+    if segment.is_empty()
+        || segment.contains(':')
+        || segment.contains('\\')
+        || segment.contains('/')
+    {
+        return false;
+    }
+    let mut components = Path::new(segment).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+}
+
 /// outlink의 `Set/분류` 접두로 `_Canvas.wz` 후보를 만든다.
 pub(super) fn canvas_package_candidates(document_path: &Path, prefix: &str) -> Vec<PathBuf> {
+    if outlink_is_unsafe(prefix) {
+        return Vec::new();
+    }
     let mut candidates = Vec::new();
-    let mut segments = prefix.split('/').filter(|part| !part.is_empty());
-    let set = segments.next();
-    let mut rest: Vec<&str> = segments.collect();
-    rest.retain(|part| !part.is_empty());
-    if let Some(set) = set
+    let segments: Vec<&str> = prefix
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    if segments.iter().all(|part| is_normal_component(part))
+        && let Some((set, rest)) = segments.split_first()
         && let Some(root) = find_data_root(document_path)
     {
         let mut folder = root.join(set);
-        for part in &rest {
+        for part in rest {
             folder = folder.join(part);
         }
         candidates.push(folder.join("_Canvas").join("_Canvas.wz"));
@@ -356,4 +375,31 @@ pub(super) fn read_location_image(
         }
     }
     table
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{canvas_package_candidates, outlink_is_unsafe};
+
+    #[test]
+    fn outlink_blocks_unc_drive_root_and_dot_traversal() {
+        assert!(outlink_is_unsafe(""));
+        assert!(outlink_is_unsafe(
+            "\\\\attacker\\share/_Canvas/0100.img/icon"
+        ));
+        assert!(outlink_is_unsafe("\\Windows\\Temp/_Canvas/0100.img/icon"));
+        assert!(outlink_is_unsafe("/etc/passwd/_Canvas/0100.img/icon"));
+        assert!(outlink_is_unsafe("C:/Windows/_Canvas/0100.img/icon"));
+        assert!(outlink_is_unsafe("Character\\..\\_Canvas/0100.img/icon"));
+        assert!(!outlink_is_unsafe(
+            "Character/Cap/_Canvas/01000000.img/info/iconRaw"
+        ));
+
+        let doc = Path::new("/tmp/fake/Character/Cap/Cap.wz");
+        assert!(canvas_package_candidates(doc, "\\\\attacker\\share").is_empty());
+        assert!(canvas_package_candidates(doc, "\\Windows\\Temp").is_empty());
+        assert!(canvas_package_candidates(doc, "/abs/path").is_empty());
+    }
 }

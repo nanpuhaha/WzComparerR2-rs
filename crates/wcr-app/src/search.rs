@@ -94,7 +94,6 @@ pub struct SearchSession {
     receiver: Receiver<SearchMessage>,
     cancel: Arc<AtomicBool>,
     progress: Arc<SearchProgress>,
-    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SearchSession {
@@ -110,7 +109,7 @@ impl SearchSession {
         let worker_path = path.to_path_buf();
         let worker_cancel = Arc::clone(&cancel);
         let worker_progress = Arc::clone(&progress);
-        let handle = std::thread::Builder::new()
+        let _handle = std::thread::Builder::new()
             .name("wcr-search".to_owned())
             .spawn(move || {
                 run_worker(worker_path, query, worker_cancel, worker_progress, sender);
@@ -120,7 +119,6 @@ impl SearchSession {
             receiver,
             cancel,
             progress,
-            handle: Some(handle),
         })
     }
 
@@ -130,7 +128,7 @@ impl SearchSession {
         &self.progress
     }
 
-    /// 취소를 요청한다(이미지 하나를 마칠 때 멈춘다).
+    /// 취소를 요청한다(워커가 다음 검사 지점에서 멈춘다).
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -139,9 +137,6 @@ impl SearchSession {
 impl Drop for SearchSession {
     fn drop(&mut self) {
         self.cancel();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
     }
 }
 
@@ -153,6 +148,14 @@ fn run_worker(
     sender: Sender<SearchMessage>,
 ) {
     let started = std::time::Instant::now();
+    if cancel.load(Ordering::Relaxed) {
+        let _ = sender.send(SearchMessage::Done {
+            elapsed_ms: started.elapsed().as_millis(),
+            truncated: false,
+            failed_images: 0,
+        });
+        return;
+    }
     let mut document = match Document::open(&path) {
         Ok(document) => document,
         Err(error) => {
@@ -160,6 +163,14 @@ fn run_worker(
             return;
         }
     };
+    if cancel.load(Ordering::Relaxed) {
+        let _ = sender.send(SearchMessage::Done {
+            elapsed_ms: started.elapsed().as_millis(),
+            truncated: false,
+            failed_images: 0,
+        });
+        return;
+    }
     document.set_image_budget(WORKER_BUDGET);
 
     let mut collector = Collector::new(query.limit());
@@ -178,6 +189,7 @@ fn run_worker(
             &mut images,
             &mut nodes,
             &sender,
+            &cancel,
         );
         progress.scanned_nodes.fetch_add(nodes, Ordering::Relaxed);
     }
@@ -231,12 +243,12 @@ fn run_worker(
 
 /// 결과를 모아 상한을 지키고, 일정 개수마다 UI로 보낸다.
 struct Collector {
-    results: Vec<SearchHit>,
+    count: usize,
     pending: Vec<SearchHit>,
     limit: usize,
     /// 상한을 넘어 **버린** 결과가 있는가.
     ///
-    /// `results.len() == limit`만으로는 "상한과 정확히 같음"과 "그 뒤에 더 있음"을 구분할 수 없다.
+    /// `count == limit`만으로는 "상한과 정확히 같음"과 "그 뒤에 더 있음"을 구분할 수 없다.
     /// 그래서 상한을 넘긴 일치를 처음 만났을 때만 표시한다(그 순간 순회도 끝낸다).
     dropped: bool,
 }
@@ -244,7 +256,7 @@ struct Collector {
 impl Collector {
     fn new(limit: usize) -> Self {
         Self {
-            results: Vec::new(),
+            count: 0,
             pending: Vec::new(),
             limit: limit.max(1),
             dropped: false,
@@ -252,11 +264,11 @@ impl Collector {
     }
 
     fn push(&mut self, hit: SearchHit, sender: &Sender<SearchMessage>) {
-        if self.results.len() >= self.limit {
+        if self.count >= self.limit {
             self.dropped = true;
             return;
         }
-        self.results.push(hit.clone());
+        self.count += 1;
         self.pending.push(hit);
         if self.pending.len() >= BATCH {
             let _ = sender.send(SearchMessage::Batch(std::mem::take(&mut self.pending)));
@@ -286,7 +298,8 @@ fn walk_container(
     images: &mut Vec<(NodePath, usize)>,
     nodes: &mut usize,
     sender: &Sender<SearchMessage>,
-) {
+    cancel: &AtomicBool,
+) -> bool {
     #[allow(clippy::too_many_arguments)]
     fn visit(
         node: &WzNode,
@@ -297,13 +310,20 @@ fn walk_container(
         images: &mut Vec<(NodePath, usize)>,
         nodes: &mut usize,
         sender: &Sender<SearchMessage>,
-    ) {
+        cancel: &AtomicBool,
+    ) -> bool {
         if collector.dropped() {
-            return;
+            return true;
         }
         *nodes += 1;
+        if nodes.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
+            return true;
+        }
         if query.matches(node, depth) {
             collector.push(hit(node, path), sender);
+            if collector.dropped() {
+                return true;
+            }
         }
         if matches!(node.value, WzValue::Image(_) | WzValue::MsImage(_)) {
             let within_depth = query.max_depth().is_none_or(|max| depth < max);
@@ -311,11 +331,11 @@ fn walk_container(
                 images.push((path.clone(), depth));
             }
             // 이미지 안쪽은 2단계에서 연다(컨테이너 트리에는 자식이 없다).
-            return;
+            return false;
         }
         for (index, child) in node.children.iter().enumerate() {
             let child_path = path.join(index, child.name.clone());
-            visit(
+            if visit(
                 child,
                 &child_path,
                 depth + 1,
@@ -324,17 +344,27 @@ fn walk_container(
                 images,
                 nodes,
                 sender,
-            );
+                cancel,
+            ) {
+                return true;
+            }
         }
+        false
     }
 
+    if cancel.load(Ordering::Relaxed) || collector.dropped() {
+        return true;
+    }
     *nodes += 1;
     if query.matches(root, root_depth) {
         collector.push(hit(root, root_path), sender);
+        if collector.dropped() {
+            return true;
+        }
     }
     for (index, child) in root.children.iter().enumerate() {
         let path = root_path.join(index, child.name.clone());
-        visit(
+        if visit(
             child,
             &path,
             root_depth + 1,
@@ -343,8 +373,12 @@ fn walk_container(
             images,
             nodes,
             sender,
-        );
+            cancel,
+        ) {
+            return true;
+        }
     }
+    false
 }
 
 /// 이미지 안쪽 노드를 훑는다.
@@ -358,7 +392,7 @@ fn walk_image(
     nodes: &mut usize,
     sender: &Sender<SearchMessage>,
     cancel: &AtomicBool,
-) {
+) -> bool {
     #[allow(clippy::too_many_arguments)]
     fn visit(
         node: &WzNode,
@@ -369,20 +403,23 @@ fn walk_image(
         nodes: &mut usize,
         sender: &Sender<SearchMessage>,
         cancel: &AtomicBool,
-    ) {
+    ) -> bool {
         if collector.dropped() {
-            return;
+            return true;
         }
         *nodes += 1;
+        if nodes.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
+            return true;
+        }
         if query.matches(node, depth) {
             collector.push(hit(node, path), sender);
-        }
-        if nodes.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
-            return;
+            if collector.dropped() {
+                return true;
+            }
         }
         for (index, child) in node.children.iter().enumerate() {
             let child_path = path.join(index, child.name.clone());
-            visit(
+            if visit(
                 child,
                 &child_path,
                 depth + 1,
@@ -391,14 +428,23 @@ fn walk_image(
                 nodes,
                 sender,
                 cancel,
-            );
+            ) {
+                return true;
+            }
         }
+        false
     }
 
+    if cancel.load(Ordering::Relaxed) || collector.dropped() {
+        return true;
+    }
     for (index, child) in children.iter().enumerate() {
         let path = image_path.join(index, child.name.clone());
-        visit(child, &path, depth, query, collector, nodes, sender, cancel);
+        if visit(child, &path, depth, query, collector, nodes, sender, cancel) {
+            return true;
+        }
     }
+    false
 }
 
 /// `Option<f64>` 입력칸 파서.
@@ -622,14 +668,15 @@ impl SearchPanel {
     /// 페이지 수(최소 1).
     #[must_use]
     pub fn page_count(&self) -> usize {
-        self.results.len().div_ceil(self.page_size).max(1)
+        self.results.len().div_ceil(self.page_size.max(1)).max(1)
     }
 
     /// 현재 페이지의 결과.
     #[must_use]
     pub fn page_slice(&self) -> &[SearchHit] {
-        let start = self.page.saturating_mul(self.page_size);
-        let end = (start + self.page_size).min(self.results.len());
+        let page_size = self.page_size.max(1);
+        let start = self.page.saturating_mul(page_size);
+        let end = start.saturating_add(page_size).min(self.results.len());
         self.results.get(start..end).unwrap_or(&[])
     }
 
@@ -965,5 +1012,89 @@ mod tests {
         assert_eq!(panel.page, 2);
         panel.prev_page();
         assert_eq!(panel.page, 1);
+    }
+
+    #[test]
+    fn pagination_handles_zero_page_size_and_overflow() {
+        let mut panel = SearchPanel {
+            results: vec![wcr_core::query::SearchHit {
+                name_path: "a".to_owned(),
+                indices: vec![0],
+                type_name: "int".to_owned(),
+                value: "1".to_owned(),
+            }],
+            page_size: 0,
+            page: usize::MAX,
+            ..SearchPanel::default()
+        };
+        assert_eq!(panel.page_count(), 1);
+        assert!(panel.page_slice().is_empty());
+        panel.page = 0;
+        assert_eq!(panel.page_slice().len(), 1);
+    }
+
+    #[test]
+    fn walk_image_stops_all_siblings_immediately_on_cancel() {
+        use std::sync::atomic::AtomicBool;
+        use wcr_wz::WzNode;
+
+        use crate::path::NodePath;
+
+        // 5,000개 형제 노드 두 개(깊이 2)를 만들고 4,096번째 노드 직후 취소가 켜져도
+        // 두 번째 형제 서브트리를 이어서 훑지 않는지 본다.
+        let mut first_branch = WzNode::directory("branch0");
+        for index in 0..4500 {
+            first_branch.push(WzNode::int(format!("hit_{index}"), index));
+        }
+        let mut second_branch = WzNode::directory("branch1");
+        for index in 0..4500 {
+            second_branch.push(WzNode::int(format!("hit_{index}"), index));
+        }
+        let children = vec![first_branch, second_branch];
+        let spec = wcr_core::query::QuerySpec {
+            name: Some(wcr_core::query::TextPattern::contains("hit_")),
+            ..wcr_core::query::QuerySpec::default()
+        };
+        let compiled = spec.compile().expect("compile");
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let mut collector = super::Collector::new(20_000);
+        let cancel = AtomicBool::new(true);
+        let mut nodes = 0usize;
+        let stopped = super::walk_image(
+            &children,
+            &NodePath::root(),
+            1,
+            &compiled,
+            &mut collector,
+            &mut nodes,
+            &sender,
+            &cancel,
+        );
+        assert!(stopped);
+        assert_eq!(nodes, 0, "초기 cancel이 켜져 있으면 즉시 멈춰야 한다");
+
+        // 상한(4,096)에 도달해 dropped가 켜지면 나머지 형제 브랜치(g2)를 훑지 않고 즉시 반환한다.
+        let mut branch_nodes = Vec::new();
+        for group in 0..3 {
+            let mut dir = WzNode::directory(format!("g{group}"));
+            for idx in 0..3000 {
+                dir.push(WzNode::int(format!("hit_{idx}"), idx));
+            }
+            branch_nodes.push(dir);
+        }
+        let mut collector3 = super::Collector::new(4096);
+        let mut visited_limited = 0usize;
+        let stopped3 = super::walk_image(
+            &branch_nodes,
+            &NodePath::root(),
+            1,
+            &compiled,
+            &mut collector3,
+            &mut visited_limited,
+            &sender,
+            &AtomicBool::new(false),
+        );
+        assert!(stopped3);
+        assert!(visited_limited <= 4105, "visited={visited_limited}");
     }
 }

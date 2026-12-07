@@ -31,10 +31,9 @@ pub const DEFAULT_IMAGE_CACHE_COUNT: usize = 64;
 /// 열어 둔 이미지의 기본 상한(추정 바이트).
 ///
 /// 이미지 하나가 노드 수십만 개를 담을 수 있어(실측 `QuestData` 이미지들) 개수만으로는
-/// 메모리를 제한할 수 없다. `WzImage::compressed_size` + 노드 수 × 64바이트로 어림한다.
+/// 메모리를 제한할 수 없다. `WzImage::compressed_size` + 노드 인라인 크기(`size_of::<WzNode>()`)
+/// + 힙 버퍼 용량으로 어림한다.
 pub const DEFAULT_IMAGE_CACHE_BYTES: usize = 256 * 1024 * 1024;
-/// 열린 이미지 하나의 메모리 어림값에 더하는 노드당 바이트.
-const NODE_COST_BYTES: usize = 64;
 
 /// 이미지 캐시 상한.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +264,12 @@ impl Document {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// 현재 이미지 캐시 상한.
+    #[must_use]
+    pub fn image_budget(&self) -> ImageBudget {
+        self.image_budget
+    }
+
     /// 이미지 캐시 상한을 바꾼다(백그라운드 검색은 작게 잡는다).
     pub fn set_image_budget(&mut self, budget: ImageBudget) {
         self.image_budget = budget;
@@ -444,6 +449,7 @@ impl Document {
             Err(err) => {
                 let message = format!("이미지를 열지 못했다: {err}");
                 self.errors.insert(key, message.clone());
+                self.revision = self.revision.wrapping_add(1);
                 Err(message)
             }
         }
@@ -700,10 +706,28 @@ impl Document {
     }
 }
 
-/// 열린 이미지 하나의 메모리 어림값(압축 크기 + 노드당 고정 비용).
+/// 열린 이미지 하나의 메모리 어림값(압축 크기 + 노드 인라인 크기 + 힙 버퍼).
 fn image_estimate(image: &WzImage) -> usize {
-    let compressed = image.compressed_size as usize;
-    compressed.saturating_add(image.root.node_count().saturating_mul(NODE_COST_BYTES))
+    let inline = std::mem::size_of::<WzNode>();
+    let mut total = (image.compressed_size as usize).saturating_add(inline);
+    let mut stack = vec![&image.root];
+    while let Some(node) = stack.pop() {
+        total = total
+            .saturating_add(node.name.capacity())
+            .saturating_add(node.children.capacity().saturating_mul(inline));
+        let payload = match &node.value {
+            WzValue::String(text) | WzValue::Uol(text) | WzValue::Lua(text) => text.capacity(),
+            WzValue::Raw(bytes) => bytes.capacity(),
+            WzValue::Convex { points } => points
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(i32, i32)>()),
+            WzValue::Pixels { data, .. } => data.capacity(),
+            _ => 0,
+        };
+        total = total.saturating_add(payload);
+        stack.extend(node.children.iter());
+    }
+    total
 }
 
 /// 이미지 안에서 해석한 상대 경로에 이미지 노드 경로를 되붙인다.
@@ -979,6 +1003,58 @@ mod tests {
                 .as_deref()
                 .is_some_and(|target| target.ends_with("0100001.img/id")),
             "{info:?}"
+        );
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn set_pinned_evicts_unpinned_excess_immediately() {
+        let path = temp_file(testkit::WZ_FILE_NAME, &testkit::sample_wz_bytes());
+        let mut document = Document::open(&path).expect("open WZ");
+        let mob = mob_image_path(&document);
+        let item = {
+            let root = document.root();
+            let index = root
+                .children
+                .iter()
+                .position(|child| child.name == "Item.img")
+                .expect("Item.img");
+            NodePath::root().join(index, "Item.img")
+        };
+
+        document.set_pinned([mob.key(), item.key()]);
+        document.set_image_budget(super::ImageBudget {
+            max_images: 1,
+            max_bytes: usize::MAX,
+        });
+        document.ensure_open(&mob).expect("Mob.img");
+        document.ensure_open(&item).expect("Item.img");
+        assert_eq!(document.opened_image_count(), 2);
+
+        // 핀을 풀면 별도 ensure_open 없이도 즉시 상한(1개)까지 축출한다.
+        document.set_pinned(std::iter::empty());
+        assert_eq!(document.opened_image_count(), 1);
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn image_estimate_accounts_for_inline_and_heap_size() {
+        let path = temp_file(testkit::WZ_FILE_NAME, &testkit::sample_wz_bytes());
+        let mut document = Document::open(&path).expect("open WZ");
+        let mob = mob_image_path(&document);
+        document.ensure_open(&mob).expect("Mob.img");
+        let node_count = document
+            .images
+            .get(&mob.key())
+            .expect("cached Mob.img")
+            .image
+            .node_count();
+        let (_, estimated_bytes) = document.image_cache_stats();
+        assert!(
+            estimated_bytes >= node_count * std::mem::size_of::<wcr_wz::WzNode>(),
+            "estimated={estimated_bytes}, nodes={node_count}"
         );
 
         std::fs::remove_dir_all(path.parent().expect("parent")).ok();

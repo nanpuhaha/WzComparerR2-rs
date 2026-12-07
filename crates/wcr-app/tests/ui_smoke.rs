@@ -315,10 +315,10 @@ fn canvas_selection_builds_texture_and_shows_dimensions() {
         .state()
         .state()
         .preview
-        .as_ref()
+        .ready()
         .expect("미리보기 텍스처가 만들어져야 한다");
     assert_eq!((preview.width, preview.height), (8, 8));
-    assert!(harness.state().state().preview_error.is_none());
+    assert!(harness.state().state().preview.error().is_none());
     // 뷰어에 치수 메타데이터가 보인다.
     assert!(
         harness
@@ -463,7 +463,7 @@ fn ms_document_expands_images_and_previews_canvas() {
         .state()
         .state()
         .preview
-        .as_ref()
+        .ready()
         .expect("MS 캔버스 미리보기");
     assert_eq!((preview.width, preview.height), (4, 4));
 
@@ -535,7 +535,7 @@ fn properties_and_viewer_panels_have_no_unnamed_inputs() {
     harness.get_by_label("icon").click();
     harness.run();
     assert!(harness.unnamed_widgets().is_empty());
-    assert!(harness.state().preview.is_some());
+    assert!(harness.state().preview.is_ready());
 }
 
 #[test]

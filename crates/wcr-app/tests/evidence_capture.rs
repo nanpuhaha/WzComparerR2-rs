@@ -115,7 +115,7 @@ fn capture_tree_and_export_evidence() {
     // 2) 캔버스 선택 → 미리보기 → PNG 저장
     harness.get_by_label("icon").click();
     harness.run();
-    if let Some(preview) = harness.state().state().preview.as_ref() {
+    if let Some(preview) = harness.state().state().preview.ready() {
         log.push_str(&format!("미리보기: {}×{}\n", preview.width, preview.height));
     }
     harness.get_by_label("PNG로 저장").click();

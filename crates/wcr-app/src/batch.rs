@@ -24,7 +24,7 @@ use wcr_wz::{WzNode, WzValue};
 
 use crate::charsim::build::build as build_tooltip;
 use crate::charsim::{
-    CharaSimKind, CharaSimState, detect_area, load_string_wz, resolve_model_root,
+    CharaSimKind, CharaSimState, detect_area, load_string_wz_cancellable, resolve_model_root,
 };
 use crate::document::{Document, ImageBudget};
 use crate::path::NodePath;
@@ -163,7 +163,6 @@ pub struct BatchSession {
     receiver: Receiver<Result<BatchDone, String>>,
     cancel: Arc<AtomicBool>,
     progress: Arc<BatchProgress>,
-    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl BatchSession {
@@ -178,7 +177,7 @@ impl BatchSession {
         let progress = Arc::new(BatchProgress::new());
         let worker_cancel = Arc::clone(&cancel);
         let worker_progress = Arc::clone(&progress);
-        let handle = std::thread::Builder::new()
+        let _handle = std::thread::Builder::new()
             .name("wcr-batch".to_owned())
             .spawn(move || {
                 let result = run_worker(&request, &worker_cancel, &worker_progress);
@@ -189,7 +188,6 @@ impl BatchSession {
             receiver,
             cancel,
             progress,
-            handle: Some(handle),
         })
     }
 
@@ -223,9 +221,6 @@ impl BatchSession {
 impl Drop for BatchSession {
     fn drop(&mut self) {
         self.cancel();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
     }
 }
 
@@ -235,16 +230,49 @@ fn run_worker(
     progress: &BatchProgress,
 ) -> Result<BatchDone, String> {
     let started = std::time::Instant::now();
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(BatchDone {
+            elapsed_ms: started.elapsed().as_millis(),
+            written: 0,
+            errors: Vec::new(),
+            error_count: 0,
+            skipped: 0,
+            truncated: false,
+            cancelled: true,
+        });
+    }
     let mut document = Document::open(&request.document)?;
     document.set_image_budget(WORKER_BUDGET);
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(BatchDone {
+            elapsed_ms: started.elapsed().as_millis(),
+            written: 0,
+            errors: Vec::new(),
+            error_count: 0,
+            skipped: 0,
+            truncated: false,
+            cancelled: true,
+        });
+    }
 
     let mut charsim = CharaSimState::default();
     charsim.ensure_data_root(&request.document);
     if let Some(string_path) = crate::charsim::find_string_wz(&request.document) {
         let mut linker = StringLinker::new();
-        if load_string_wz(&string_path, &mut linker).is_ok() {
+        if load_string_wz_cancellable(&string_path, &mut linker, cancel).is_ok() {
             charsim.linker = linker;
         }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(BatchDone {
+            elapsed_ms: started.elapsed().as_millis(),
+            written: 0,
+            errors: Vec::new(),
+            error_count: 0,
+            skipped: 0,
+            truncated: false,
+            cancelled: true,
+        });
     }
     charsim.ensure_font();
 
