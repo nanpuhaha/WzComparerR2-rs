@@ -179,32 +179,54 @@ fn map_models_parse_samples() {
     let mut bag = NodeBag::new();
     for name in &names {
         if let Some(image) = image_of(&package, &format!("Map/Map0/{name}")) {
-            bag.insert_image(format!("Map/Map0/{name}"), image);
+            // 모델은 `Map.CreateFromNode`의 `findNode`처럼 `Map/Map/Map<구역>/<ID>.img`로 묻는다
+            // (첫 조각은 `Map.wz` 파일 이름). 예전 키(`Map/Map0/…`)로는 링크가 하나도 풀리지 않아
+            // 통과해도 링크 처리를 증명하지 못했다.
+            bag.insert_image(format!("Map/Map/Map0/{name}"), image);
         }
     }
     let mut parsed = 0;
-    for name in names.iter().take(10) {
+    let mut link_checked = 0_usize;
+    let mut link_resolved = 0_usize;
+    for name in names.iter().take(200) {
         let Some(image) = image_of(&package, &format!("Map/Map0/{name}")) else {
             continue;
         };
         let map = Map::from_node_with(&image.root, &bag)
             .unwrap_or_else(|| panic!("{name}를 맵으로 읽지 못했다"));
-        println!(
-            "{name}: id={} bgm={:?} mark={:?} minimap={}x{} mobs={} npcs={} icons={} portals={}",
-            map.map_id,
-            map.bgm,
-            map.map_mark,
-            map.minimap_width,
-            map.minimap_height,
-            map.mobs.len(),
-            map.npcs.len(),
-            map.minimap_icon_count(),
-            map.minimap_portals.len()
-        );
+        let plain = Map::from_node(&image.root).expect("맵");
+        if plain.link.is_some() {
+            link_checked += 1;
+            if !plain.has_minimap && map.has_minimap {
+                link_resolved += 1;
+            }
+        }
+        if parsed < 10 {
+            println!(
+                "{name}: id={} bgm={:?} mark={:?} minimap={}x{} mobs={} npcs={} icons={} portals={}",
+                map.map_id,
+                map.bgm,
+                map.map_mark,
+                map.minimap_width,
+                map.minimap_height,
+                map.mobs.len(),
+                map.npcs.len(),
+                map.minimap_icon_count(),
+                map.minimap_portals.len()
+            );
+        }
         assert_eq!(format!("{:09}.img", map.map_id), *name);
         parsed += 1;
     }
     assert!(parsed >= 3, "표본이 3건 미만이다: {parsed}");
+    // 링크 맵이 이 표본에 있으면 연결 이미지로 내용이 채워져야 한다(링크 처리가 실제로 도는지).
+    if link_checked > 0 {
+        assert!(
+            link_resolved > 0,
+            "링크 맵 {link_checked}건 중 내용이 채워진 맵이 없다 — NodeBag 키가 모델 경로와 다르다"
+        );
+    }
+    println!("링크 맵 {link_checked}건 중 연결 맵에서 미니맵을 채운 {link_resolved}건");
 }
 
 #[test]
