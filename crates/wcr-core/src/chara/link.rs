@@ -41,6 +41,8 @@ pub fn path_segments(path: &str) -> Vec<&str> {
 ///
 /// 경로는 `이미지까지의 경로/이미지.img[/안쪽/경로]` 꼴이고, `\`도 받는다.
 /// **가장 긴 이미지 경로가 이긴다**(`Map/Map0/a.img`와 `Map/Map0/a.img/b`가 둘 다 있을 때).
+/// 이미지는 [`NodeBag::insert_image`]로 미리 열어 두어야 한다(조회 중에는 열지 않는다 —
+/// `wcr-core`가 열린 문서를 소유하지 않기 때문이다).
 #[derive(Debug, Default)]
 pub struct NodeBag {
     entries: Vec<(String, wcr_wz::WzImage)>,
