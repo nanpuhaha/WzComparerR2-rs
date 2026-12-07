@@ -46,15 +46,28 @@ pub(crate) fn sanitize_file_stem(name: &str, fallback: &str) -> String {
     if out.is_empty() {
         fallback.to_owned()
     } else if is_windows_device(&out) {
-        format!("{out}_")
+        escape_windows_device(out)
     } else {
         out
     }
 }
 
+/// 예약 이름 뒤에 `_`를 붙인다. 첫 `.` 앞 세그먼트만 장치 이름이라 거기에 붙인다
+/// (`CON.img` → `CON_.img`, `CON` → `CON_`).
+fn escape_windows_device(name: String) -> String {
+    match name.split_once('.') {
+        Some((head, rest)) => format!("{head}_.{rest}"),
+        None => format!("{name}_"),
+    }
+}
+
 /// 윈도에서 파일 이름으로 쓸 수 없는 **예약 장치 이름**인가(`CON`, `NUL`, `COM1` …).
+///
+/// Windows는 첫 번째 `.` 앞의 세그먼트만 본다 — `CON.img.png`나 `NUL.wav`도 장치로 취급돼
+/// 파일을 만들지 못한다. WZ 노드 이름에는 `.img`가 흔하므로 통째로 비교하면 놓친다.
 fn is_windows_device(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
+    let segment = name.split('.').next().unwrap_or(name);
+    let upper = segment.to_ascii_uppercase();
     if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
         return true;
     }
@@ -134,6 +147,18 @@ mod tests {
             assert_ne!(out, name, "{name}이 그대로 남았다");
         }
         assert_eq!(sanitize_file_stem("CONSOLE", "tooltip"), "CONSOLE");
+    }
+
+    #[test]
+    fn escapes_windows_device_names_before_the_extension() {
+        // Windows는 첫 `.` 앞 세그먼트만 본다 — `CON.img`도 콘솔 장치다.
+        assert_eq!(sanitize_file_stem("CON.img", "sound"), "CON_.img");
+        assert_eq!(sanitize_file_stem("nul.wav", "sound"), "nul_.wav");
+        assert_eq!(sanitize_file_stem("COM1.tar.gz", "sound"), "COM1_.tar.gz");
+        // 장치 이름이 아닌 세그먼트는 그대로 둔다.
+        assert_eq!(sanitize_file_stem("normal.img", "sound"), "normal.img");
+        assert_eq!(sanitize_file_stem("CONSOLE.img", "sound"), "CONSOLE.img");
+        assert_eq!(sanitize_file_stem("COM0.img", "sound"), "COM0.img");
     }
 
     #[test]
