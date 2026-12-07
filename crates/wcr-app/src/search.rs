@@ -1035,6 +1035,11 @@ mod tests {
 
     #[test]
     fn walk_image_stops_all_siblings_immediately_on_cancel() {
+        use std::sync::atomic::AtomicBool;
+        use wcr_wz::WzNode;
+
+        use crate::path::NodePath;
+
         // 5,000개 형제 노드 두 개(깊이 2)를 만들고 4,096번째 노드 직후 취소가 켜져도
         // 두 번째 형제 서브트리를 이어서 훑지 않는지 본다.
         let mut first_branch = WzNode::directory("branch0");
@@ -1048,12 +1053,11 @@ mod tests {
         let children = vec![first_branch, second_branch];
         let spec = wcr_core::query::QuerySpec {
             name: Some(wcr_core::query::TextPattern::contains("hit_")),
-            limit: 20_000,
             ..wcr_core::query::QuerySpec::default()
         };
         let compiled = spec.compile().expect("compile");
         let (sender, _receiver) = std::sync::mpsc::channel();
-        let mut collector = super::Collector::new(compiled.limit());
+        let mut collector = super::Collector::new(20_000);
         let cancel = AtomicBool::new(true);
         let mut nodes = 0usize;
         let stopped = super::walk_image(
@@ -1078,16 +1082,13 @@ mod tests {
             }
             branch_nodes.push(dir);
         }
-        let mut spec3 = spec;
-        spec3.limit = 4096;
-        let compiled3 = spec3.compile().expect("compile3");
-        let mut collector3 = super::Collector::new(compiled3.limit());
+        let mut collector3 = super::Collector::new(4096);
         let mut visited_limited = 0usize;
         let stopped3 = super::walk_image(
             &branch_nodes,
             &NodePath::root(),
             1,
-            &compiled3,
+            &compiled,
             &mut collector3,
             &mut visited_limited,
             &sender,
