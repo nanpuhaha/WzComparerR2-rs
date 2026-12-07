@@ -112,15 +112,16 @@ impl Settings {
     /// 환경 변수 조회를 주입할 수 있는 `config_dir`(테스트용).
     #[must_use]
     pub fn config_dir_with(lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
-        if let Some(dir) = lookup("WCR_CONFIG_DIR") {
+        let non_empty = |key: &str| lookup(key).filter(|value| !value.is_empty());
+        if let Some(dir) = non_empty("WCR_CONFIG_DIR") {
             return PathBuf::from(dir);
         }
         #[cfg(target_os = "windows")]
-        if let Some(base) = lookup("APPDATA") {
+        if let Some(base) = non_empty("APPDATA") {
             return PathBuf::from(base).join("wcr");
         }
         #[cfg(target_os = "macos")]
-        if let Some(home) = lookup("HOME") {
+        if let Some(home) = non_empty("HOME") {
             return PathBuf::from(home)
                 .join("Library")
                 .join("Application Support")
@@ -128,10 +129,10 @@ impl Settings {
         }
         #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
         {
-            if let Some(base) = lookup("XDG_CONFIG_HOME") {
+            if let Some(base) = non_empty("XDG_CONFIG_HOME") {
                 return PathBuf::from(base).join("wcr");
             }
-            if let Some(home) = lookup("HOME") {
+            if let Some(home) = non_empty("HOME") {
                 return PathBuf::from(home).join(".config").join("wcr");
             }
         }
@@ -153,23 +154,37 @@ impl Settings {
         }
     }
 
-    /// 설정을 파일에 쓴다(임시 파일 → 이름 바꾸기).
+    /// 설정을 파일에 쓴다(고유 임시 파일 → 이름 바꾸기).
     ///
     /// # Errors
     ///
     /// 폴더를 만들 수 없거나, 쓰기·이름 바꾸기가 실패하면 사람이 읽는 메시지.
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("설정 폴더를 만들지 못했다: {error}"))?;
         }
-        let temporary = path.with_extension("tmp");
-        std::fs::write(&temporary, self.to_text())
-            .map_err(|error| format!("설정을 쓰지 못했다: {error}"))?;
-        std::fs::rename(&temporary, path)
-            .map_err(|error| format!("설정을 저장하지 못했다: {error}"))
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(SETTINGS_FILE);
+        let temporary =
+            path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+        std::fs::write(&temporary, self.to_text()).map_err(|error| {
+            let _ = std::fs::remove_file(&temporary);
+            format!("설정을 쓰지 못했다: {error}")
+        })?;
+        if let Err(error) = std::fs::rename(&temporary, path) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(format!("설정을 저장하지 못했다: {error}"));
+        }
+        Ok(())
     }
 
     /// 텍스트 형식으로 직렬화한다.
@@ -208,24 +223,26 @@ impl Settings {
         let mut height: Option<f32> = None;
 
         for raw in text.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
+            let line = raw.trim_end_matches(['\r', '\n']);
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            let Some((key, value)) = line.split_once('=') else {
+            let Some((raw_key, raw_value)) = line.split_once('=') else {
                 continue;
             };
-            let key = key.trim();
-            let value = value.trim();
+            let key = raw_key.trim();
+            let value = raw_value.trim();
 
             if let Some(index) = key
                 .strip_prefix("recent.")
                 .and_then(|number| number.parse::<usize>().ok())
             {
-                recents.push((index, PathBuf::from(unescape(value))));
+                recents.push((index, PathBuf::from(unescape(raw_value))));
             } else if key == "export_dir" {
-                if !value.is_empty() {
-                    settings.export_dir = Some(PathBuf::from(unescape(value)));
+                let decoded = unescape(raw_value);
+                if !decoded.is_empty() {
+                    settings.export_dir = Some(PathBuf::from(decoded));
                 }
             } else if key == "layout_left" {
                 if let Some(parsed) = parse_f32(value) {
@@ -283,14 +300,18 @@ fn parse_f32(value: &str) -> Option<f32> {
     value.parse::<f32>().ok().filter(|value| value.is_finite())
 }
 
-/// 한 줄 값을 안전하게 만든다(`%`, 줄바꿈만).
+/// 한 줄 값을 안전하게 만든다(`%`, 줄바꿈, 앞뒤 공백·탭).
 fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
-    for character in value.chars() {
+    let chars: Vec<char> = value.chars().collect();
+    for (index, &character) in chars.iter().enumerate() {
+        let edge = index == 0 || index + 1 == chars.len();
         match character {
             '%' => out.push_str("%25"),
             '\n' => out.push_str("%0A"),
             '\r' => out.push_str("%0D"),
+            ' ' if edge => out.push_str("%20"),
+            '\t' if edge => out.push_str("%09"),
             other => out.push(other),
         }
     }
@@ -307,11 +328,12 @@ fn unescape(value: &str) -> String {
             && let Some(hex) = bytes.get(index + 1..index + 3)
             && let Ok(text) = std::str::from_utf8(hex)
         {
-            // 우리가 쓰는 이스케이프는 셋뿐이다. 나머지는 원문 그대로 둔다.
             let decoded = match text {
                 "25" => Some('%'),
                 "0A" => Some('\n'),
                 "0D" => Some('\r'),
+                "20" => Some(' '),
+                "09" => Some('\t'),
                 _ => None,
             };
             if let Some(character) = decoded {
@@ -490,5 +512,35 @@ mod tests {
         );
         #[cfg(target_os = "windows")]
         assert_eq!(dir, std::env::temp_dir().join("wcr"));
+    }
+
+    #[test]
+    fn config_dir_with_ignores_empty_env_vars() {
+        let dir = Settings::config_dir_with(|key| match key {
+            "XDG_CONFIG_HOME" | "APPDATA" => Some(std::ffi::OsString::from("")),
+            "HOME" => Some(std::ffi::OsString::from("/home/fallback")),
+            _ => None,
+        });
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        assert_eq!(dir, PathBuf::from("/home/fallback/.config/wcr"));
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            dir,
+            PathBuf::from("/home/fallback/Library/Application Support/wcr")
+        );
+        #[cfg(target_os = "windows")]
+        assert_eq!(dir, std::env::temp_dir().join("wcr"));
+    }
+
+    #[test]
+    fn leading_and_trailing_spaces_in_paths_roundtrip() {
+        let settings = Settings {
+            export_dir: Some(PathBuf::from(" /leading and trailing/ ")),
+            recent: vec![PathBuf::from("\t/tabbed/Map.wz ")],
+            ..Settings::default()
+        };
+        let parsed = Settings::from_text(&settings.to_text());
+        assert_eq!(parsed.export_dir, settings.export_dir);
+        assert_eq!(parsed.recent, settings.recent);
     }
 }

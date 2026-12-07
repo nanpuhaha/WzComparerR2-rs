@@ -149,6 +149,13 @@ pub(crate) fn build(
             ))
         }
         CharaSimKind::Skill => {
+            if charsim.last_skill_id != Some(id) {
+                if charsim.last_skill_id.is_some() {
+                    charsim.skill_level = 0;
+                    charsim.skill_level_chosen = false;
+                }
+                charsim.last_skill_id = Some(id);
+            }
             let (skill, level) = {
                 let image = document.open_image_for(path)?;
                 let root = model_root(image, &model_path)?;
@@ -175,7 +182,7 @@ pub(crate) fn build(
                 })
                 .unwrap_or_else(|| format!("{id}"));
             // `#[스킬ID]속성` 참조는 참조 스킬 노드를 열어야 풀린다(wcr-core는 다른 WZ를 열지 않는다).
-            let cross = cross_skills(document, text, &[level, level + 1]);
+            let cross = cross_skills(document, text, &[level, level.saturating_add(1)]);
             charsim.cross_refs = cross.len();
             Ok((
                 wcr_core::chara::tooltip::skill_card_with_cross(
@@ -357,15 +364,21 @@ pub(crate) fn cross_skills(
             wanted.extend(referenced_skills(summary));
         }
     }
+    let mut cached_skills: std::collections::HashMap<i32, Option<Skill>> =
+        std::collections::HashMap::new();
     for (skill_id, property) in wanted {
         let key = (skill_id, property.to_ascii_lowercase());
         if cross.properties.contains_key(&key) {
             continue;
         }
-        let Some(skill) = linked_skill(document, skill_id) else {
+        let skill = cached_skills
+            .entry(skill_id)
+            .or_insert_with(|| linked_skill(document, skill_id))
+            .as_ref();
+        let Some(skill) = skill else {
             continue;
         };
-        if let Some(property) = referenced_property(&skill, &property) {
+        if let Some(property) = referenced_property(skill, &property) {
             cross.properties.insert(key, property);
         }
     }
@@ -394,7 +407,9 @@ fn linked_portrait(
     npc: bool,
 ) -> Option<wcr_core::chara::tooltip::IconImage> {
     let name = format!("{id:07}.img");
-    let path = find_image_node(document.root(), &NodePath::root(), &name, 3)?;
+    let preferred = if npc { "Npc" } else { "Mob" };
+    let path = find_image_in_folder(document.root(), preferred, &name, 3)
+        .or_else(|| find_image_node(document.root(), &NodePath::root(), &name, 3))?;
     let image = document.open_image_by_path(&path.name_path()).ok()?;
     if npc {
         charsim.npc_portrait(document_path, &image.root, &image)
@@ -403,9 +418,32 @@ fn linked_portrait(
     }
 }
 
-/// 이름이 같은 이미지 노드를 컨테이너 트리에서 찾는다(깊이 제한 — 배포 트리는 얕다).
+/// `DATA` 폴더 문서에서 최상위 분류 폴더(`Mob`/`Npc` 등) 아래로 먼저 찾는다.
+fn find_image_in_folder(
+    root: &WzNode,
+    folder_name: &str,
+    image_name: &str,
+    depth: usize,
+) -> Option<NodePath> {
+    for (index, child) in root.children.iter().enumerate() {
+        if child.name.eq_ignore_ascii_case(folder_name)
+            && !matches!(child.value, WzValue::Image(_) | WzValue::MsImage(_))
+        {
+            let folder_path = NodePath::root().join(index, child.name.clone());
+            if let Some(found) = find_image_node(child, &folder_path, image_name, depth) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// 이름이 같은 이미지 노드를 컨테이너 트리에서 찾는다(깊이 제한 — `_Canvas` 폴더는 건너뛴다).
 fn find_image_node(node: &WzNode, path: &NodePath, name: &str, depth: usize) -> Option<NodePath> {
     for (index, child) in node.children.iter().enumerate() {
+        if child.name.eq_ignore_ascii_case("_Canvas") {
+            continue;
+        }
         let child_path = path.join(index, child.name.clone());
         if matches!(child.value, WzValue::Image(_) | WzValue::MsImage(_)) {
             if child.name.eq_ignore_ascii_case(name) {

@@ -40,6 +40,7 @@ fn document_stem(title: &str) -> String {
     let lower = lower
         .strip_suffix(".wz")
         .or_else(|| lower.strip_suffix(".ms"))
+        .or_else(|| lower.strip_suffix(".img"))
         .unwrap_or(&lower);
     // 분할 배포본은 `Cap_000.wz`처럼 뒤에 `_<번호>`가 붙는다.
     strip_split_suffix(lower).to_owned()
@@ -193,8 +194,12 @@ pub fn resolve_model_root(
 
 fn node_id(kind: CharaSimKind, name: &str) -> Option<i32> {
     let stem = name.strip_suffix(".img").unwrap_or(name);
+    let negative = stem.starts_with('-');
     let digits = stem.strip_prefix('-').unwrap_or(stem);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if negative && kind != CharaSimKind::SetItem {
         return None;
     }
     let id: i32 = stem.parse().ok()?;

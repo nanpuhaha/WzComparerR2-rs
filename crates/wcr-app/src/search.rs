@@ -315,6 +315,9 @@ fn walk_container(
         if collector.dropped() {
             return true;
         }
+        if query.max_depth().is_some_and(|max| depth > max) {
+            return false;
+        }
         *nodes += 1;
         if nodes.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
             return true;
@@ -331,6 +334,9 @@ fn walk_container(
                 images.push((path.clone(), depth));
             }
             // 이미지 안쪽은 2단계에서 연다(컨테이너 트리에는 자식이 없다).
+            return false;
+        }
+        if query.max_depth().is_some_and(|max| depth >= max) {
             return false;
         }
         for (index, child) in node.children.iter().enumerate() {
@@ -361,6 +367,9 @@ fn walk_container(
         if collector.dropped() {
             return true;
         }
+    }
+    if query.max_depth().is_some_and(|max| root_depth >= max) {
+        return false;
     }
     for (index, child) in root.children.iter().enumerate() {
         let path = root_path.join(index, child.name.clone());
@@ -407,6 +416,9 @@ fn walk_image(
         if collector.dropped() {
             return true;
         }
+        if query.max_depth().is_some_and(|max| depth > max) {
+            return false;
+        }
         *nodes += 1;
         if nodes.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
             return true;
@@ -416,6 +428,9 @@ fn walk_image(
             if collector.dropped() {
                 return true;
             }
+        }
+        if query.max_depth().is_some_and(|max| depth >= max) {
+            return false;
         }
         for (index, child) in node.children.iter().enumerate() {
             let child_path = path.join(index, child.name.clone());
@@ -438,6 +453,9 @@ fn walk_image(
     if cancel.load(Ordering::Relaxed) || collector.dropped() {
         return true;
     }
+    if query.max_depth().is_some_and(|max| depth > max) {
+        return false;
+    }
     for (index, child) in children.iter().enumerate() {
         let path = image_path.join(index, child.name.clone());
         if visit(child, &path, depth, query, collector, nodes, sender, cancel) {
@@ -453,15 +471,21 @@ fn parse_optional(text: &str, label: &str) -> Result<Option<f64>, String> {
     if trimmed.is_empty() {
         return Ok(None);
     }
-    trimmed
+    let parsed = trimmed
         .parse::<f64>()
-        .map(Some)
-        .map_err(|_| format!("{label}이 숫자가 아닙니다: {trimmed}"))
+        .map_err(|_| format!("{label}이 숫자가 아닙니다: {trimmed}"))?;
+    if !parsed.is_finite() {
+        return Err(format!("{label}은 유한한 숫자여야 합니다: {trimmed}"));
+    }
+    Ok(Some(parsed))
 }
 
-/// 입력칸에 넣을 숫자 표기(정수는 소수점을 붙이지 않는다).
+/// 입력칸에 넣을 숫자 표기(정확한 정수 범위에서만 소수점을 뗀다).
 fn format_number(value: f64) -> String {
-    if value.fract() == 0.0 {
+    if value.is_finite()
+        && value.fract() == 0.0
+        && (-9_007_199_254_740_992.0..=9_007_199_254_740_992.0).contains(&value)
+    {
         format!("{}", value as i64)
     } else {
         format!("{value}")
@@ -612,6 +636,23 @@ impl SearchPanel {
         }
     }
 
+    /// 문서 전환 시 진행 중인 검색을 취소하고 이전 결과·오류를 비운다(입력 조건은 유지).
+    pub fn reset_for_document(&mut self) {
+        self.cancel();
+        self.results.clear();
+        self.page = 0;
+        self.truncated = false;
+        self.failed_images = 0;
+        self.scanned_images = 0;
+        self.total_images = 0;
+        self.scanned_nodes = 0;
+        self.elapsed_ms = 0;
+        self.finished = false;
+        self.error = None;
+        self.note.clear();
+        self.source.clear();
+    }
+
     /// 실행 중인가.
     #[must_use]
     pub fn is_running(&self) -> bool {
@@ -661,7 +702,11 @@ impl SearchPanel {
             }
             self.session = None;
             self.finished = true;
-            self.note = format!("검색 완료: {}건", self.results.len());
+            self.note = if self.error.is_some() {
+                "검색 실패".to_owned()
+            } else {
+                format!("검색 완료: {}건", self.results.len())
+            };
         }
     }
 
@@ -737,10 +782,11 @@ impl SearchPanel {
                     .map_err(|_| format!("최대 깊이는 0 이상의 정수여야 합니다: {text}"))?,
             ),
         };
-        if !self.limit_text.trim().is_empty() {
-            self.spec.result_limit = self
-                .limit_text
-                .trim()
+        let limit_trimmed = self.limit_text.trim();
+        if limit_trimmed.is_empty() {
+            self.spec.result_limit = QuerySpec::default().result_limit;
+        } else {
+            self.spec.result_limit = limit_trimmed
                 .parse::<usize>()
                 .map_err(|_| format!("결과 상한은 정수여야 합니다: {}", self.limit_text))?;
             if self.spec.result_limit == 0 {
@@ -1096,5 +1142,92 @@ mod tests {
         );
         assert!(stopped3);
         assert!(visited_limited <= 4105, "visited={visited_limited}");
+    }
+
+    #[test]
+    fn parse_optional_rejects_non_finite_and_empty_limit_resets_default() {
+        assert!(super::parse_optional("NaN", "최소").is_err());
+        assert!(super::parse_optional("inf", "최대").is_err());
+        assert!(super::parse_optional("-inf", "최대").is_err());
+
+        let mut panel = SearchPanel::default();
+        panel.spec.name = Some(wcr_core::query::TextPattern::contains("a"));
+        panel.spec.result_limit = 7;
+        panel.limit_text.clear();
+        panel.sync_from_texts().expect("동기화");
+        assert_eq!(
+            panel.spec.result_limit,
+            wcr_core::query::QuerySpec::default().result_limit
+        );
+    }
+
+    #[test]
+    fn walk_container_stops_recursion_at_max_depth() {
+        use std::sync::atomic::AtomicBool;
+        use wcr_core::query::{QuerySpec, TextPattern};
+        use wcr_wz::WzNode;
+
+        let mut root = WzNode::directory("Root.wz");
+        let mut lvl1 = WzNode::directory("lvl1");
+        let mut lvl2 = WzNode::directory("lvl2");
+        lvl2.push(WzNode::int("deep", 42));
+        lvl1.push(lvl2);
+        root.push(lvl1);
+
+        let spec = QuerySpec {
+            name: Some(TextPattern::contains("lvl")),
+            max_depth: Some(1),
+            ..QuerySpec::default()
+        };
+        let compiled = spec.compile().expect("compile");
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let mut collector = super::Collector::new(100);
+        let mut images = Vec::new();
+        let mut nodes = 0;
+        let cancel = AtomicBool::new(false);
+        let stopped = super::walk_container(
+            &root,
+            &crate::path::NodePath::root(),
+            0,
+            &compiled,
+            &mut collector,
+            &mut images,
+            &mut nodes,
+            &sender,
+            &cancel,
+        );
+        assert!(!stopped);
+        // depth 0(root) + depth 1(lvl1)까지만 방문하고 lvl2·deep은 훑지 않는다.
+        assert_eq!(nodes, 2);
+        assert_eq!(collector.results.len(), 1);
+        assert_eq!(collector.results[0].name_path, "lvl1");
+    }
+
+    #[test]
+    fn reset_for_document_clears_results_and_errors() {
+        let mut panel = SearchPanel {
+            truncated: true,
+            failed_images: 2,
+            scanned_images: 5,
+            total_images: 10,
+            scanned_nodes: 99,
+            error: Some("오류".to_owned()),
+            note: "이전 결과".to_owned(),
+            page: 3,
+            ..SearchPanel::default()
+        };
+        panel.results.push(wcr_core::query::SearchHit {
+            name_path: "a".to_owned(),
+            indices: vec![0],
+            type_name: "Int".to_owned(),
+            value: "1".to_owned(),
+        });
+
+        panel.reset_for_document();
+        assert!(panel.results.is_empty());
+        assert!(panel.error.is_none());
+        assert!(!panel.truncated);
+        assert_eq!(panel.page, 0);
+        assert_eq!(panel.scanned_nodes, 0);
     }
 }

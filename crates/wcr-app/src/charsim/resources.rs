@@ -3,7 +3,7 @@
 //! 카드 하나를 그리려면 옆 세트(`_Canvas`), `Item/ItemOption.img`, `Etc/Etc.wz`를 열어야 한다.
 //! 모두 **한 번 열어 다시 쓰는** 캐시라 상태 계층에서 분리했다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use wcr_core::chara::Potential;
@@ -12,6 +12,9 @@ use wcr_render::tooltip::Rgba8Image;
 use wcr_wz::{LoadOptions, WzImage, WzNode, WzPackage, WzValue};
 
 use super::find_data_root;
+
+/// `_Canvas` 패키지 캐시 상한(메모리 상한 보호).
+const MAX_CANVAS_PACKAGES: usize = 16;
 
 /// `_outlink` 아이콘 해석기 — 배포 세트의 `_Canvas`에서 실제 픽셀을 읽는다.
 ///
@@ -23,6 +26,8 @@ use super::find_data_root;
 pub(super) struct LinkedCanvasCache {
     /// 연 `_Canvas` 패키지 경로 → 패키지(열기 실패는 `None`).
     packages: BTreeMap<PathBuf, Option<WzPackage>>,
+    /// FIFO 축출 순서.
+    order: VecDeque<PathBuf>,
     /// 마지막 해석 실패 이유(탭 진단용).
     pub(super) last_error: Option<String>,
 }
@@ -70,6 +75,13 @@ impl LinkedCanvasCache {
                     },
                 )
                 .ok();
+                while self.packages.len() >= MAX_CANVAS_PACKAGES {
+                    let Some(oldest) = self.order.pop_front() else {
+                        break;
+                    };
+                    self.packages.remove(&oldest);
+                }
+                self.order.push_back(package_path.clone());
                 self.packages.insert(package_path.clone(), opened);
             }
             let Some(Some(package)) = self.packages.get(&package_path) else {
@@ -82,6 +94,7 @@ impl LinkedCanvasCache {
                 continue;
             };
             if let Some(icon) = canvas_in(&canvas_image, &canvas_image.root, &inner_path) {
+                self.last_error = None;
                 return Some(icon);
             }
         }
@@ -237,6 +250,7 @@ impl OptionImages {
         }
         self.opened_for = Some(root.to_path_buf());
         self.image = None;
+        self.error = None;
         let path = root.join("Item").join("Item.wz");
         if !path.is_file() {
             self.error = Some(format!("{}가 없다", path.display()));

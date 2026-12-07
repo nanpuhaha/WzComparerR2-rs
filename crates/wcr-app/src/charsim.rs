@@ -167,6 +167,8 @@ enum LinkerLoad {
 pub struct CharaSimState {
     /// 문자열 사전.
     pub linker: StringLinker,
+    /// 문자열 사전이 바뀌거나 비워질 때마다 증가(카탈로그 무효화용).
+    linker_rev: u64,
     /// 이 문서에 대해 사전을 채웠는가(문서 경로).
     linker_for: Option<PathBuf>,
     /// 사전 로드 작업(워커 스레드).
@@ -202,6 +204,8 @@ pub struct CharaSimState {
     /// 레벨 0도 고를 수 있어야 하지만(교차 리뷰 결함), 처음 스킬을 열었을 때 0레벨 카드만
     /// 보이면 쓸모가 없다. 그래서 "아직 고르지 않았음"과 "0을 골랐음"을 나눈다.
     pub skill_level_chosen: bool,
+    /// 마지막으로 본 스킬 ID(다른 스킬로 옮기면 레벨 선택을 초기화한다).
+    pub last_skill_id: Option<i32>,
     /// 지금 카드의 스킬 최대 레벨(레벨 입력 범위).
     pub skill_max: i32,
     /// 마지막 스킬 카드가 푼 `#[스킬ID]속성` 참조 수(진단 — 화면·테스트가 확인한다).
@@ -213,6 +217,33 @@ impl CharaSimState {
     #[must_use]
     pub fn cache_key(&self) -> Option<&str> {
         self.cache_key.as_deref()
+    }
+
+    /// 현재 문자열 사전 세대(변경 감지용).
+    #[must_use]
+    pub const fn linker_rev(&self) -> u64 {
+        self.linker_rev
+    }
+
+    /// 문자열 사전을 백그라운드에서 읽는 중인가.
+    #[must_use]
+    pub fn is_linker_loading(&self) -> bool {
+        matches!(self.linker_load, LinkerLoad::Loading(_))
+    }
+
+    /// 문서 전환 시 폰트 캐시(`glyphs`·`font_checked`·`font_error`)만 유지하고 나머지를 초기화한다.
+    pub fn reset_for_document(&mut self) {
+        let glyphs = self.glyphs.take();
+        let font_error = self.font_error.take();
+        let font_checked = self.font_checked;
+        let next_rev = self.linker_rev.wrapping_add(1);
+        *self = Self {
+            glyphs,
+            font_error,
+            font_checked,
+            linker_rev: next_rev,
+            ..Self::default()
+        };
     }
 
     /// 이 선택은 다시 보지 않는다(카드가 없는 문서·실패한 노드).
@@ -263,6 +294,7 @@ impl CharaSimState {
             return;
         }
         self.linker.clear();
+        self.linker_rev = self.linker_rev.wrapping_add(1);
         self.linker_for = Some(document_path.to_path_buf());
         self.linker_source = None;
         self.linker_error = None;
@@ -315,6 +347,7 @@ impl CharaSimState {
         match received {
             Ok(outcome) => {
                 self.linker = outcome.linker;
+                self.linker_rev = self.linker_rev.wrapping_add(1);
                 self.linker_source = outcome.source;
                 self.linker_error = outcome.error;
                 self.linker_load = LinkerLoad::Done;
@@ -498,26 +531,45 @@ impl CharaSimState {
         self.font_checked
     }
 
-    /// 폰트를 한 번만 찾는다.
+    /// 폰트를 한 번만 찾는다(성공한 글리프 소스는 문서 전환 후에도 캐시로 재사용).
     pub fn ensure_font(&mut self) {
         if self.font_checked {
             return;
         }
         self.font_checked = true;
-        match crate::fonts::read_korean_font() {
-            Some((path, bytes)) => match AbGlyphSource::from_bytes(bytes) {
-                Ok(glyphs) => self.glyphs = Some(glyphs),
-                Err(error) => {
-                    self.font_error = Some(format!("{}: {error}", path.display()));
+        if let Some(cached) = cached_korean_glyphs() {
+            match cached {
+                Ok(glyphs) => {
+                    self.glyphs = Some(glyphs);
+                    self.font_error = None;
                 }
-            },
-            None => {
-                self.font_error = Some(
-                    "시스템에 한글 폰트가 없다 — 글자가 네모로 보인다(WCR_KOREAN_FONT로 지정 가능)"
-                        .to_owned(),
-                );
+                Err(error) => {
+                    self.font_error = Some(error);
+                }
             }
+            return;
         }
+        let outcome = match crate::fonts::load_first_korean_font(|_path, bytes, index| {
+            AbGlyphSource::from_bytes_and_index(bytes, index)
+        }) {
+            Ok((_path, glyphs)) => {
+                self.glyphs = Some(glyphs.clone());
+                self.font_error = None;
+                Ok(glyphs)
+            }
+            Err(Some(error)) => {
+                self.font_error = Some(error.clone());
+                Err(error)
+            }
+            Err(None) => {
+                let message =
+                    "시스템에 한글 폰트가 없다 — 글자가 네모로 보인다(WCR_KOREAN_FONT로 지정 가능)"
+                        .to_owned();
+                self.font_error = Some(message.clone());
+                Err(message)
+            }
+        };
+        store_cached_korean_glyphs(outcome);
     }
 
     /// `_outlink` 아이콘 해석 실패 이유(진단).
@@ -549,10 +601,12 @@ impl CharaSimState {
         // `egui::ColorImage::from_rgba_unmultiplied`는 길이가 `width*height*4`가 아니면
         // 내부 `assert_eq!`로 **패닉**한다. 페인터가 폭·높이를 맞춘 이미지만 내지만, 여기서도
         // 확인해 두어 미리보기 쪽이 그 약속을 믿고 넘어가지 않게 한다.
-        let expected = image.width as usize * image.height as usize * 4;
-        if image.width == 0 || image.height == 0 || image.pixels.len() != expected {
+        let expected = (image.width as usize)
+            .checked_mul(image.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        if image.width == 0 || image.height == 0 || expected != Some(image.pixels.len()) {
             return Err(format!(
-                "툴팁 이미지를 만들지 못했다: {}×{} (필요 {}바이트, 실제 {}바이트)",
+                "툴팁 이미지를 만들지 못했다: {}×{} (필요 {:?}바이트, 실제 {}바이트)",
                 image.width,
                 image.height,
                 expected,
@@ -600,6 +654,28 @@ impl CharaSimState {
     pub fn png_name(preview: &CharaSimPreview) -> String {
         let stem = crate::export_path::sanitize_file_stem(&preview.title, "tooltip");
         format!("{stem}.png")
+    }
+}
+
+type FontCacheEntry = (Option<std::ffi::OsString>, Result<AbGlyphSource, String>);
+
+fn font_cache() -> &'static std::sync::Mutex<Option<FontCacheEntry>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<FontCacheEntry>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn cached_korean_glyphs() -> Option<Result<AbGlyphSource, String>> {
+    let key = std::env::var_os("WCR_KOREAN_FONT");
+    let guard = font_cache().lock().ok()?;
+    let (cached_key, result) = guard.as_ref()?;
+    (cached_key == &key).then(|| result.clone())
+}
+
+fn store_cached_korean_glyphs(result: Result<AbGlyphSource, String>) {
+    let key = std::env::var_os("WCR_KOREAN_FONT");
+    if let Ok(mut guard) = font_cache().lock() {
+        *guard = Some((key, result));
     }
 }
 
