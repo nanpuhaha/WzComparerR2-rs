@@ -26,10 +26,10 @@ description: "wcr-app의 문서 이미지 캐시(LRU·pin)와 트리 상태 기�
 | `crates/wcr-app/src/document.rs` | `Document::set_pinned`의 축출 | 고정이 풀린 이미지가 남아 상한을 넘으면 그 자리에서 축출한다(모두 접기 직후) |
 | `crates/wcr-app/src/tree.rs` | `VisibleTree::ensure` / `rebuild` / `index_of` | 캐시 키(검색어·세대·문서 revision), 평탄화 결과 |
 
-**sync commit: `0b033b6`** — 이 커밋에서 위 코드와 모델(`crates/wcr-app/tests/formal_state_model.rs`)이
+**sync commit: `4f7bcbc`** — 이 커밋에서 위 코드와 모델(`crates/wcr-app/tests/formal_state_model.rs`)이
 같이 있고, 깊이 4(`WCR_FORMAL_DEPTH=4`) 탐색(명령 11종 · 시퀀스 16,104 · 단계 62,810)이 PASS하는 것을
-확인했다(2026-12-06 `0b033b6`, 이슈 #20에서 `open_path`·검색어·유한 바이트 상한·프레임 뒤 상한 검사를 더한 뒤).
-그 뒤 커밋은 골든·문서·테스트 픽스처만 바꿔 커버 목록의 코드를 건드리지 않는다.
+확인했다(2026-12-07 `4f7bcbc`, 이슈 #14~#20 전체 병합 및 #18 엄격 상한 검사 `check_budget_bound`·#19 문서 전환 리셋 통합 뒤).
+그 뒤 커밋은 이 문서의 `sync commit` 기록만 갱신하며 커버 목록의 코드를 건드리지 않는다.
 
 커버 목록의 파일이 바뀌면 아래 "코드가 바뀌면"을 따른다.
 
