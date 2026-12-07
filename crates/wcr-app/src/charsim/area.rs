@@ -67,11 +67,12 @@ pub fn detect_area_with_path(
     image_name: Option<&str>,
 ) -> Option<CharaSimKind> {
     let lower = inner_path.to_ascii_lowercase();
-    let marker = |needle: &str| lower.contains(needle);
-    if marker("achievementdata") || marker("achievement/") {
+    // 경로 **앞**에서만 본다 — 항목 속성 이름(`spec/morph` 같은)과 겹치지 않게.
+    let marker = |needle: &str| lower.starts_with(needle);
+    if marker("achievement/") || marker("achievementdata/") {
         return Some(CharaSimKind::Achievement);
     }
-    if marker("questdata/") || marker("questinfo.img") {
+    if marker("questdata/") || marker("questinfo.img") || marker("quest/questinfo.img") {
         return Some(CharaSimKind::Quest);
     }
     if marker("familiar/") {

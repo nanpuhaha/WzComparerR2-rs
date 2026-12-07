@@ -850,8 +850,9 @@ mod tests {
     use super::area::matches_node;
     use super::resources::{canvas_package_candidates, outlink_is_unsafe};
     use super::{
-        CharaSimKind, classify, classify_in_area, detect_area, find_data_root, find_model_root,
-        find_string_wz, model_name, resolve_model_root, string_candidates,
+        CharaSimKind, classify, classify_in_area, detect_area, detect_area_with_path,
+        find_data_root, find_model_root, find_string_wz, model_name, resolve_model_root,
+        string_candidates,
     };
 
     #[test]
@@ -892,6 +893,78 @@ mod tests {
             Some(CharaSimKind::Gear)
         );
         assert_eq!(detect_area("UI.wz", Some("UI"), None), None);
+    }
+
+    /// CHR-06: 폴더 이름이 경로 안쪽에만 있어도 종류를 잡는다(이슈 #31).
+    #[test]
+    fn chr06_sets_are_detected_by_path_and_image_name() {
+        assert_eq!(
+            detect_area_with_path(
+                "Etc.wz",
+                Some("Achievement"),
+                "Achievement/AchievementData/1234.img",
+                Some("1234.img")
+            ),
+            Some(CharaSimKind::Achievement)
+        );
+        assert_eq!(
+            detect_area_with_path("QuestData.wz", None, "1000.img", Some("1000.img")),
+            Some(CharaSimKind::Quest)
+        );
+        assert_eq!(
+            detect_area_with_path(
+                "Quest.wz",
+                Some("Quest"),
+                "QuestInfo.img/1000",
+                Some("QuestInfo.img")
+            ),
+            Some(CharaSimKind::Quest)
+        );
+        assert_eq!(
+            detect_area_with_path("Morph.wz", Some("Morph"), "0001.img", Some("0001.img")),
+            Some(CharaSimKind::Morph)
+        );
+        assert_eq!(
+            detect_area_with_path("Reactor.wz", Some("Reactor"), "1000.img", None),
+            Some(CharaSimKind::Reactor)
+        );
+        assert_eq!(
+            detect_area_with_path(
+                "Skill.wz",
+                Some("Recipe"),
+                "Recipe_12345.img/12345",
+                Some("Recipe_12345.img")
+            ),
+            Some(CharaSimKind::Recipe)
+        );
+        assert_eq!(
+            detect_area_with_path(
+                "Etc.wz",
+                Some("Etc"),
+                "DamageSkin.img/1000",
+                Some("DamageSkin.img")
+            ),
+            Some(CharaSimKind::DamageSkin)
+        );
+        assert_eq!(
+            detect_area_with_path(
+                "Etc.wz",
+                Some("Etc"),
+                "ExclusiveEquip.img/0",
+                Some("ExclusiveEquip.img")
+            ),
+            Some(CharaSimKind::ExclusiveEquip)
+        );
+        // 항목 속성 이름(`spec/morph`)은 세트 이름이 아니다.
+        assert_eq!(
+            detect_area_with_path(
+                "Consume.wz",
+                Some("Item"),
+                "0200.img/02000000/spec/morph/0",
+                Some("0200.img")
+            ),
+            Some(CharaSimKind::Item)
+        );
     }
 
     /// `String.wz`는 이름 사전이다 — 루트가 `Mob.img`여도 몹 카드·오류 배너를 만들지 않는다.
