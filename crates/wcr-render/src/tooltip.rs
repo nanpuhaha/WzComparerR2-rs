@@ -938,20 +938,31 @@ fn req_color(enabled: bool) -> Color {
 }
 
 /// `ab_glyph` 기반 글리프 소스(앱에서 시스템 한글 폰트를 감싼다).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AbGlyphSource {
-    font: ab_glyph::FontVec,
+    font: std::sync::Arc<ab_glyph::FontVec>,
 }
 
 impl AbGlyphSource {
-    /// 폰트 파일 바이트로 만든다.
+    /// 폰트 파일 바이트로 만든다(단일 폰트 또는 첫 글꼴).
     ///
     /// # Errors
     ///
     /// 지원하지 않는 폰트 형식이면 오류 문자열.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
-        ab_glyph::FontVec::try_from_vec(bytes)
-            .map(|font| Self { font })
+        Self::from_bytes_and_index(bytes, 0)
+    }
+
+    /// 폰트 파일 바이트와 TTC 컬렉션 인덱스로 만든다.
+    ///
+    /// # Errors
+    ///
+    /// 지원하지 않는 폰트 형식이거나 인덱스가 범위를 벗어나면 오류 문자열.
+    pub fn from_bytes_and_index(bytes: Vec<u8>, index: u32) -> Result<Self, String> {
+        ab_glyph::FontVec::try_from_vec_and_index(bytes, index)
+            .map(|font| Self {
+                font: std::sync::Arc::new(font),
+            })
             .map_err(|error| format!("폰트를 읽을 수 없다: {error}"))
     }
 }
@@ -1253,6 +1264,7 @@ mod tests {
     #[test]
     fn ab_glyph_rejects_garbage() {
         assert!(AbGlyphSource::from_bytes(vec![0, 1, 2, 3]).is_err());
+        assert!(AbGlyphSource::from_bytes_and_index(vec![0, 1, 2, 3], 1).is_err());
     }
 
     #[test]

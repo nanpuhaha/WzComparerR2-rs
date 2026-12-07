@@ -321,6 +321,30 @@ impl MapCamera {
         }
     }
 
+    /// 전체 맵 축소 캡처용 카메라(배율 하한 [`MIN_ZOOM`]과 경계 클램프를 걸지 않는다).
+    #[must_use]
+    pub fn new_unclamped(
+        center: (f32, f32),
+        zoom: f32,
+        width: u32,
+        height: u32,
+        world: MapRect,
+    ) -> Self {
+        let zoom = if zoom.is_finite() && zoom > 0.0 {
+            zoom.min(MAX_ZOOM)
+        } else {
+            MIN_ZOOM
+        };
+        Self {
+            center,
+            zoom,
+            width,
+            height,
+            world,
+            clamp: false,
+        }
+    }
+
     /// 화면 폭.
     #[must_use]
     pub const fn width(&self) -> u32 {
@@ -2638,6 +2662,15 @@ mod tests {
         assert_eq!(camera.zoom(), super::MAX_ZOOM);
         camera.set_zoom(0.0);
         assert_eq!(camera.zoom(), super::MIN_ZOOM);
+
+        let unclamped = super::MapCamera::new_unclamped(
+            (0.0, 0.0),
+            0.005,
+            100,
+            100,
+            wcr_core::map::MapRect::new(-1000, -1000, 1000, 1000),
+        );
+        assert!((unclamped.zoom() - 0.005).abs() < 1e-6);
     }
 
     #[test]

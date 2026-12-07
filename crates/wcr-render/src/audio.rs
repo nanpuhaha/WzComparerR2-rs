@@ -475,6 +475,19 @@ impl AudioEngine {
         self.position = Duration::ZERO;
     }
 
+    /// 올라간 클립과 재생 상태를 비운다(문서 전환 시, 볼륨은 유지).
+    pub fn clear(&mut self) {
+        if let Err(error) = self.backend.stop() {
+            self.last_error = Some(format!("{error}"));
+        } else {
+            self.last_error = None;
+        }
+        self.clip = None;
+        self.clip_key = None;
+        self.state = PlaybackState::Stopped;
+        self.position_ms = 0;
+    }
+
     /// 볼륨(0.0~1.0, 밖의 값은 잘라 낸다).
     pub fn set_volume(&mut self, volume: f32) {
         let volume = if volume.is_nan() {
@@ -1159,6 +1172,23 @@ mod tests {
         assert!(!engine.device_available());
         assert_eq!(engine.backend_name(), "무음(장치 없음)");
         assert_eq!(engine.volume(), super::DEFAULT_VOLUME);
+    }
+
+    #[test]
+    fn clear_resets_clip_and_keeps_volume() {
+        let mut engine = AudioEngine::new();
+        engine.set_volume(0.35);
+        let clip = AudioClip::new("sfx", AudioFormat::Wav, wav_bytes(8_000, 1, &[0; 4_000]));
+        engine.load("Mob.img/sfx", clip).expect("클립 올리기");
+        engine.play().expect("재생");
+        engine.tick(Duration::from_millis(120));
+
+        engine.clear();
+        assert!(engine.clip_key().is_none());
+        assert_eq!(engine.duration_ms(), 0);
+        assert_eq!(engine.state(), PlaybackState::Stopped);
+        assert_eq!(engine.position_ms(), 0);
+        assert!((engine.volume() - 0.35).abs() < f32::EPSILON);
     }
 
     #[test]
