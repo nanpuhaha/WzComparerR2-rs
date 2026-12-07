@@ -56,20 +56,27 @@ impl PixelFormat {
     }
 }
 
-/// 압축 해제 후 데이터 크기(바이트).
+/// 압축 해제 후 데이터 크기(바이트, 4x4 블록 정렬 할당 기준).
 ///
 /// 블록 압축 포맷은 4x4 블록 단위로 올림해 계산한다(가장자리 블록도 꽉 찬 블록으로 저장된다).
+/// WZ 와이어 페이로드의 BC7(`h & !3` 꼬리 행 절삭, 1x1 → 0바이트)과 달리 여기서는 GPU 4x4
+/// 블록 단위 버퍼 크기를 계산하므로 1x1 `PixelFormat::Bc7`은 16바이트다(와이어 크기는
+/// [`TextureFormat::uncompressed_data_size`] 참고). 오버플로 시 `usize::MAX`로 포화한다.
 #[must_use]
 pub fn uncompressed_size(width: u32, height: u32, format: PixelFormat) -> usize {
-    let w = width as usize;
-    let h = height as usize;
+    checked_uncompressed_size(width, height, format).unwrap_or(usize::MAX)
+}
+
+fn checked_uncompressed_size(width: u32, height: u32, format: PixelFormat) -> Option<usize> {
+    let w = usize::try_from(width).ok()?;
+    let h = usize::try_from(height).ok()?;
 
     if format.is_block_compressed() {
-        let blocks = w.div_ceil(4) * h.div_ceil(4);
         // DXT3/DXT5/BC7 모두 블록당 16바이트.
-        blocks * 16
+        w.div_ceil(4).checked_mul(h.div_ceil(4))?.checked_mul(16)
     } else {
-        w * h * (format.bits_per_pixel() as usize / 8)
+        let bytes_per_pixel = usize::try_from(format.bits_per_pixel() / 8).ok()?;
+        w.checked_mul(h)?.checked_mul(bytes_per_pixel)
     }
 }
 
@@ -139,8 +146,12 @@ impl TextureFormat {
     /// # 반환
     ///
     /// 페이지 **하나**의 비압축 크기(바이트).
+    /// `scale <= 0`(예: `canvas.scale == 31`로 `actual_scale() == i32::MIN`이 된 경우)은 `None`이다.
     #[must_use]
     pub fn uncompressed_data_size(self, scale: i32, width: u32, height: u32) -> Option<usize> {
+        if scale <= 0 {
+            return None;
+        }
         let (width, height) = if scale > 1 {
             let scale = u32::try_from(scale).ok()?;
             if !width.is_multiple_of(scale) || !height.is_multiple_of(scale) {
@@ -233,5 +244,27 @@ mod tests {
         assert!(!PixelFormat::Rgba1010102.is_block_compressed());
         assert_eq!(PixelFormat::Rgba1010102.bits_per_pixel(), 32);
         assert_eq!(PixelFormat::Bc7.bits_per_pixel(), 0);
+    }
+
+    #[test]
+    fn non_positive_scale_and_overflow_are_handled_safely() {
+        // scale == 0 이나 i32::MIN(canvas.scale == 31)은 scale=1로 오인하면 안 된다.
+        assert_eq!(
+            TextureFormat::Argb8888.uncompressed_data_size(0, 4, 4),
+            None
+        );
+        assert_eq!(
+            TextureFormat::Argb8888.uncompressed_data_size(i32::MIN, 4, 4),
+            None
+        );
+        // u32::MAX 치수에서도 패닉 없이 포화된다.
+        assert_eq!(
+            uncompressed_size(u32::MAX, u32::MAX, PixelFormat::Argb8888),
+            usize::MAX
+        );
+        assert_eq!(
+            uncompressed_size(u32::MAX, u32::MAX, PixelFormat::Bc7),
+            usize::MAX
+        );
     }
 }

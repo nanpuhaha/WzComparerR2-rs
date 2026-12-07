@@ -29,16 +29,22 @@ pub(crate) const SIGNATURE_V1: &[u8] = b"#Property";
 /// 텍스트 V2 서명.
 pub(crate) const SIGNATURE_V2: &[u8] = b"Root";
 
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+
+fn strip_bom(data: &[u8]) -> &[u8] {
+    data.strip_prefix(UTF8_BOM).unwrap_or(data)
+}
+
 /// V1(`#Property`) 텍스트 이미지인가.
 #[must_use]
 pub(crate) fn is_v1(data: &[u8]) -> bool {
-    data.starts_with(SIGNATURE_V1)
+    strip_bom(data).starts_with(SIGNATURE_V1)
 }
 
 /// V2(`Root`) 텍스트 이미지인가.
 #[must_use]
 pub(crate) fn is_v2(data: &[u8]) -> bool {
-    data.starts_with(SIGNATURE_V2)
+    strip_bom(data).starts_with(SIGNATURE_V2)
 }
 
 /// 문자열을 문자 단위 커서로 읽는 리더(원본 `WzStreamReader`).
@@ -51,7 +57,7 @@ struct TextReader {
 impl TextReader {
     fn new(name: &str, data: &[u8]) -> Self {
         Self {
-            chars: String::from_utf8_lossy(data).chars().collect(),
+            chars: String::from_utf8_lossy(strip_bom(data)).chars().collect(),
             position: 0,
             name: name.to_owned(),
         }
@@ -145,7 +151,8 @@ pub(crate) fn parse_v1(name: &str, data: &[u8]) -> Result<WzNode> {
     let mut reader = TextReader::new(name, data);
     reader.skip_line();
     let mut root = WzNode::directory(name);
-    read_property(&mut reader, &mut root, true, 0)?;
+    let mut nodes = 0_usize;
+    read_property(&mut reader, &mut root, true, 0, &mut nodes)?;
     Ok(root)
 }
 
@@ -154,6 +161,7 @@ fn read_property(
     parent: &mut WzNode,
     is_top_level: bool,
     depth: usize,
+    nodes: &mut usize,
 ) -> Result<()> {
     if depth > super::MAX_DEPTH {
         return Err(reader.error(format!("중첩이 상한({})을 넘는다", super::MAX_DEPTH)));
@@ -178,35 +186,49 @@ fn read_property(
                 "속성 줄에 이스케이프되지 않은 '='가 없다: '{trimmed}'"
             )));
         };
-        let key = unescape(trimmed[..equal].trim_matches([' ', '\t', '\r']));
-        let value = unescape(trimmed[equal + 1..].trim_matches([' ', '\t', '\r']));
+        *nodes = nodes
+            .checked_add(1)
+            .ok_or_else(|| reader.error("노드 수가 넘친다"))?;
+        if *nodes > super::MAX_NODES {
+            return Err(reader.error(format!("노드 수가 상한({})을 넘는다", super::MAX_NODES)));
+        }
 
-        if value.is_empty() {
+        let key = unescape(trimmed[..equal].trim_matches([' ', '\t', '\r']));
+        // 구조 토큰(`{`, `!l`, `!s`, `[UOL]`)은 `unescape` 전에 판별해 `\{`·`\!s`가 리터럴로 남게 한다.
+        let raw_value = trimmed[equal + 1..].trim_matches([' ', '\t', '\r']);
+
+        if raw_value.is_empty() {
             parent.children.push(WzNode::new(key, WzValue::Null));
-        } else if value == "{" {
+        } else if raw_value == "{" {
             let mut child = WzNode::directory(key);
-            read_property(reader, &mut child, false, depth + 1)?;
+            read_property(reader, &mut child, false, depth + 1, nodes)?;
             parent.children.push(child);
-        } else if let Some(rest) = value.strip_prefix("!l") {
-            let node = match rest.trim().parse::<i64>() {
+        } else if let Some(rest) = raw_value.strip_prefix("!l") {
+            let unescaped_rest = unescape(rest);
+            let node = match unescaped_rest.trim().parse::<i64>() {
                 Ok(number) => WzNode::new(key, WzValue::Long(number)),
-                Err(_) => WzNode::string(key, value),
+                Err(_) => WzNode::string(key, unescape(raw_value)),
             };
             parent.children.push(node);
-        } else if let Some(rest) = value.strip_prefix("!s") {
-            parent.children.push(WzNode::string(key, rest));
-        } else if let Some(rest) = value.strip_prefix("[UOL]") {
+        } else if let Some(rest) = raw_value.strip_prefix("!s") {
+            parent.children.push(WzNode::string(key, unescape(rest)));
+        } else if let Some(rest) = raw_value.strip_prefix("[UOL]") {
             parent
                 .children
-                .push(WzNode::new(key, WzValue::Uol(rest.to_owned())));
-        } else if let Ok(number) = value.parse::<i32>() {
-            parent.children.push(WzNode::int(key, number));
-        } else if let Some(number) = parse_f32(&value) {
-            parent
-                .children
-                .push(WzNode::new(key, WzValue::Float(number)));
+                .push(WzNode::new(key, WzValue::Uol(unescape(rest))));
         } else {
-            parent.children.push(WzNode::string(key, value));
+            let value = unescape(raw_value);
+            if value.is_empty() {
+                parent.children.push(WzNode::new(key, WzValue::Null));
+            } else if let Ok(number) = value.parse::<i32>() {
+                parent.children.push(WzNode::int(key, number));
+            } else if let Some(number) = parse_f32(&value) {
+                parent
+                    .children
+                    .push(WzNode::new(key, WzValue::Float(number)));
+            } else {
+                parent.children.push(WzNode::string(key, value));
+            }
         }
     }
 }
@@ -248,13 +270,24 @@ fn parse_f32(value: &str) -> Option<f32> {
     if text.is_empty() {
         return None;
     }
-    // C#은 "Infinity"/"-Infinity"/"NaN"을 받아들이고 Rust는 "inf"/"NaN"을 받는다.
+    // C#은 "Infinity"/"-Infinity"/"NaN"만 허용하며 "inf"/오버플로("1e500")는 거부한다.
     match text {
         "Infinity" | "+Infinity" => return Some(f32::INFINITY),
         "-Infinity" => return Some(f32::NEG_INFINITY),
+        "NaN" => return Some(f32::NAN),
         _ => {}
     }
-    text.parse::<f32>().ok()
+    if text.eq_ignore_ascii_case("inf")
+        || text.eq_ignore_ascii_case("+inf")
+        || text.eq_ignore_ascii_case("-inf")
+        || text.eq_ignore_ascii_case("infinity")
+        || text.eq_ignore_ascii_case("+infinity")
+        || text.eq_ignore_ascii_case("-infinity")
+        || text.eq_ignore_ascii_case("nan")
+    {
+        return None;
+    }
+    text.parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
 /// C# `double.TryParse(NumberStyles.Float, InvariantCulture)`에 가까운 파서.
@@ -266,9 +299,20 @@ fn parse_f64(value: &str) -> Option<f64> {
     match text {
         "Infinity" | "+Infinity" => return Some(f64::INFINITY),
         "-Infinity" => return Some(f64::NEG_INFINITY),
+        "NaN" => return Some(f64::NAN),
         _ => {}
     }
-    text.parse::<f64>().ok()
+    if text.eq_ignore_ascii_case("inf")
+        || text.eq_ignore_ascii_case("+inf")
+        || text.eq_ignore_ascii_case("-inf")
+        || text.eq_ignore_ascii_case("infinity")
+        || text.eq_ignore_ascii_case("+infinity")
+        || text.eq_ignore_ascii_case("-infinity")
+        || text.eq_ignore_ascii_case("nan")
+    {
+        return None;
+    }
+    text.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 /// V2(`Root`) 텍스트 이미지의 노드 타입(원본 `TextImageReaderV2.NodeType`).
@@ -349,13 +393,16 @@ pub(crate) fn parse_v2(name: &str, data: &[u8]) -> Result<WzNode> {
     }
 
     let mut root = WzNode::directory(name);
-    // `path[i]`는 들여쓰기 i 단계의 부모 노드 경로다. 0단계(Root)는 루트 자신이다.
-    let mut path: Vec<String> = vec![String::new()];
+    // `path[i]`는 들여쓰기 i 단계의 부모 노드 자식 색인이다. 0단계(Root)는 자리표시자다.
+    let mut path: Vec<usize> = vec![0];
     let mut count = 0_usize;
     while !reader.eof() {
         let node = read_node(&mut reader)?;
         if node.indent == 0 {
             return Err(reader.error(format!("최상위 노드가 두 개 이상이다('{}')", node.name)));
+        }
+        if node.indent > super::MAX_DEPTH {
+            return Err(reader.error(format!("중첩이 상한({})을 넘는다", super::MAX_DEPTH)));
         }
         while node.indent < path.len() {
             path.pop();
@@ -377,24 +424,21 @@ pub(crate) fn parse_v2(name: &str, data: &[u8]) -> Result<WzNode> {
 
         let parent = node_at(&mut root, &path[1..])
             .ok_or_else(|| reader.error(format!("부모 경로를 찾지 못했다: {:?}", path)))?;
-        let value = node.value.clone().unwrap_or(WzValue::None);
-        parent.children.push(WzNode::new(node.name.clone(), value));
+        let value = node.value.unwrap_or(WzValue::None);
+        let child_index = parent.children.len();
+        parent.children.push(WzNode::new(node.name, value));
         if node.kind == NodeType::Property {
-            path.push(node.name);
+            path.push(child_index);
         }
     }
     Ok(root)
 }
 
-/// 루트 아래 `segments` 경로의 마지막 노드(가변).
-fn node_at<'a>(root: &'a mut WzNode, segments: &[String]) -> Option<&'a mut WzNode> {
+/// 루트 아래 자식 색인 경로의 마지막 노드(가변).
+fn node_at<'a>(root: &'a mut WzNode, indices: &[usize]) -> Option<&'a mut WzNode> {
     let mut current = root;
-    for segment in segments {
-        let index = current
-            .children
-            .iter()
-            .position(|child| child.name == *segment)?;
-        current = &mut current.children[index];
+    for &index in indices {
+        current = current.children.get_mut(index)?;
     }
     Some(current)
 }
@@ -437,14 +481,18 @@ fn read_node(reader: &mut TextReader) -> Result<TextNode> {
             indent,
             name,
             kind,
-            value: None,
+            value: (kind == NodeType::Empty).then_some(WzValue::Null),
         });
     }
     let _ = reader.next_char();
 
     let value = match kind {
-        NodeType::Empty | NodeType::Property => {
-            if kind == NodeType::Property && reader.peek() == Some('[') {
+        NodeType::Empty => {
+            reader.skip_line();
+            Some(WzValue::Null)
+        }
+        NodeType::Property => {
+            if reader.peek() == Some('[') {
                 let flag = reader.read_line().unwrap_or_default();
                 if flag != "[no_binary]" {
                     return Err(reader.error(format!("알 수 없는 Property 플래그 '{flag}'")));
@@ -525,6 +573,7 @@ fn read_string_value(reader: &mut TextReader, indent: usize) -> Result<String> {
         return Ok(first);
     }
     let mut text = String::new();
+    let mut closed = false;
     while !reader.eof() {
         let indent_size = reader.read_repeat('\t', Some(indent + 1));
         if indent_size < indent + 1 {
@@ -536,10 +585,14 @@ fn read_string_value(reader: &mut TextReader, indent: usize) -> Result<String> {
         let line = reader.read_line().unwrap_or_default();
         if let Some(stripped) = line.strip_suffix(MULTI_LINE_END) {
             text.push_str(stripped);
+            closed = true;
             break;
         }
         text.push_str(&line);
         text.push_str("\r\n");
+    }
+    if !closed {
+        return Err(reader.error("<Multi-Line/> 문자열이 닫히지 않았다"));
     }
     Ok(text)
 }
@@ -558,13 +611,17 @@ pub(crate) fn parse_txt(name: &str, data: &[u8]) -> WzNode {
 #[cfg(test)]
 mod tests {
     use super::{is_v1, is_v2, parse_txt, parse_v1, parse_v2};
+    use crate::crypto::KeyKind;
+    use crate::image::WzImage;
     use crate::node::WzValue;
 
     #[test]
-    fn signatures_are_detected() {
+    fn signatures_are_detected_with_or_without_bom() {
         assert!(is_v1(b"#Property\r\n..."));
+        assert!(is_v1("\u{feff}#Property\r\n...".as_bytes()));
         assert!(!is_v1(b"Root <Property>\r\n"));
         assert!(is_v2(b"Root <Property>\r\n"));
+        assert!(is_v2("\u{feff}Root <Property>\r\n".as_bytes()));
         assert!(!is_v2(b"#Property"));
     }
 
@@ -622,8 +679,51 @@ tail = plain text\r\n";
     }
 
     #[test]
+    fn v1_checks_structural_tokens_before_unescape_and_rejects_inf() {
+        let text = "\u{feff}#Property\r\n\
+brace = \\{\r\n\
+escapedStr = \\!sraw\r\n\
+escapedLong = \\!l10\r\n\
+escapedUol = \\[UOL]path\r\n\
+infWord = inf\r\n\
+hugeFloat = 1e500\r\n";
+        let image = WzImage::parse(
+            "Escaped.img",
+            0,
+            None,
+            text.as_bytes().to_vec(),
+            KeyKind::Bms,
+        )
+        .expect("bom v1 via WzImage::parse");
+        assert_eq!(
+            image.root.find("brace").map(|n| &n.value),
+            Some(&WzValue::String("{".to_owned()))
+        );
+        assert_eq!(
+            image.root.find("escapedStr").map(|n| &n.value),
+            Some(&WzValue::String("!sraw".to_owned()))
+        );
+        assert_eq!(
+            image.root.find("escapedLong").map(|n| &n.value),
+            Some(&WzValue::String("!l10".to_owned()))
+        );
+        assert_eq!(
+            image.root.find("escapedUol").map(|n| &n.value),
+            Some(&WzValue::String("[UOL]path".to_owned()))
+        );
+        assert_eq!(
+            image.root.find("infWord").map(|n| &n.value),
+            Some(&WzValue::String("inf".to_owned()))
+        );
+        assert_eq!(
+            image.root.find("hugeFloat").map(|n| &n.value),
+            Some(&WzValue::String("1e500".to_owned()))
+        );
+    }
+
+    #[test]
     fn v2_reads_indented_tree() {
-        let text = "Root <Property>\r\n\
+        let text = "\u{feff}Root <Property>\r\n\
 \tintVal <I4>\t7\r\n\
 \tgroup <Property>\r\n\
 \t\tshortVal <I2>\t-2\r\n\
@@ -633,7 +733,15 @@ tail = plain text\r\n";
 \t\tvec <Vector>\t3,4\r\n\
 \tflag <BOOL>\t1\r\n\
 \tempty <Empty>\r\n";
-        let root = parse_v2("Test.img", text.as_bytes()).expect("v2");
+        let image = WzImage::parse(
+            "TestV2.img",
+            0,
+            None,
+            text.as_bytes().to_vec(),
+            KeyKind::Bms,
+        )
+        .expect("bom v2 via WzImage::parse");
+        let root = &image.root;
         assert_eq!(root.children.len(), 4);
         assert_eq!(
             root.find("intVal").map(|n| n.value.clone()),
@@ -664,6 +772,41 @@ tail = plain text\r\n";
             root.find("flag").map(|n| n.value.clone()),
             Some(WzValue::Bool(true))
         );
+        assert_eq!(
+            root.find("empty").map(|n| n.value.clone()),
+            Some(WzValue::Null)
+        );
+    }
+
+    #[test]
+    fn v2_keeps_duplicate_sibling_properties_separate() {
+        let text = "Root <Property>\r\n\
+\tdup <Property>\r\n\
+\t\ta <I4>\t1\r\n\
+\tdup <Property>\r\n\
+\t\tb <I4>\t2\r\n";
+        let root = parse_v2("Dup.img", text.as_bytes()).expect("v2");
+        let dups: Vec<_> = root.find_all("dup").collect();
+        assert_eq!(dups.len(), 2);
+        assert_eq!(dups[0].find("a").map(|n| &n.value), Some(&WzValue::Int(1)));
+        assert!(dups[0].find("b").is_none());
+        assert_eq!(dups[1].find("b").map(|n| &n.value), Some(&WzValue::Int(2)));
+        assert!(dups[1].find("a").is_none());
+    }
+
+    #[test]
+    fn v2_rejects_excessive_depth_and_unclosed_multiline() {
+        let mut deep = String::from("Root <Property>\r\n");
+        for depth in 1..=(crate::image::MAX_DEPTH + 1) {
+            for _ in 0..depth {
+                deep.push('\t');
+            }
+            deep.push_str("n <Property>\r\n");
+        }
+        assert!(parse_v2("Deep.img", deep.as_bytes()).is_err());
+
+        let unclosed = "Root <Property>\r\n\tmsg <String>\t<Multi-Line/>\r\n\t\tfirst\r\n";
+        assert!(parse_v2("Unclosed.img", unclosed.as_bytes()).is_err());
     }
 
     #[test]

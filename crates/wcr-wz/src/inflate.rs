@@ -22,6 +22,8 @@
 //! 손상·악의적 입력이 메모리를 고갈시키지 않도록 출력 상한을 반드시 받는다.
 //! 상한을 넘으면 조용히 자르지 않고 [`WzError::Format`]으로 실패한다.
 
+use std::sync::OnceLock;
+
 use crate::error::{Result, WzError};
 
 /// 한 번에 만들 수 있는 출력의 기본 상한(256 MiB).
@@ -158,7 +160,7 @@ fn inflate_flow(input: &[u8], output: &mut Vec<u8>, limit: usize) -> Flow<bool> 
             0 => read_stored_block(&mut reader, output, limit)?,
             1 => {
                 let (lit, dist) = fixed_tables()?;
-                read_compressed_block(&mut reader, output, limit, &lit, &dist)?;
+                read_compressed_block(&mut reader, output, limit, lit, dist)?;
             }
             2 => {
                 let (lit, dist) = read_dynamic_tables(&mut reader)?;
@@ -292,11 +294,22 @@ impl Huffman {
             });
         }
 
+        // RFC 1951 §3.2.2: Kraft 부등식(Σ 2^-l <= 1) 초과(과할당 코드) 거부.
+        let mut left: i32 = 1;
+        for &count in &counts[1..] {
+            left <<= 1;
+            left -= i32::from(count);
+            if left < 0 {
+                return Err(Failure::format("허프만 코드 길이가 Kraft 부등식을 넘는다"));
+            }
+        }
+
         let mut offsets = [0_u16; 16];
         for index in 1..15 {
             offsets[index + 1] = offsets[index] + counts[index];
         }
-        let mut symbols = vec![0_u16; lengths.len()];
+        let active_count = usize::from(offsets[15] + counts[15]);
+        let mut symbols = vec![0_u16; active_count];
         for (symbol, length) in lengths.iter().enumerate() {
             if *length == 0 {
                 continue;
@@ -338,21 +351,27 @@ impl Huffman {
     }
 }
 
-fn fixed_tables() -> Flow<(Huffman, Huffman)> {
-    let mut lit_lengths = [0_u8; 288];
-    for (symbol, length) in lit_lengths.iter_mut().enumerate() {
-        *length = match symbol {
-            0..=143 => 8,
-            144..=255 => 9,
-            256..=279 => 7,
-            _ => 8,
-        };
+fn fixed_tables() -> Flow<&'static (Huffman, Huffman)> {
+    static CACHE: OnceLock<std::result::Result<(Huffman, Huffman), String>> = OnceLock::new();
+    let cached = CACHE.get_or_init(|| {
+        let mut lit_lengths = [0_u8; 288];
+        for (symbol, length) in lit_lengths.iter_mut().enumerate() {
+            *length = match symbol {
+                0..=143 => 8,
+                144..=255 => 9,
+                256..=279 => 7,
+                _ => 8,
+            };
+        }
+        let dist_lengths = [5_u8; 32];
+        let lit = Huffman::from_lengths(&lit_lengths).map_err(|err| format!("{err:?}"))?;
+        let dist = Huffman::from_lengths(&dist_lengths).map_err(|err| format!("{err:?}"))?;
+        Ok((lit, dist))
+    });
+    match cached {
+        Ok(tables) => Ok(tables),
+        Err(msg) => Err(Failure::format(msg.clone())),
     }
-    let dist_lengths = [5_u8; 32];
-    Ok((
-        Huffman::from_lengths(&lit_lengths)?,
-        Huffman::from_lengths(&dist_lengths)?,
-    ))
 }
 
 /// 코드 길이 부호 순서(RFC 1951 §3.2.7).
@@ -385,7 +404,7 @@ fn read_dynamic_tables(reader: &mut BitReader<'_>) -> Flow<(Huffman, Huffman)> {
         usize::try_from(reader.bits(5)?).map_err(|_| Failure::format("HDIST 범위 오류"))? + 1;
     let code_count =
         usize::try_from(reader.bits(4)?).map_err(|_| Failure::format("HCLEN 범위 오류"))? + 4;
-    if lit_count > 286 || dist_count > 30 {
+    if lit_count > 286 || dist_count > 32 {
         return Err(Failure::format(format!(
             "동적 허프만 표 크기가 범위를 넘는다: lit={lit_count}, dist={dist_count}"
         )));
@@ -409,7 +428,12 @@ fn read_dynamic_tables(reader: &mut BitReader<'_>) -> Flow<(Huffman, Huffman)> {
                 index += 1;
             }
             16 => {
-                let previous = if index == 0 { 0 } else { lengths[index - 1] };
+                if index == 0 {
+                    return Err(Failure::format(
+                        "동적 허프만 코드 길이의 첫 항목에 반복 부호(16)가 나왔다",
+                    ));
+                }
+                let previous = lengths[index - 1];
                 let repeat = 3 + usize::try_from(reader.bits(2)?)
                     .map_err(|_| Failure::format("반복 길이 오류"))?;
                 fill(&mut lengths, index, repeat, previous)?;
@@ -633,5 +657,95 @@ mod tests {
         let mut output = Vec::new();
         let err = inflate(&[0x07], &mut output, 16).unwrap_err();
         assert!(format!("{err}").contains("블록 타입"), "{err}");
+    }
+
+    fn push_bits(bits: &mut Vec<u8>, bit_pos: &mut u8, val: u32, count: u32) {
+        for i in 0..count {
+            let bit = ((val >> i) & 1) as u8;
+            if *bit_pos == 0 {
+                bits.push(0);
+            }
+            let last = bits.len() - 1;
+            bits[last] |= bit << *bit_pos;
+            *bit_pos = (*bit_pos + 1) % 8;
+        }
+    }
+
+    #[test]
+    fn rejects_oversubscribed_huffman_table_via_kraft_check() {
+        // 길이 1짜리 코드 3개([1, 1, 1]) → Kraft 합 1.5 > 1.0 → 거부.
+        let err = super::Huffman::from_lengths(&[1, 1, 1]).unwrap_err();
+        assert!(format!("{err:?}").contains("Kraft"), "{err:?}");
+    }
+
+    #[test]
+    fn dynamic_block_allows_hdist_32_and_rejects_code_16_at_index_zero() {
+        // 1) HDIST=31 (dist_count=32, RFC 1951 최대값) 허용 확인:
+        //    code_lengths: symbol 0 = 1bit (0), symbol 1 = 1bit (1) -> HCLEN=0은 안됨,
+        //    ORDER = [16,17,18,0,8,7,9,...]: len=19개 다 쓰기 대신 index 0..4(16,17,18,0)만:
+        //    symbol 18(반복 0, 7비트 11..138)과 symbol 1(1), symbol 0(0)? 더 간단히:
+        //    코드 길이 표에 symbol 1(len 2), symbol 18(len 1, bit 0), symbol 0(len 2)
+        //    -> HCLEN=14 (18개 슬롯: 16..=1): 16=0, 17=0, 18=1, 0=2, 나머지=0, 1=2
+        //    Kraft: 2^-1 + 2^-2 + 2^-2 = 1.
+        //    코드 할당(canonical): len1 -> sym 18 (code 0); len2 -> sym 0 (code 10b), sym 1 (code 11b).
+        //    lit(257개): 앞 256개는 0 (sym 18로 138개 + sym 18로 118개), sym 256 = len 1 (sym 1)!
+        //    dist(32개, HDIST=31): 모두 0 (sym 18로 32개).
+        //    본문: sym 256 (bit 0) -> 빈 출력 정상 종료!
+        let mut bytes = Vec::new();
+        let mut bp = 0_u8;
+        push_bits(&mut bytes, &mut bp, 1, 1); // BFINAL=1
+        push_bits(&mut bytes, &mut bp, 2, 2); // BTYPE=2 (dynamic)
+        push_bits(&mut bytes, &mut bp, 0, 5); // HLIT=0 -> 257
+        push_bits(&mut bytes, &mut bp, 31, 5); // HDIST=31 -> 32!
+        push_bits(&mut bytes, &mut bp, 14, 4); // HCLEN=14 -> 18 slots (16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1)
+        for slot in 0..18 {
+            let len = match slot {
+                2 => 1,  // sym 18
+                3 => 2,  // sym 0
+                17 => 2, // sym 1
+                _ => 0,
+            };
+            push_bits(&mut bytes, &mut bp, len, 3);
+        }
+        // canonical codes (MSB-first in bitstream, but Huffman::decode reads 1 bit at a time MSB first):
+        // sym 18 -> 0 (1 bit: 0)
+        // sym 0  -> 10 (2 bits: 1, then 0 -> LSB-first value 0b01)
+        // sym 1  -> 11 (2 bits: 1, then 1 -> LSB-first value 0b11)
+        // lit[0..138] = 0: sym 18 (0) + extra 7 bits (138-11 = 127)
+        push_bits(&mut bytes, &mut bp, 0, 1);
+        push_bits(&mut bytes, &mut bp, 127, 7);
+        // lit[138..256] = 0 (118개): sym 18 (0) + extra 7 bits (118-11 = 107)
+        push_bits(&mut bytes, &mut bp, 0, 1);
+        push_bits(&mut bytes, &mut bp, 107, 7);
+        // lit[256] = 1: sym 1 (bits: 1, 1)
+        push_bits(&mut bytes, &mut bp, 0b11, 2);
+        // dist[0..32] = 0: sym 18 (0) + extra 7 bits (32-11 = 21)
+        push_bits(&mut bytes, &mut bp, 0, 1);
+        push_bits(&mut bytes, &mut bp, 21, 7);
+        // compressed block: EOB (sym 256, len 1, code 0)
+        push_bits(&mut bytes, &mut bp, 0, 1);
+
+        let mut output = Vec::new();
+        inflate(&bytes, &mut output, 1024).expect("HDIST=31 should succeed");
+        assert!(output.is_empty());
+
+        // 2) index == 0 에서 code 16 (반복 부호) 거부 확인:
+        //    sym 16 = code 0 (len 1), sym 18 = code 1 (len 1) -> HCLEN=0 (4 slots: 16,17,18,0).
+        let mut bad = Vec::new();
+        let mut bp2 = 0_u8;
+        push_bits(&mut bad, &mut bp2, 1, 1); // BFINAL=1
+        push_bits(&mut bad, &mut bp2, 2, 2); // BTYPE=2
+        push_bits(&mut bad, &mut bp2, 0, 5); // HLIT=0
+        push_bits(&mut bad, &mut bp2, 0, 5); // HDIST=0
+        push_bits(&mut bad, &mut bp2, 0, 4); // HCLEN=0 (4 slots: 16,17,18,0)
+        push_bits(&mut bad, &mut bp2, 1, 3); // slot 16 -> len 1 (code 0)
+        push_bits(&mut bad, &mut bp2, 0, 3); // slot 17 -> 0
+        push_bits(&mut bad, &mut bp2, 1, 3); // slot 18 -> len 1 (code 1)
+        push_bits(&mut bad, &mut bp2, 0, 3); // slot 0  -> 0
+        push_bits(&mut bad, &mut bp2, 0, 1); // index 0 에서 sym 16!
+        push_bits(&mut bad, &mut bp2, 0, 2); // extra 2 bits
+        let mut out2 = Vec::new();
+        let err = inflate(&bad, &mut out2, 1024).unwrap_err();
+        assert!(format!("{err}").contains("반복 부호(16)"), "{err}");
     }
 }

@@ -29,6 +29,11 @@ use crate::texture::TextureFormat;
 
 use super::bc7;
 
+/// 디코드된 RGBA8 텍스처 한 장 또는 다중 페이지 전체의 최대 바이트 상한(256 MiB).
+pub const MAX_DECODED_BYTES: usize = 256 * 1024 * 1024;
+/// 캔버스 하나에 허용하는 최대 페이지 수.
+pub(crate) const MAX_CANVAS_PAGES: usize = 4096;
+
 /// 디코드된 텍스처(RGBA8, 행 우선).
 ///
 /// `BC7`은 원본처럼 폭·높이를 4의 배수로 잘라내므로 `width`/`height`가 캔버스와 다를 수 있다.
@@ -50,6 +55,11 @@ impl DecodedPixels {
             .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
             .and_then(|pixels| pixels.checked_mul(4))
             .ok_or_else(|| WzError::Format("텍스처 크기가 너무 크다".to_owned()))?;
+        if len > MAX_DECODED_BYTES {
+            return Err(WzError::Format(format!(
+                "디코드 텍스처 크기가 상한({MAX_DECODED_BYTES}바이트)을 넘는다: {len}"
+            )));
+        }
         let mut rgba8 = Vec::new();
         rgba8
             .try_reserve_exact(len)
@@ -68,10 +78,12 @@ impl DecodedPixels {
         if x >= self.width || y >= self.height {
             return None;
         }
-        let index = (usize::try_from(y).ok()? * usize::try_from(self.width).ok()?
-            + usize::try_from(x).ok()?)
-        .checked_mul(4)?;
-        let bytes = self.rgba8.get(index..index + 4)?;
+        let y = usize::try_from(y).ok()?;
+        let w = usize::try_from(self.width).ok()?;
+        let x = usize::try_from(x).ok()?;
+        let index = y.checked_mul(w)?.checked_add(x)?.checked_mul(4)?;
+        let end = index.checked_add(4)?;
+        let bytes = self.rgba8.get(index..end)?;
         Some([bytes[0], bytes[1], bytes[2], bytes[3]])
     }
 }
@@ -150,6 +162,11 @@ pub fn decode_canvas_page(raw: &[u8], canvas: &WzCanvas, page: usize) -> Result<
         .map_err(|_| WzError::Format(format!("캔버스 높이가 음수다({})", canvas.height)))?;
     let pages = usize::try_from(canvas.actual_pages())
         .map_err(|_| WzError::Format(format!("페이지 수가 비정상이다({})", canvas.pages)))?;
+    if pages > MAX_CANVAS_PAGES {
+        return Err(WzError::Format(format!(
+            "페이지 수가 상한({MAX_CANVAS_PAGES})을 넘는다({pages})"
+        )));
+    }
     if page >= pages {
         return Err(WzError::Format(format!(
             "페이지 번호가 범위를 벗어났다({page} >= {pages})"
@@ -164,6 +181,11 @@ pub fn decode_canvas_page(raw: &[u8], canvas: &WzCanvas, page: usize) -> Result<
                 "{format:?}: {width}x{height}, scale {scale} 페이지 크기를 계산할 수 없다"
             ))
         })?;
+    if per_page == 0 && pages > 1 {
+        return Err(WzError::Format(format!(
+            "0바이트 캔버스에 다중 페이지({pages})를 지정할 수 없다"
+        )));
+    }
     let start = per_page
         .checked_mul(page)
         .ok_or_else(|| WzError::Format("페이지 오프셋이 넘친다".to_owned()))?;
@@ -818,5 +840,46 @@ mod tests {
             let pixels = decode_ok(&block, TextureFormat::Bc7, 4, 4, 1);
             assert_eq!(pixels.rgba8.len(), 64);
         }
+    }
+
+    #[test]
+    fn decoded_pixel_checks_overflow_and_scale_nearest_enforces_byte_cap() {
+        let huge = DecodedPixels {
+            width: u32::MAX,
+            height: u32::MAX,
+            rgba8: Vec::new(),
+        };
+        assert_eq!(huge.pixel(u32::MAX - 1, u32::MAX - 1), None);
+
+        // RGB565 scale=16 으로 16384x16384 요청 시 원시 픽셀은 1024x1024x2 = 2 MiB지만
+        // RGBA8 출력은 1 GiB(> 256 MiB 상한)이므로 할당 전에 거부되어야 한다.
+        let raw = vec![0_u8; 1024 * 1024 * 2];
+        let err = decode(&raw, TextureFormat::Rgb565, 16_384, 16_384, 16).unwrap_err();
+        assert!(format!("{err}").contains("상한"), "{err}");
+
+        // 0x0 다중 페이지 및 scale == 31(actual_scale == i32::MIN) 거부 확인.
+        let zero_multi = crate::node::WzCanvas {
+            width: 0,
+            height: 0,
+            format: 2,
+            scale: 0,
+            pages: 2,
+            unknown1: 0,
+            data_offset: 0,
+            data_length: 0,
+        };
+        assert!(super::decode_canvas_page(&[], &zero_multi, 0).is_err());
+
+        let scale31 = crate::node::WzCanvas {
+            width: 1,
+            height: 1,
+            format: 2,
+            scale: 31,
+            pages: 0,
+            unknown1: 0,
+            data_offset: 0,
+            data_length: 0,
+        };
+        assert!(super::decode_canvas_page(&[0; 4], &scale31, 0).is_err());
     }
 }

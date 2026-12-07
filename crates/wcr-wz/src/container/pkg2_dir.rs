@@ -73,8 +73,13 @@ fn read_dir_tree_pkg2(
             cursor.remaining()
         )));
     }
+    if count > *budget {
+        return Err(WzError::Format(format!(
+            "PKG2 디렉터리 엔트리 수({count})가 남은 노드 상한({budget})을 넘는다"
+        )));
+    }
 
-    let mut entries: Vec<Pkg2Entry> = Vec::with_capacity(count);
+    let mut entries: Vec<Pkg2Entry> = Vec::with_capacity(count.min(4096));
     for _ in 0..count {
         *budget = budget
             .checked_sub(1)
@@ -108,7 +113,7 @@ fn read_dir_tree_pkg2(
     }
 
     // 오프셋 필드는 엔트리 뒤에 몰려 있고, 엔트리와 **거꾸로** 짝지어진다(원본 1208 규칙).
-    let mut offsets: Vec<(u32, u32)> = Vec::with_capacity(count);
+    let mut offsets: Vec<(u32, u32)> = Vec::with_capacity(count.min(4096));
     for _ in 0..count {
         let position = position_u32(cursor)?;
         let hashed = cursor.read_u32()?;

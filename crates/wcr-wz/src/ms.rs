@@ -22,7 +22,7 @@
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::crypto::chacha20::{BLOCK_LEN, ChaCha20, KEY_LEN, NONCE_LEN};
 use crate::crypto::snow2::Snow2;
@@ -60,19 +60,29 @@ impl MsVersion {
 }
 
 /// 엔트리 테이블 앞에 오는 난수 길이(원본 `ReadHeader`의 `randByteCount`).
+///
+/// C# `string`의 `char` 합이므로 UTF-16 코드 단위(`u16`)를 기준으로 합산한다.
 fn random_byte_count(file_name: &str) -> u64 {
-    let sum: u64 = file_name.chars().map(|ch| u64::from(ch as u32)).sum();
+    let sum: u64 = file_name.encode_utf16().map(u64::from).sum();
     sum % 312 + 30
 }
 
 /// 엔트리 테이블 시작까지의 여분(원본의 `... % 212 + 33` / `... % 212 + 64`).
 fn entry_start_slack(file_name: &str, version: MsVersion) -> u64 {
-    let sum: u64 = file_name.chars().map(|ch| u64::from(ch as u32) * 3).sum();
+    let sum: u64 = file_name
+        .encode_utf16()
+        .map(|unit| u64::from(unit) * 3)
+        .sum();
     match version {
         MsVersion::V1 => sum % 212 + 33,
         MsVersion::V2 => sum % 212 + 64,
     }
 }
+
+/// 엔트리 이름 UTF-16 코드 단위 상한(악의적 길이 필드로 인한 OOM 방어).
+const MAX_ENTRY_NAME_UNITS: usize = 65_536;
+/// MS 엔트리 하나의 최소 직렬화 길이(이름 길이 4 + 정수 7개 28 + 키 16 = 48바이트).
+const MIN_ENTRY_BYTES: u64 = 48;
 
 /// v2 이미지 키·논스에 쓰는 난독화 상수(원본 `Ms_FileV2.chacha20KeyObscure`).
 const CHACHA20_KEY_OBSCURE: [u8; 32] = [
@@ -151,53 +161,142 @@ impl MsEntry {
 }
 
 /// MS 파일 바이트 공급원.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum MsSource {
-    /// 디스크 파일(필요한 구간만 읽는다).
-    File(PathBuf),
+    /// 디스크 파일(열어 둔 핸들로 필요한 구간만 읽는다).
+    File {
+        file: std::sync::Mutex<File>,
+        len: u64,
+    },
     /// 메모리(합성 픽스처 테스트용).
     Memory(Vec<u8>),
 }
 
 impl MsSource {
-    fn len(&self) -> Result<u64> {
+    fn open(path: &Path) -> Result<Self> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok(Self::File {
+            file: std::sync::Mutex::new(file),
+            len,
+        })
+    }
+
+    fn len(&self) -> u64 {
         match self {
-            Self::File(path) => Ok(std::fs::metadata(path)?.len()),
-            Self::Memory(data) => Ok(data.len() as u64),
+            Self::File { len, .. } => *len,
+            Self::Memory(data) => data.len() as u64,
+        }
+    }
+
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<()> {
+        let end = offset
+            .checked_add(out.len() as u64)
+            .ok_or_else(|| WzError::Format("MS 읽기 범위가 넘친다".to_owned()))?;
+        if end > self.len() {
+            return Err(short_read());
+        }
+        match self {
+            Self::File { file, .. } => {
+                let mut guard = file
+                    .lock()
+                    .map_err(|_| WzError::Io(std::io::Error::other("MS 파일 잠금이 손상됐다")))?;
+                guard.seek(SeekFrom::Start(offset))?;
+                guard.read_exact(out)?;
+                Ok(())
+            }
+            Self::Memory(data) => {
+                out.copy_from_slice(&data[offset as usize..end as usize]);
+                Ok(())
+            }
         }
     }
 
     fn read(&self, offset: u64, length: usize) -> Result<Vec<u8>> {
-        let total = self.len()?;
         let end = offset
             .checked_add(length as u64)
             .ok_or_else(|| WzError::Format("MS 읽기 범위가 넘친다".to_owned()))?;
-        if end > total {
+        if end > self.len() {
             return Err(short_read());
         }
-        match self {
-            Self::File(path) => {
-                let mut file = File::open(path)?;
-                file.seek(SeekFrom::Start(offset))?;
-                let mut buffer = vec![0_u8; length];
-                file.read_exact(&mut buffer)?;
-                Ok(buffer)
-            }
-            Self::Memory(data) => Ok(data[offset as usize..end as usize].to_vec()),
-        }
+        let mut buffer = vec![0_u8; length];
+        self.read_at(offset, &mut buffer)?;
+        Ok(buffer)
     }
 }
 
-/// 구간이 짧아 더 읽어야 함을 알리는 오류(엔트리 테이블 재시도 판별용).
+/// MS 엔트리 테이블을 64 KiB 청크로 순차 스트리밍하는 버퍼 리더.
+struct MsStream<'a> {
+    source: &'a MsSource,
+    offset: u64,
+    end: u64,
+    buf: Vec<u8>,
+    buf_pos: usize,
+    buf_len: usize,
+}
+
+impl<'a> MsStream<'a> {
+    const BUF_CAP: usize = 64 * 1024;
+
+    fn new(source: &'a MsSource, start: u64) -> Self {
+        Self {
+            source,
+            offset: start,
+            end: source.len(),
+            buf: Vec::new(),
+            buf_pos: 0,
+            buf_len: 0,
+        }
+    }
+
+    fn remaining(&self) -> u64 {
+        let buffered = (self.buf_len - self.buf_pos) as u64;
+        let unbuffered = self.end.saturating_sub(self.offset);
+        buffered.saturating_add(unbuffered)
+    }
+
+    fn read_exact(&mut self, mut out: &mut [u8]) -> Result<()> {
+        if (out.len() as u64) > self.remaining() {
+            return Err(short_read());
+        }
+        while !out.is_empty() {
+            if self.buf_pos < self.buf_len {
+                let avail = self.buf_len - self.buf_pos;
+                let take = avail.min(out.len());
+                out[..take].copy_from_slice(&self.buf[self.buf_pos..self.buf_pos + take]);
+                self.buf_pos += take;
+                out = &mut out[take..];
+            } else if out.len() >= Self::BUF_CAP {
+                let len = out.len() as u64;
+                self.source.read_at(self.offset, out)?;
+                self.offset += len;
+                break;
+            } else {
+                let unbuffered = self.end.saturating_sub(self.offset);
+                if unbuffered == 0 {
+                    return Err(short_read());
+                }
+                let to_read =
+                    usize::try_from(unbuffered.min(Self::BUF_CAP as u64)).unwrap_or(Self::BUF_CAP);
+                if self.buf.len() < to_read {
+                    self.buf.resize(to_read, 0);
+                }
+                self.source.read_at(self.offset, &mut self.buf[..to_read])?;
+                self.offset += to_read as u64;
+                self.buf_pos = 0;
+                self.buf_len = to_read;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 구간이 짧아 더 읽어야 함을 알리는 오류.
 fn short_read() -> WzError {
     WzError::Io(std::io::Error::new(
         ErrorKind::UnexpectedEof,
         "MS 구간이 짧다",
     ))
-}
-
-fn is_short_read(err: &WzError) -> bool {
-    matches!(err, WzError::Io(io) if io.kind() == ErrorKind::UnexpectedEof)
 }
 
 /// 파싱된 MS 파일.
@@ -225,7 +324,7 @@ impl MsFile {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .ok_or_else(|| WzError::Format(format!("{}: 파일 이름이 없다", path.display())))?;
-        let source = MsSource::File(path.to_path_buf());
+        let source = MsSource::open(path)?;
         Self::parse_with_source(source, &file_name)
     }
 
@@ -240,10 +339,21 @@ impl MsFile {
     }
 
     fn parse_with_source(source: MsSource, file_name: &str) -> Result<Self> {
+        if file_name.is_empty() {
+            return Err(WzError::Format("MS 파일 이름이 비어 있다".to_owned()));
+        }
         let mut errors = Vec::new();
         for version in [MsVersion::V1, MsVersion::V2] {
-            match Self::parse_version(source.clone(), file_name, version) {
-                Ok(file) => return Ok(file),
+            match Self::parse_version(&source, file_name, version) {
+                Ok(parsed) => {
+                    return Ok(Self {
+                        file_name: parsed.file_name,
+                        header: parsed.header,
+                        entries: parsed.entries,
+                        root: parsed.root,
+                        source,
+                    });
+                }
                 Err(err) => errors.push(format!("{}: {err}", version.label())),
             }
         }
@@ -253,10 +363,10 @@ impl MsFile {
         )))
     }
 
-    fn parse_version(source: MsSource, file_name: &str, version: MsVersion) -> Result<Self> {
+    fn parse_version(source: &MsSource, file_name: &str, version: MsVersion) -> Result<ParsedMs> {
         let key_name = file_name.to_ascii_lowercase();
-        let header = read_header(&source, &key_name, version)?;
-        let (entries, consumed) = read_entries(&source, &key_name, &header, version)?;
+        let header = read_header(source, &key_name, version)?;
+        let (entries, consumed) = read_entries(source, &key_name, &header, version)?;
 
         let mut header = header;
         let entry_end = header.entry_start + consumed;
@@ -274,12 +384,11 @@ impl MsFile {
         }
 
         let root = build_tree(file_name, &entries)?;
-        Ok(Self {
+        Ok(ParsedMs {
             file_name: file_name.to_owned(),
             header,
             entries,
             root,
-            source,
         })
     }
 
@@ -369,7 +478,7 @@ impl MsFile {
             crate::crypto::KeyKind::Kms,
             crate::crypto::KeyKind::Gms,
         ] {
-            match WzImage::parse(name.clone(), 0, None, data.clone(), kind) {
+            match WzImage::parse_for_probe(name.clone(), 0, None, data.clone(), kind) {
                 Ok(image) => return Ok(image),
                 Err(err @ WzError::Unsupported(_)) => return Err(err),
                 Err(err) => {
@@ -504,11 +613,18 @@ fn align_1024(position: u64) -> u64 {
     }
 }
 
+struct ParsedMs {
+    file_name: String,
+    header: MsHeader,
+    entries: Vec<MsEntry>,
+    root: WzNode,
+}
+
 /// 헤더를 읽고 검증한다(원본 `Ms_File.ReadHeader` / `Ms_FileV2.ReadHeader`).
 fn read_header(source: &MsSource, key_name: &str, version: MsVersion) -> Result<MsHeader> {
     let random_len = random_byte_count(key_name);
     // 필요한 최대 길이: 난수 + 버전 1 + 길이 4 + 소금(255×2) + 헤더 9. 넉넉히 읽는다.
-    let probe_len = usize::try_from(source.len()?.min(random_len + 1024)).unwrap_or(0);
+    let probe_len = usize::try_from(source.len().min(random_len + 1024)).unwrap_or(0);
     let probe = source.read(0, probe_len)?;
 
     let mut random: Vec<u8> = probe
@@ -527,12 +643,12 @@ fn read_header(source: &MsSource, key_name: &str, version: MsVersion) -> Result<
     let mut position = usize::try_from(random_len).unwrap_or(0);
     let mut file_version = version.file_version();
     // v2는 암호화된 버전 바이트가 해시에 함께 들어간다(원본 `actualHash`).
-    let mut encrypted_version: i64 = 0;
+    let mut encrypted_version: i32 = 0;
     if version == MsVersion::V2 {
         let encrypted = *probe
             .get(position)
             .ok_or_else(|| WzError::Format(format!("{key_name}: 버전 바이트가 잘렸다")))?;
-        encrypted_version = i64::from(encrypted);
+        encrypted_version = i32::from(encrypted);
         file_version = encrypted ^ first_random;
         if file_version != version.file_version() {
             return Err(WzError::Format(format!(
@@ -588,14 +704,15 @@ fn read_header(source: &MsSource, key_name: &str, version: MsVersion) -> Result<
         .iter()
         .map(|chunk| u16::from_le_bytes(*chunk))
         .collect();
-    let mut actual = i64::from(hashed_salt_len)
-        + encrypted_version
-        + i64::from(file_version)
-        + i64::from(entry_count);
+    // 원본 C#의 `int actualHash`는 32비트 부호 있는 정수로 래핑 덧셈한다.
+    let mut actual = hashed_salt_len
+        .wrapping_add(encrypted_version)
+        .wrapping_add(i32::from(file_version))
+        .wrapping_add(entry_count);
     for unit in &salt_u16_bytes {
-        actual += i64::from(*unit);
+        actual = actual.wrapping_add(i32::from(*unit));
     }
-    if i64::from(hash) != actual {
+    if hash != actual {
         return Err(WzError::Format(format!(
             "{key_name}: 헤더 해시가 다르다(기록 {hash}, 계산 {actual}; salt_len={salt_len}, hashed_salt_len={hashed_salt_len}, version={file_version}, entries={entry_count})"
         )));
@@ -621,6 +738,11 @@ fn read_header(source: &MsSource, key_name: &str, version: MsVersion) -> Result<
 
 /// 헤더 9바이트(v1)/8바이트(v2)를 복호해 `(hash, entryCount)`를 꺼낸다.
 fn decrypt_header(version: MsVersion, units: &[u16], encrypted: &[u8]) -> Result<(i32, i32)> {
+    if units.is_empty() {
+        return Err(WzError::Crypto(
+            "MS 헤더 키를 만들 이름+소금이 없다".to_owned(),
+        ));
+    }
     match version {
         MsVersion::V1 => {
             let mut key = [0_u8; 16];
@@ -664,7 +786,7 @@ fn read_i32_at(data: &[u8], offset: usize, name: &str) -> Result<i32> {
     Ok(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
-/// 엔트리 테이블을 읽는다. 구간이 짧으면 더 읽어 재시도한다.
+/// 엔트리 테이블을 스트리밍으로 한 번만 복호하며 읽는다.
 ///
 /// 반환값은 `(엔트리들, 실제로 소비한 바이트 수)`. 원본은 기반 스트림 위치(블록 단위로 앞서 나간
 /// 위치)를 데이터 시작 계산에 쓰므로, 여기서도 같은 의미의 값을 돌려준다.
@@ -683,40 +805,22 @@ fn read_entries(
     if count == 0 {
         return Ok((Vec::new(), 0));
     }
-    let total = source.len()?;
-    let available = total.saturating_sub(header.entry_start);
-    let mut window: u64 = 256 * 1024;
-    loop {
-        let take = window.min(available);
-        let region = source.read(
-            header.entry_start,
-            usize::try_from(take)
-                .map_err(|_| WzError::Format("엔트리 구간이 너무 크다".to_owned()))?,
-        )?;
-        match decode_entries(&region, key_name, header, version) {
-            Ok(result) => return Ok(result),
-            Err(err) if is_short_read(&err) && take < available => {
-                window = window.saturating_mul(2).min(available);
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-fn decode_entries(
-    region: &[u8],
-    key_name: &str,
-    header: &MsHeader,
-    version: MsVersion,
-) -> Result<(Vec<MsEntry>, u64)> {
-    let count = usize::try_from(header.entry_count)
+    let available = source.len().saturating_sub(header.entry_start);
+    let count_usize = usize::try_from(count)
         .map_err(|_| WzError::Format(format!("{key_name}: 엔트리 수가 범위를 벗어났다")))?;
+    if (count_usize as u64) > available / MIN_ENTRY_BYTES {
+        return Err(WzError::Format(format!(
+            "{key_name}: 엔트리 수({count_usize})가 남은 파일 크기({available}바이트)와 맞지 않는다"
+        )));
+    }
+
     let units = header.name_with_salt_units(key_name);
     if units.is_empty() {
         return Err(WzError::Crypto(format!(
             "{key_name}: 엔트리 키를 만들 이름+소금이 없다"
         )));
     }
+    let stream = MsStream::new(source, header.entry_start);
     let mut reader: Box<dyn MsEntryReader + '_> = match version {
         MsVersion::V1 => {
             let mut key = [0_u8; 16];
@@ -724,7 +828,7 @@ fn decode_entries(
                 let unit = units[units.len() - 1 - index % units.len()];
                 *byte = (index as u32 + (index as u32 % 3 + 2) * u32::from(unit)) as u8;
             }
-            Box::new(Snow2EntryReader::new(region, &key)?)
+            Box::new(Snow2EntryReader::new(stream, &key)?)
         }
         MsVersion::V2 => {
             let mut key = [0_u8; KEY_LEN];
@@ -733,12 +837,12 @@ fn decode_entries(
                 *byte = ((index as u32 + (index as u32 % 3 + 2) * u32::from(unit)) as u8)
                     ^ CHACHA20_KEY_OBSCURE[index];
             }
-            Box::new(ChaChaEntryReader::new(region, &key)?)
+            Box::new(ChaChaEntryReader::new(stream, &key)?)
         }
     };
 
-    let mut entries = Vec::with_capacity(count.min(65536));
-    for index in 0..count {
+    let mut entries = Vec::with_capacity(count_usize.min(4096));
+    for index in 0..count_usize {
         let name = reader.read_name()?;
         let checksum = reader.read_i32()?;
         let flags = reader.read_i32()?;
@@ -789,6 +893,7 @@ fn decode_entries(
 /// 엔트리 테이블을 순서대로 복호하는 리더.
 trait MsEntryReader {
     fn read_exact(&mut self, out: &mut [u8]) -> Result<()>;
+    fn remaining(&self) -> u64;
     fn consumed(&self) -> u64;
 
     fn read_i32(&mut self) -> Result<i32> {
@@ -806,7 +911,18 @@ trait MsEntryReader {
         }
         let length = usize::try_from(length)
             .map_err(|_| WzError::Format("엔트리 이름 길이가 범위를 벗어났다".to_owned()))?;
-        let mut bytes = vec![0_u8; length * 2];
+        if length > MAX_ENTRY_NAME_UNITS {
+            return Err(WzError::Format(format!(
+                "엔트리 이름 길이가 상한({MAX_ENTRY_NAME_UNITS})을 넘는다({length})"
+            )));
+        }
+        let byte_len = length
+            .checked_mul(2)
+            .ok_or_else(|| WzError::Format("엔트리 이름 바이트 길이가 넘친다".to_owned()))?;
+        if (byte_len as u64) > self.remaining() {
+            return Err(short_read());
+        }
+        let mut bytes = vec![0_u8; byte_len];
         self.read_exact(&mut bytes)?;
         let units: Vec<u16> = bytes
             .as_chunks::<2>()
@@ -820,20 +936,20 @@ trait MsEntryReader {
 
 /// v1 엔트리 리더: Snow2(4바이트 워드) 복호.
 struct Snow2EntryReader<'a> {
-    data: &'a [u8],
+    stream: MsStream<'a>,
     cipher: Snow2,
     /// 아직 쓰지 않은 복호된 워드.
     pending: [u8; 4],
     pending_len: usize,
     pending_pos: usize,
     /// 기반 스트림 위치(4바이트 정렬로 앞서 나간다 — 원본 `CryptoStream`과 같다).
-    position: usize,
+    position: u64,
 }
 
 impl<'a> Snow2EntryReader<'a> {
-    fn new(data: &'a [u8], key: &[u8]) -> Result<Self> {
+    fn new(stream: MsStream<'a>, key: &[u8]) -> Result<Self> {
         Ok(Self {
-            data,
+            stream,
             cipher: Snow2::new(key, &[])?,
             pending: [0; 4],
             pending_len: 0,
@@ -848,11 +964,7 @@ impl MsEntryReader for Snow2EntryReader<'_> {
         let mut written = 0;
         while written < out.len() {
             if self.pending_pos >= self.pending_len {
-                let chunk = self
-                    .data
-                    .get(self.position..self.position + 4)
-                    .ok_or_else(short_read)?;
-                self.pending.copy_from_slice(chunk);
+                self.stream.read_exact(&mut self.pending)?;
                 self.cipher.decrypt(&mut self.pending);
                 self.pending_len = 4;
                 self.pending_pos = 0;
@@ -867,24 +979,28 @@ impl MsEntryReader for Snow2EntryReader<'_> {
         Ok(())
     }
 
+    fn remaining(&self) -> u64 {
+        (self.pending_len - self.pending_pos) as u64 + self.stream.remaining()
+    }
+
     fn consumed(&self) -> u64 {
-        self.position as u64
+        self.position
     }
 }
 
 /// v2 엔트리 리더: ChaCha20(64바이트 블록, 경계에서 카운터 초기화 — 원본 `ChaCha20Reader`).
 struct ChaChaEntryReader<'a> {
-    data: &'a [u8],
+    stream: MsStream<'a>,
     cipher: ChaCha20,
     buffer: [u8; BLOCK_LEN],
     read: usize,
-    position: usize,
+    position: u64,
 }
 
 impl<'a> ChaChaEntryReader<'a> {
-    fn new(data: &'a [u8], key: &[u8]) -> Result<Self> {
+    fn new(stream: MsStream<'a>, key: &[u8]) -> Result<Self> {
         Ok(Self {
-            data,
+            stream,
             cipher: ChaCha20::new(key, &[0_u8; NONCE_LEN], 0)?,
             buffer: [0; BLOCK_LEN],
             read: BLOCK_LEN,
@@ -898,14 +1014,10 @@ impl MsEntryReader for ChaChaEntryReader<'_> {
         let mut written = 0;
         while written < out.len() {
             if self.read >= BLOCK_LEN {
-                let chunk = self
-                    .data
-                    .get(self.position..self.position + BLOCK_LEN)
-                    .ok_or_else(short_read)?;
-                self.buffer.copy_from_slice(chunk);
+                self.stream.read_exact(&mut self.buffer)?;
                 self.cipher.apply(&mut self.buffer);
                 self.read = 0;
-                self.position += BLOCK_LEN;
+                self.position += BLOCK_LEN as u64;
             }
             let take = (out.len() - written).min(BLOCK_LEN - self.read);
             out[written..written + take].copy_from_slice(&self.buffer[self.read..self.read + take]);
@@ -919,8 +1031,12 @@ impl MsEntryReader for ChaChaEntryReader<'_> {
         Ok(())
     }
 
+    fn remaining(&self) -> u64 {
+        (BLOCK_LEN - self.read) as u64 + self.stream.remaining()
+    }
+
     fn consumed(&self) -> u64 {
-        self.position as u64
+        self.position
     }
 }
 
@@ -1040,5 +1156,189 @@ mod tests {
             calculated_checksum: 1,
         };
         assert_eq!(entry.image_name(), "0100000.img");
+    }
+
+    #[test]
+    fn empty_file_name_and_empty_units_do_not_panic() {
+        assert!(MsFile::from_bytes("", vec![0_u8; 43]).is_err());
+        assert!(super::decrypt_header(MsVersion::V1, &[], &[0_u8; 9]).is_err());
+        assert!(super::decrypt_header(MsVersion::V2, &[], &[0_u8; 8]).is_err());
+    }
+
+    #[test]
+    fn read_name_rejects_absurd_length_before_allocating() {
+        use super::{MsEntryReader, MsSource, MsStream, Snow2EntryReader};
+        use crate::crypto::snow2::Snow2;
+
+        // `length = i32::MAX` (4 GiB * 2)
+        let mut plain = Vec::new();
+        plain.extend_from_slice(&i32::MAX.to_le_bytes());
+        let key = [0x11_u8; 16];
+        let mut cipher = Snow2::new(&key, &[]).expect("snow2");
+        let mut encrypted = plain;
+        cipher.encrypt(&mut encrypted);
+
+        let source = MsSource::Memory(encrypted);
+        let mut reader = Snow2EntryReader::new(MsStream::new(&source, 0), &key).expect("reader");
+        let err = reader.read_name().unwrap_err();
+        assert!(matches!(err, crate::WzError::Format(_)), "{err}");
+
+        // `length = 1000` (상한 이내이지만 4바이트 남은 입력보다 큼 → short_read로 거부)
+        let mut plain2 = Vec::new();
+        plain2.extend_from_slice(&1000_i32.to_le_bytes());
+        let mut cipher2 = Snow2::new(&key, &[]).expect("snow2");
+        let mut encrypted2 = plain2;
+        cipher2.encrypt(&mut encrypted2);
+
+        let source2 = MsSource::Memory(encrypted2);
+        let mut reader2 = Snow2EntryReader::new(MsStream::new(&source2, 0), &key).expect("reader");
+        let err2 = reader2.read_name().unwrap_err();
+        assert!(matches!(err2, crate::WzError::Io(_)), "{err2}");
+    }
+
+    #[test]
+    fn wrapping_32bit_header_hash_is_accepted() {
+        use crate::crypto::chacha20::{ChaCha20, KEY_LEN, NONCE_LEN};
+        use crate::crypto::snow2::Snow2;
+
+        // `hashed_salt_len` 상위 3바이트에 큰 난수를 넣어 32비트 합이 반드시 래핑되게 만든다.
+        let file_name = "wrap_test.ms";
+        let key_name = file_name.to_ascii_lowercase();
+        let random_len = usize::try_from(super::random_byte_count(&key_name)).expect("len");
+        let random: Vec<u8> = (0..random_len).map(|i| ((i * 13 + 7) % 64) as u8).collect();
+        let salt = "LongSaltToWrap32Bits";
+        let salt_units: Vec<u16> = salt.encode_utf16().collect();
+
+        for version in [MsVersion::V1, MsVersion::V2] {
+            let mut file = Vec::new();
+            let raw_random: Vec<u8> = random
+                .iter()
+                .map(|b| match version {
+                    MsVersion::V2 => (b << 1) | 1,
+                    MsVersion::V1 => *b,
+                })
+                .collect();
+            file.extend_from_slice(&raw_random);
+
+            let file_version = version.file_version();
+            let mut enc_ver: i32 = 0;
+            if version == MsVersion::V2 {
+                let ev = file_version ^ random[0];
+                file.push(ev);
+                enc_ver = i32::from(ev);
+            }
+
+            let low_byte = u8::try_from(salt_units.len()).expect("len") ^ random[0];
+            // 상위 3바이트 = 0x7FFF_FF00 → `salt_u16`와 더하면 32비트 signed overflow 발생!
+            let hashed_salt_len = ((0x7FFF_FF00_u32) | u32::from(low_byte)) as i32;
+            file.extend_from_slice(&hashed_salt_len.to_le_bytes());
+
+            let mut salt_bytes = Vec::new();
+            for (index, unit) in salt_units.iter().enumerate() {
+                let r = random[index];
+                let stored = match version {
+                    MsVersion::V1 => r ^ (*unit as u8),
+                    MsVersion::V2 => {
+                        let target = i64::from(*unit);
+                        let a = (0..=255_u8)
+                            .find(|c| {
+                                let v = i64::from(*c);
+                                ((v | 0x4B) << 1) - v - 75 == target
+                            })
+                            .expect("solve");
+                        r ^ a
+                    }
+                };
+                salt_bytes.push(stored);
+                salt_bytes.push(0);
+            }
+            file.extend_from_slice(&salt_bytes);
+
+            let entry_count = 0_i32;
+            let mut hash = hashed_salt_len
+                .wrapping_add(enc_ver)
+                .wrapping_add(i32::from(file_version))
+                .wrapping_add(entry_count);
+            for chunk in salt_bytes.as_chunks::<2>().0 {
+                hash = hash.wrapping_add(i32::from(u16::from_le_bytes(*chunk)));
+            }
+            // 래핑이 실제로 일어났는지 확인한다.
+            assert!(hash < 0, "expected 32-bit wraparound: hash={hash}");
+
+            let mut plain = Vec::new();
+            plain.extend_from_slice(&hash.to_le_bytes());
+            if version == MsVersion::V1 {
+                plain.push(file_version);
+            }
+            plain.extend_from_slice(&entry_count.to_le_bytes());
+
+            let mut units: Vec<u16> = key_name.encode_utf16().collect();
+            units.extend_from_slice(&salt_units);
+            match version {
+                MsVersion::V1 => {
+                    let mut key = [0_u8; 16];
+                    for (index, byte) in key.iter_mut().enumerate() {
+                        *byte = (u32::from(units[index % units.len()]) + index as u32) as u8;
+                    }
+                    Snow2::new(&key, &[]).expect("snow2").encrypt(&mut plain);
+                }
+                MsVersion::V2 => {
+                    let mut key = [0_u8; KEY_LEN];
+                    for (index, byte) in key.iter_mut().enumerate() {
+                        *byte = ((u32::from(units[index % units.len()]) + index as u32) as u8)
+                            ^ super::CHACHA20_KEY_OBSCURE[index];
+                    }
+                    ChaCha20::new(&key, &[0_u8; NONCE_LEN], 0)
+                        .expect("chacha20")
+                        .apply(&mut plain);
+                }
+            }
+            file.extend_from_slice(&plain);
+
+            let parsed = MsFile::from_bytes(file_name, file).expect("wrapping hash should open");
+            assert_eq!(parsed.header.version, version);
+            assert_eq!(parsed.header.header_hash, hash);
+        }
+    }
+
+    #[test]
+    fn non_bmp_file_name_uses_utf16_code_units_and_large_entry_table_streams_cleanly() {
+        use crate::fixture_ms::{MsFixtureEntry, build_ms};
+
+        // 비BMP(이모지: UTF-16 서로게이트 쌍 2단위) 파일명으로 라운드트립.
+        let emoji_name = "mob_😀.ms";
+        let bytes = build_ms(
+            emoji_name,
+            MsVersion::V1,
+            &[MsFixtureEntry {
+                name: "Mob/0100000.img",
+                payload: b"ok".to_vec(),
+            }],
+        );
+        let parsed = MsFile::from_bytes(emoji_name, bytes).expect("emoji ms");
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.image_bytes(0).expect("bytes"), b"ok");
+
+        // 256 KiB를 넘는 큰 엔트리 테이블(스트리밍 다중 청크)을 디스크 파일로 열어 검증.
+        let mut entries = Vec::with_capacity(4500);
+        for i in 0..4500 {
+            let name: &'static str = Box::leak(format!("Mob/{i:07}.img").into_boxed_str());
+            entries.push(MsFixtureEntry {
+                name,
+                payload: vec![(i & 0xff) as u8; 8],
+            });
+        }
+        let big = build_ms("Big_00000.ms", MsVersion::V2, &entries);
+        let dir = std::env::temp_dir().join(format!("wcr-wz-ms-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("Big_00000.ms");
+        std::fs::write(&path, big).expect("write big ms");
+        let file = MsFile::open(&path).expect("open big ms");
+        assert_eq!(file.entries.len(), 4500);
+        assert_eq!(
+            file.image_bytes(4499).expect("last entry"),
+            vec![(4499 & 0xff) as u8; 8]
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 }

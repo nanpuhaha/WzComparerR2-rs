@@ -184,7 +184,10 @@ impl WzHeader {
         }
 
         let header_size = read_i32(reader)?;
-        if header_size < HEADER_FIXED_SIZE as i32 || header_size as u64 > file_size {
+        if header_size < HEADER_FIXED_SIZE as i32
+            || header_size > MAX_HEADER_SIZE
+            || header_size as u64 > file_size
+        {
             return Err(WzError::Format(format!(
                 "headerSize가 비정상이다: {header_size}"
             )));

@@ -52,6 +52,7 @@ use pkg2_dir::open_pkg2_file;
 #[cfg(test)]
 use pkg1_dir::{Pkg1OffsetCalc, PreNode, validate_offsets, version_candidates};
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -69,6 +70,12 @@ pub const IDENT_PKG2: [u8; 4] = *b"PKG2";
 
 /// 머리말 고정부 크기(식별자 4 + dataSize 8 + headerSize 4).
 const HEADER_FIXED_SIZE: usize = 16;
+/// 머리말 전체(저작권 문자열 포함) 크기 상한(희소 파일 OOM 방어).
+const MAX_HEADER_SIZE: i32 = 64 * 1024;
+/// 분할 WZ `.ini` `LastWzIndex` 상한(21억 회 `stat`/경고 폭주 방어).
+const MAX_SPLIT_LAST_INDEX: i32 = 9999;
+/// 한 패키지에 남길 경고 메시지 상한.
+const MAX_WARNINGS: usize = 256;
 /// PKG2 엔트리 하나의 최소 바이트(타입 1 + 이름 길이 2 + 길이 1 + 오프셋 4).
 const MIN_ENTRY_BYTES_PKG2: u64 = 8;
 /// 디렉터리 중첩 상한(손상 파일의 재귀 폭주 방어).
@@ -568,5 +575,200 @@ mod tests {
         assert_eq!(map2, 1);
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn split_last_index_rejects_huge_value_and_caps_warnings() {
+        let dir = std::env::temp_dir().join(format!("wcr-wz-split-cap-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let entry = build_pkg1(
+            Some(95),
+            KeyKind::Kms,
+            &[Spec::Dir {
+                name: "Entry",
+                children: Vec::new(),
+            }],
+            "split-entry",
+        );
+        std::fs::write(dir.join("Map.wz"), &entry).expect("entry");
+        std::fs::write(dir.join("Map.ini"), "LastWzIndex|2147483647\r\n").expect("ini");
+
+        let err = WzPackage::open(&dir.join("Map.wz")).unwrap_err();
+        assert!(matches!(err, WzError::Format(_)), "{err}");
+
+        // 허용 상한(9999) 안에서 파일이 모두 없어도 경고가 상한 내로 묶여야 한다.
+        std::fs::write(dir.join("Map.ini"), "LastWzIndex|9999\r\n").expect("ini");
+        let pkg = WzPackage::open(&dir.join("Map.wz")).expect("capped warnings");
+        assert_eq!(pkg.warnings.len(), super::MAX_WARNINGS + 1);
+        assert!(pkg.warnings.last().is_some_and(|w| w.contains("생략")));
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn split_wz_merges_matching_directories_case_insensitive_and_four_digits() {
+        let dir = std::env::temp_dir().join(format!("wcr-wz-split-merge-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let entry = build_pkg1(Some(95), KeyKind::Kms, &[], "entry");
+        let part0 = build_pkg1(
+            Some(95),
+            KeyKind::Kms,
+            &[Spec::Dir {
+                name: "Map0",
+                children: vec![Spec::Dir {
+                    name: "Sub",
+                    children: vec![Spec::Image {
+                        name: "100.img",
+                        utf16_name: false,
+                        name_by_offset: false,
+                        payload: &[1; 8],
+                    }],
+                }],
+            }],
+            "part0",
+        );
+        let part1 = build_pkg1(
+            Some(95),
+            KeyKind::Kms,
+            &[Spec::Dir {
+                name: "Map0",
+                children: vec![Spec::Dir {
+                    name: "Sub",
+                    children: vec![Spec::Image {
+                        name: "200.img",
+                        utf16_name: false,
+                        name_by_offset: false,
+                        payload: &[2; 8],
+                    }],
+                }],
+            }],
+            "part1",
+        );
+        let part1000 = build_pkg1(
+            Some(95),
+            KeyKind::Kms,
+            &[Spec::Dir {
+                name: "Map0",
+                children: vec![Spec::Image {
+                    name: "1000.img",
+                    utf16_name: false,
+                    name_by_offset: false,
+                    payload: &[3; 8],
+                }],
+            }],
+            "part1000",
+        );
+
+        std::fs::write(dir.join("Map.wz"), entry).expect("entry");
+        std::fs::write(dir.join("Map.INI"), "LastWzIndex|1\r\n").expect("ini");
+        std::fs::write(dir.join("Map_000.wz"), part0).expect("part0");
+        std::fs::write(dir.join("Map_001.WZ"), part1).expect("part1");
+        std::fs::write(dir.join("Map_1000.wz"), part1000).expect("part1000");
+
+        let pkg = WzPackage::open(&dir.join("Map.wz")).expect("open merged split");
+        assert_eq!(pkg.image_count, 2);
+        assert_eq!(
+            pkg.root
+                .children
+                .iter()
+                .filter(|c| c.name == "Map0")
+                .count(),
+            1
+        );
+        assert!(pkg.root.find_path("Map0/Sub/100.img").is_some());
+        assert!(pkg.root.find_path("Map0/Sub/200.img").is_some());
+        // 4자리 `_1000.wz`도 highest_part_index에서 인식해 경고를 남겨야 한다.
+        assert!(
+            pkg.warnings.iter().any(|w| w.contains("Map_1000.wz")),
+            "{:?}",
+            pkg.warnings
+        );
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn header_size_over_cap_is_rejected_without_allocating() {
+        let mut bytes = header_bytes(&IDENT_PKG1, "", 0, None);
+        let huge = super::MAX_HEADER_SIZE + 1;
+        bytes[12..16].copy_from_slice(&huge.to_le_bytes());
+        // 파일 길이가 충분해 보이도록 커서를 넉넉히 늘려도 header_size 상한에서 걸려야 한다.
+        bytes.resize(usize::try_from(huge).expect("usize") + 16, 0);
+        let err = WzHeader::parse(&mut Cursor::new(bytes)).unwrap_err();
+        assert!(matches!(err, WzError::Format(_)), "{err}");
+    }
+
+    #[test]
+    fn pkg2_read_dir_tree_checks_budget_before_allocating() {
+        use super::MAX_NODES;
+        use crate::pkg2::{HEADER_LEN, Kmst1208Keys, build_header};
+
+        let hash1 = 0x0123_4567_89AB_CDEF_u64;
+        let keys = Kmst1208Keys::new(hash1, crate::pkg2::hash_version_1208(), HEADER_LEN as u32);
+        // `budget`보다 큰 count(= MAX_NODES + 1)를 넣고 파일 크기를 충분히 크게 가장한다.
+        let count = (MAX_NODES + 1) as u64;
+        let mut encoded = Vec::new();
+        let enc_count = keys.encode_entry_count(count);
+        encoded.push(0x80);
+        encoded.extend_from_slice(&enc_count.to_le_bytes());
+
+        // Sparse-like file: count * 8 + HEADER_LEN 바이트 크기만 맞춰도 `budget` 검사에서 즉시 거부되어야 한다.
+        let dir = std::env::temp_dir().join(format!("wcr-wz-pkg2-budget-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("Budget.wz");
+        let total_size = HEADER_LEN as u64 + count * 8 + 64;
+        let header = build_header(
+            hash1,
+            u32::try_from(total_size - HEADER_LEN as u64).expect("u32"),
+        );
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut file = std::fs::File::create(&path).expect("create");
+            file.write_all(&header).expect("hdr");
+            file.write_all(&encoded).expect("cnt");
+            file.seek(SeekFrom::Start(total_size - 1)).expect("seek");
+            file.write_all(&[0]).expect("end");
+        }
+
+        let err = WzPackage::open(&path).unwrap_err();
+        assert!(matches!(err, WzError::Format(_)), "{err}");
+        assert!(err.to_string().contains("노드 상한"), "{err}");
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn pkg1_0x02_only_tree_detects_kms_and_gms_keys() {
+        for key in [KeyKind::Kms, KeyKind::Gms] {
+            let bytes = build_pkg1(
+                Some(95),
+                key,
+                &[Spec::Image {
+                    name: "OnlyOffset.img",
+                    utf16_name: false,
+                    name_by_offset: true,
+                    payload: &[0x42; 8],
+                }],
+                "only-0x02",
+            );
+            let pkg = open_fixture(&format!("only02-{key:?}"), &bytes).expect("open 0x02 only");
+            assert_eq!(pkg.key_kind, key);
+            assert!(pkg.root.find("OnlyOffset.img").is_some());
+        }
+    }
+
+    #[test]
+    fn compute_pkg1_hash_version_matches_decimal_string_formula() {
+        for v in [0, 1, 95, 777, 1208, 32767, -1, i32::MAX, i32::MIN] {
+            let mut expected = 0_u32;
+            for ch in v.to_string().chars() {
+                expected = expected.wrapping_shl(5);
+                expected = expected.wrapping_add((ch as u32).wrapping_add(1));
+            }
+            assert_eq!(compute_pkg1_hash_version(v), expected, "v={v}");
+        }
     }
 }

@@ -565,3 +565,171 @@ fn uol_resolution_crosses_image_boundary() {
         crate::node::UolResolution::Missing(_)
     ));
 }
+
+#[test]
+fn read_compressed_f32_handles_nonzero_one_byte_values() {
+    let mut cipher = DirCipher::for_kind(KeyKind::Bms).expect("cipher");
+    let mut bytes = Vec::new();
+    bytes.push(0x73);
+    crate::fixture_img::write_wz_string(&mut bytes, "Property", false, &mut cipher);
+    bytes.extend_from_slice(&[0, 0]);
+    bytes.push(3);
+
+    bytes.push(0x00);
+    crate::fixture_img::write_wz_string(&mut bytes, "one", false, &mut cipher);
+    bytes.push(0x04);
+    bytes.push(1_i8 as u8);
+
+    bytes.push(0x00);
+    crate::fixture_img::write_wz_string(&mut bytes, "neg", false, &mut cipher);
+    bytes.push(0x04);
+    bytes.push((-1_i8) as u8);
+
+    bytes.push(0x00);
+    crate::fixture_img::write_wz_string(&mut bytes, "full", false, &mut cipher);
+    bytes.push(0x04);
+    bytes.push(0x80);
+    bytes.extend_from_slice(&1.5_f32.to_le_bytes());
+
+    let image = WzImage::parse("Float.img", 0, None, bytes, KeyKind::Bms).expect("parse");
+    assert_eq!(
+        image.root.find("one").map(|node| &node.value),
+        Some(&WzValue::Float(1.0))
+    );
+    assert_eq!(
+        image.root.find("neg").map(|node| &node.value),
+        Some(&WzValue::Float(-1.0))
+    );
+    assert_eq!(
+        image.root.find("full").map(|node| &node.value),
+        Some(&WzValue::Float(1.5))
+    );
+}
+
+#[test]
+fn chunked_encrypted_canvas_without_trailing_zero_sentinel() {
+    let pixels = vec![0x11, 0x22, 0x33, 0xFF, 0x44, 0x55, 0x66, 0x80];
+    let mut encrypted = zlib_stored(&pixels);
+    let mut chunk_cipher = DirCipher::for_kind(KeyKind::Kms).expect("cipher");
+    chunk_cipher.decrypt(&mut encrypted).expect("encrypt chunk");
+
+    // 0_i32 종료 센티널 없이 곧장 데이터 끝에서 끝나는 청크 스트림.
+    let mut block = vec![0x00];
+    block.extend_from_slice(&(encrypted.len() as i32).to_le_bytes());
+    block.extend_from_slice(&encrypted);
+
+    let mut cipher = DirCipher::for_kind(KeyKind::Kms).expect("cipher");
+    let mut bytes = Vec::new();
+    bytes.push(0x73);
+    crate::fixture_img::write_wz_string(&mut bytes, "Property", false, &mut cipher);
+    bytes.extend_from_slice(&[0, 0, 1]);
+
+    bytes.push(0x00);
+    crate::fixture_img::write_wz_string(&mut bytes, "icon", false, &mut cipher);
+    bytes.push(0x09);
+    let len_pos = bytes.len();
+    bytes.extend_from_slice(&0_i32.to_le_bytes());
+    bytes.push(0x73);
+    crate::fixture_img::write_wz_string(&mut bytes, "Canvas", false, &mut cipher);
+    bytes.extend_from_slice(&[
+        0x00, 0x00, // has_child = 0
+        2,    // width = 2
+        1,    // height = 1
+        2,    // format = ARGB8888
+        0,    // scale = 0
+        0,    // pages = 0 -> 1
+        0,    // unknown1
+        0, 0, // padding
+    ]);
+    bytes.extend_from_slice(&(block.len() as i32).to_le_bytes());
+    bytes.extend_from_slice(&block);
+    let obj_len = (bytes.len() - (len_pos + 4)) as i32;
+    bytes[len_pos..len_pos + 4].copy_from_slice(&obj_len.to_le_bytes());
+
+    let image = WzImage::parse("ChunkEof.img", 0, None, bytes, KeyKind::Kms).expect("parse");
+    let WzValue::Canvas(canvas) = &image.root.find("icon").expect("icon").value else {
+        panic!("캔버스가 아니다");
+    };
+    let decoded = image.decode_canvas(canvas).expect("decode chunked EOF");
+    assert_eq!(
+        decoded.rgba8,
+        vec![0x33, 0x22, 0x11, 0xFF, 0x66, 0x55, 0x44, 0x80]
+    );
+}
+
+#[test]
+fn encrypted_kms_lua_probe_finds_kms_key() {
+    let code = "return { hp = 100 }";
+    let mut body = code.as_bytes().to_vec();
+    let mut cipher = DirCipher::for_kind(KeyKind::Kms).expect("cipher");
+    cipher.decrypt(&mut body).expect("encrypt");
+
+    let mut bytes = Vec::new();
+    bytes.push(0x01);
+    bytes.push(i8::try_from(body.len()).expect("len") as u8);
+    bytes.extend_from_slice(&body);
+
+    // 잘못된 BMS 키 프로브는 손실 복호가 아니라 오류를 내야 KMS 키로 넘어간다.
+    assert!(WzImage::parse_for_probe("Script.lua", 0, None, bytes.clone(), KeyKind::Bms).is_err());
+    let probed =
+        WzImage::parse_for_probe("Script.lua", 0, None, bytes.clone(), KeyKind::Kms).expect("kms");
+    assert_eq!(probed.root.value, WzValue::Lua(code.to_owned()));
+
+    // PKG2(KMST1208)에서는 open_image가 BMS → KMS 순으로 프로브해 자동으로 풀어낸다.
+    let pkg_bytes = crate::fixture::build_pkg2_kmst1208(
+        0x1234_5678_9ABC_DEF0,
+        &[crate::fixture::Spec::Image {
+            name: "Script.lua",
+            utf16_name: true,
+            name_by_offset: false,
+            payload: &bytes,
+        }],
+    );
+    let path = std::env::temp_dir().join(format!(
+        "wcr-wz-lua-probe-{}-{}.wz",
+        std::process::id(),
+        pkg_bytes.len()
+    ));
+    std::fs::write(&path, pkg_bytes).expect("write");
+    let package = crate::WzPackage::open(&path).expect("open pkg2");
+    let node = package.root.find("Script.lua").expect("lua node");
+    let opened = package.open_image(node).expect("open kms lua in pkg2");
+    std::fs::remove_file(&path).ok();
+    assert_eq!(opened.root.value, WzValue::Lua(code.to_owned()));
+}
+
+#[test]
+fn string_pool_hits_cumulative_budget() {
+    let big = "a".repeat(2 * 1024 * 1024);
+    let entries: Vec<(&str, NameMode, ImgValue<'_>)> = (0..70)
+        .map(|_| (big.as_str(), NameMode::Ref, ImgValue::Null))
+        .collect();
+    let bytes = build(KeyKind::Bms, |builder| {
+        builder.property_with(&entries);
+    });
+    let err = WzImage::parse("Bomb.img", 0, None, bytes, KeyKind::Bms).unwrap_err();
+    assert!(format!("{err}").contains("누적 문자열 크기"), "{err}");
+}
+
+#[test]
+fn zero_size_multipage_canvas_is_rejected() {
+    let bytes = build(KeyKind::Kms, |builder| {
+        builder.property(&[(
+            "icon",
+            ImgValue::Canvas {
+                width: 0,
+                height: 0,
+                format: 2,
+                scale: 0,
+                pages: 1_000_000,
+                pixels: &[],
+            },
+        )]);
+    });
+    let image = parse("ZeroPages.img", bytes, KeyKind::Kms).expect("parse");
+    let WzValue::Canvas(canvas) = &image.root.find("icon").expect("icon").value else {
+        panic!("캔버스가 아니다");
+    };
+    assert!(image.canvas_pixels(canvas).is_err());
+    assert!(image.decode_canvas_pages(canvas).is_err());
+}

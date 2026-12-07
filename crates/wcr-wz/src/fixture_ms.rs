@@ -34,12 +34,15 @@ pub(crate) struct MsFixtureEntry {
 }
 
 fn random_byte_count(file_name: &str) -> usize {
-    let sum: usize = file_name.chars().map(|ch| ch as usize).sum();
+    let sum: usize = file_name.encode_utf16().map(usize::from).sum();
     sum % 312 + 30
 }
 
 fn entry_slack(file_name: &str, version: MsVersion) -> usize {
-    let sum: usize = file_name.chars().map(|ch| ch as usize * 3).sum();
+    let sum: usize = file_name
+        .encode_utf16()
+        .map(|unit| usize::from(unit) * 3)
+        .sum();
     match version {
         MsVersion::V1 => sum % 212 + 33,
         MsVersion::V2 => sum % 212 + 64,
