@@ -344,7 +344,7 @@ mod tests {
         info.push(prior);
         node.push(info);
         let achievement = Achievement::from_node(&node).expect("achievement");
-        // 원본 `prior.GetValueEx<int>(priorID)` — -1이면 그 -1을 넣는다(리터럴 quirk).
+        // 원본은 `priorID > -1`일 때만 넣는다(두 번째 읽기의 기본값도 같은 값이라 결과는 하나).
         assert_eq!(achievement.prior_ids, vec![10, 30]);
     }
 

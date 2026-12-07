@@ -29,8 +29,9 @@ pub fn read_int(node: &WzNode) -> Option<i32> {
 pub fn read_int_ex(node: &WzNode) -> Option<i32> {
     read_int(node).or_else(|| match &node.value {
         WzValue::String(text) => text.trim().parse().ok(),
-        WzValue::Float(value) => Some(*value as i32),
-        WzValue::Double(value) => Some(*value as i32),
+        // C# `Convert.ToInt32(double)`는 짝수 반올림(`Math.Round` 기본)이다.
+        WzValue::Float(value) => Some(f64::from(*value).round_ties_even() as i32),
+        WzValue::Double(value) => Some(value.round_ties_even() as i32),
         _ => None,
     })
 }
