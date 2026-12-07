@@ -30,6 +30,11 @@ const REQ_DISABLED: Color = Color::rgb(120, 120, 120);
 /// 요구 라벨 색.
 const REQ_LABEL: Color = Color::rgb(200, 200, 200);
 
+/// 카드 최대 폭(px). 적대적 `width = u32::MAX`로 인한 패닉·CPU DoS를 막는다.
+const MAX_CARD_WIDTH: u32 = 4096;
+/// 글리프 크기 상한(px).
+const MAX_GLYPH_SIZE: f32 = 512.0;
+
 /// RGBA8 이미지.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rgba8Image {
@@ -51,7 +56,7 @@ impl Rgba8Image {
     ///
     /// 크기가 넘치거나 상한을 넘으면 **폭·높이를 0으로 맞추고** 버퍼를 비운다. 폭·높이만 남기고
     /// 버퍼를 비우면 `width * height * 4`와 `pixels.len()`이 어긋나, `egui`의
-    /// `ColorImage::from_rgba_premultiplied`가 내부 `assert_eq!`로 패닉한다(교차 리뷰 재현).
+    /// `ColorImage::from_rgba_unmultiplied`가 내부 `assert_eq!`로 패닉한다(교차 리뷰 재현).
     ///
     /// 그리기는 범위 검사를 하므로 0×0 이미지에 그려도 조용히 건너뛴다(`to_png()`는 실패를
     /// 돌려준다).
@@ -97,32 +102,53 @@ impl Rgba8Image {
         wcr_core::encode_rgba8(self.width, self.height, &self.pixels)
     }
 
+    /// 스트레이트 알파 Porter-Duff 합성(`to_png`/`copy_from`/`map.rs`와 동일한 규칙).
     fn blend(&mut self, x: i32, y: i32, color: Color, coverage: f32) {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
             return;
         }
-        let alpha = (f32::from(color.a) * coverage.clamp(0.0, 1.0)).round() as u32;
-        if alpha == 0 {
+        if !coverage.is_finite() || coverage <= 0.0 {
+            return;
+        }
+        let sa = (f32::from(color.a) * coverage.clamp(0.0, 1.0)).round() as u32;
+        if sa == 0 {
             return;
         }
         let index = (y as usize * self.width as usize + x as usize) * 4;
         let Some(pixel) = self.pixels.get_mut(index..index + 4) else {
             return;
         };
-        let src = [u32::from(color.r), u32::from(color.g), u32::from(color.b)];
-        for channel in 0..3 {
-            let dst = u32::from(pixel[channel]);
-            pixel[channel] = ((src[channel] * alpha + dst * (255 - alpha)) / 255) as u8;
+        let da = u32::from(pixel[3]);
+        let inv = 255 - sa;
+        let out_a = (sa + da * inv / 255).min(255);
+        if out_a == 0 {
+            pixel.copy_from_slice(&[0, 0, 0, 0]);
+            return;
         }
-        let dst_alpha = u32::from(pixel[3]);
-        pixel[3] = (alpha + dst_alpha * (255 - alpha) / 255) as u8;
+        let src = [u32::from(color.r), u32::from(color.g), u32::from(color.b)];
+        for (channel, slot) in pixel[..3].iter_mut().enumerate() {
+            let dst = u32::from(*slot);
+            let numerator = src[channel] * sa + dst * da * inv / 255;
+            *slot = ((numerator + out_a / 2) / out_a).min(255) as u8;
+        }
+        pixel[3] = out_a as u8;
     }
 
-    /// 단색 사각형(알파 합성).
+    /// 단색 사각형(알파 합성, 뷰포트 클리핑).
     pub fn fill_rect(&mut self, x: i32, y: i32, width: u32, height: u32, color: Color) {
-        for py in y..y + height as i32 {
-            for px in x..x + width as i32 {
-                self.blend(px, py, color, 1.0);
+        if self.width == 0 || self.height == 0 {
+            return;
+        }
+        let x0 = i64::from(x).max(0);
+        let y0 = i64::from(y).max(0);
+        let x1 = (i64::from(x) + i64::from(width)).min(i64::from(self.width));
+        let y1 = (i64::from(y) + i64::from(height)).min(i64::from(self.height));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for py in y0..y1 {
+            for px in x0..x1 {
+                self.blend(px as i32, py as i32, color, 1.0);
             }
         }
     }
@@ -134,8 +160,20 @@ impl Rgba8Image {
 
     /// 다른 이미지를 `(x, y)`에 그대로 복사한다(알파 합성, 스케일 없음).
     pub fn copy_from(&mut self, source: &Self, x: i32, y: i32) {
-        for sy in 0..source.height {
-            for sx in 0..source.width {
+        if self.width == 0 || self.height == 0 || source.width == 0 || source.height == 0 {
+            return;
+        }
+        let dst_x0 = i64::from(x).max(0);
+        let dst_y0 = i64::from(y).max(0);
+        let dst_x1 = (i64::from(x) + i64::from(source.width)).min(i64::from(self.width));
+        let dst_y1 = (i64::from(y) + i64::from(source.height)).min(i64::from(self.height));
+        if dst_x0 >= dst_x1 || dst_y0 >= dst_y1 {
+            return;
+        }
+        for dst_y in dst_y0..dst_y1 {
+            let sy = (dst_y - i64::from(y)) as u32;
+            for dst_x in dst_x0..dst_x1 {
+                let sx = (dst_x - i64::from(x)) as u32;
                 let Some([r, g, b, a]) = source.pixel(sx, sy) else {
                     continue;
                 };
@@ -143,8 +181,8 @@ impl Rgba8Image {
                     continue;
                 }
                 self.blend(
-                    x + sx as i32,
-                    y + sy as i32,
+                    dst_x as i32,
+                    dst_y as i32,
                     Color { r, g, b, a: 255 },
                     f32::from(a) / 255.0,
                 );
@@ -196,13 +234,40 @@ impl Rgba8Image {
     }
 
     fn stroke_rect(&mut self, x: i32, y: i32, width: u32, height: u32, color: Color) {
-        for px in x..x + width as i32 {
-            self.blend(px, y, color, 1.0);
-            self.blend(px, y + height as i32 - 1, color, 1.0);
+        if self.width == 0 || self.height == 0 || width == 0 || height == 0 {
+            return;
         }
-        for py in y..y + height as i32 {
-            self.blend(x, py, color, 1.0);
-            self.blend(x + width as i32 - 1, py, color, 1.0);
+        let x0 = i64::from(x);
+        let y0 = i64::from(y);
+        let x1 = x0 + i64::from(width) - 1;
+        let y1 = y0 + i64::from(height) - 1;
+        let min_x = x0.max(0);
+        let max_x = x1.min(i64::from(self.width) - 1);
+        let min_y = (y0 + 1).max(0);
+        let max_y = (y1 - 1).min(i64::from(self.height) - 1);
+        if min_x <= max_x {
+            if y0 >= 0 && y0 < i64::from(self.height) {
+                for px in min_x..=max_x {
+                    self.blend(px as i32, y0 as i32, color, 1.0);
+                }
+            }
+            if y1 != y0 && y1 >= 0 && y1 < i64::from(self.height) {
+                for px in min_x..=max_x {
+                    self.blend(px as i32, y1 as i32, color, 1.0);
+                }
+            }
+        }
+        if min_y <= max_y {
+            if x0 >= 0 && x0 < i64::from(self.width) {
+                for py in min_y..=max_y {
+                    self.blend(x0 as i32, py as i32, color, 1.0);
+                }
+            }
+            if x1 != x0 && x1 >= 0 && x1 < i64::from(self.width) {
+                for py in min_y..=max_y {
+                    self.blend(x1 as i32, py as i32, color, 1.0);
+                }
+            }
         }
     }
 }
@@ -309,8 +374,8 @@ pub fn paint_card(
     } else {
         card.width
     };
-    // 폭 0이면 `to_png()`가 실패하는 0×N 이미지가 나온다(교차 리뷰 재현). 최소 1px.
-    let width = options.width.min(width.max(1)).max(1);
+    // 폭 0이면 `to_png()`가 실패하는 0×N 이미지가 나온다(교차 리뷰 재현). 최소 1px, 상한 4096px.
+    let width = width.clamp(1, MAX_CARD_WIDTH);
 
     // 1패스: 줄 목록을 한 번만 만들어 높이 계산과 그리기가 함께 쓴다(예전에는 블록마다 4번 접었다).
     let lines: Vec<Vec<Vec<(String, Color)>>> = card
@@ -320,7 +385,7 @@ pub fn paint_card(
         .collect();
     let mut height: u32 = 9; // 위 여백
     for (block, block_lines) in card.blocks.iter().zip(&lines) {
-        height = height.saturating_add(block_height(block, block_lines, options));
+        height = height.saturating_add(block_height(block, block_lines, glyphs, options, width));
     }
     height = height.saturating_add(9); // 아래 여백
     height = height.clamp(20, 200_000);
@@ -349,9 +414,12 @@ pub fn paint_card(
     // 2패스: 그리기.
     let mut y: i32 = 9;
     for (block, block_lines) in card.blocks.iter().zip(&lines) {
-        let block_height = block_height(block, block_lines, options) as i32;
+        if y >= height as i32 {
+            break;
+        }
+        let h = block_height(block, block_lines, glyphs, options, width);
         paint_block(&mut image, block, block_lines, y, width, glyphs, options);
-        y += block_height;
+        y = y.saturating_add(i32::try_from(h).unwrap_or(i32::MAX));
     }
     image
 }
@@ -393,24 +461,48 @@ fn block_lines(
     }
 }
 
-fn text_block_height(lines: usize) -> u32 {
-    lines.max(1) as u32 * LINE_HEIGHT
+fn effective_line_height(glyphs: &dyn GlyphSource, size: f32) -> u32 {
+    let glyph_h = glyphs.line_height(size);
+    let extra = if glyph_h.is_finite() && glyph_h > 0.0 {
+        glyph_h.ceil().min(MAX_GLYPH_SIZE) as u32
+    } else {
+        0
+    };
+    LINE_HEIGHT.max(extra)
 }
 
-fn block_height(block: &CardBlock, lines: &[Vec<(String, Color)>], _options: &PaintOptions) -> u32 {
+fn text_block_height(lines: usize, line_h: u32) -> u32 {
+    u32::try_from(lines.max(1))
+        .unwrap_or(u32::MAX)
+        .saturating_mul(line_h)
+}
+
+fn block_height(
+    block: &CardBlock,
+    lines: &[Vec<(String, Color)>],
+    glyphs: &dyn GlyphSource,
+    options: &PaintOptions,
+    width: u32,
+) -> u32 {
     match block {
-        CardBlock::Title { .. } => TITLE_HEIGHT.max(text_block_height(lines.len()) + 8),
+        CardBlock::Title { .. } => {
+            let line_h = effective_line_height(glyphs, options.title_size);
+            TITLE_HEIGHT.max(text_block_height(lines.len(), line_h).saturating_add(8))
+        }
         CardBlock::Centered { .. }
         | CardBlock::Line { .. }
         | CardBlock::Spans { .. }
         | CardBlock::Section { .. }
-        | CardBlock::Job { .. } => text_block_height(lines.len()),
-        CardBlock::Row { .. } => LINE_HEIGHT,
+        | CardBlock::Job { .. } => {
+            let line_h = effective_line_height(glyphs, options.font_size);
+            text_block_height(lines.len(), line_h)
+        }
+        CardBlock::Row { .. } => effective_line_height(glyphs, options.font_size),
         CardBlock::Portrait {
             image,
             max_width,
             max_height,
-        } => portrait_size(image.as_ref(), *max_width, *max_height)
+        } => portrait_draw_size(image.as_ref(), *max_width, *max_height, width)
             .1
             .saturating_add(8),
         CardBlock::Divider => 1,
@@ -444,36 +536,53 @@ fn paint_block(
             } else {
                 options.font_size
             };
-            let total_h = block_height(block, lines, options) as i32;
-            let text_h = total_h.min(LINE_HEIGHT as i32 * lines.len().max(1) as i32);
+            let line_h = effective_line_height(glyphs, size);
+            let total_h = i32::try_from(block_height(block, lines, glyphs, options, width))
+                .unwrap_or(i32::MAX);
+            let lines_count = i32::try_from(lines.len().max(1)).unwrap_or(i32::MAX);
+            let text_h = total_h.min(lines_count.saturating_mul(line_h as i32));
+            let glyph_h = glyphs.line_height(size);
+            let v_pad = if glyph_h.is_finite() {
+                ((line_h as f32 - glyph_h) / 2.0).round().max(0.0) as i32
+            } else {
+                0
+            };
             let mut line_top = y
-                + ((total_h - text_h) / 2).max(0)
-                + ((LINE_HEIGHT as f32 - glyphs.line_height(size)) / 2.0)
-                    .round()
-                    .max(0.0) as i32;
+                .saturating_add(((total_h - text_h) / 2).max(0))
+                .saturating_add(v_pad);
             for spans in lines {
+                if line_top >= image.height as i32 {
+                    break;
+                }
                 let total: f32 = spans
                     .iter()
                     .map(|(text, _)| glyphs.measure(text, size))
                     .sum();
-                let mut x = if centered {
+                let mut x = if centered && total.is_finite() {
                     ((width as f32 - total) / 2.0).max(2.0) as i32
                 } else {
                     PADDING_X as i32
                 };
                 for (text, color) in spans {
                     glyphs.draw(image, x, line_top, text, size, *color);
-                    x += glyphs.measure(text, size).ceil() as i32;
+                    let advance = glyphs.measure(text, size);
+                    if advance.is_finite() && advance > 0.0 {
+                        x = x.saturating_add(advance.ceil() as i32);
+                    }
                 }
-                line_top += LINE_HEIGHT as i32;
+                line_top = line_top.saturating_add(line_h as i32);
             }
         }
         CardBlock::Row { left, right } => {
             let size = options.font_size;
-            let top = y
-                + ((LINE_HEIGHT as f32 - glyphs.line_height(size)) / 2.0)
-                    .round()
-                    .max(0.0) as i32;
+            let line_h = effective_line_height(glyphs, size);
+            let glyph_h = glyphs.line_height(size);
+            let v_pad = if glyph_h.is_finite() {
+                ((line_h as f32 - glyph_h) / 2.0).round().max(0.0) as i32
+            } else {
+                0
+            };
+            let top = y.saturating_add(v_pad);
             let max = inner_width(width);
             let raw_right_width: f32 = right
                 .iter()
@@ -500,12 +609,18 @@ fn paint_block(
             let mut x = PADDING_X as i32;
             for (text, color) in &left {
                 glyphs.draw(image, x, top, text, size, *color);
-                x += glyphs.measure(text, size).ceil() as i32;
+                let advance = glyphs.measure(text, size);
+                if advance.is_finite() && advance > 0.0 {
+                    x = x.saturating_add(advance.ceil() as i32);
+                }
             }
             let mut right_x = right_x;
             for (text, color) in right {
                 glyphs.draw(image, right_x, top, text, size, *color);
-                right_x += glyphs.measure(text, size).ceil() as i32;
+                let advance = glyphs.measure(text, size);
+                if advance.is_finite() && advance > 0.0 {
+                    right_x = right_x.saturating_add(advance.ceil() as i32);
+                }
             }
         }
         CardBlock::Portrait {
@@ -516,22 +631,16 @@ fn paint_block(
             if let Some(icon) = portrait
                 && !icon.is_empty()
             {
-                let (mut draw_width, mut draw_height) =
-                    portrait_size(Some(icon), *max_width, *max_height);
-                // 카드 안쪽 폭보다 넓으면 비율을 유지해 줄인다(예전에는 오른쪽 테두리를 덮었다).
-                let inner = inner_width(width).max(1.0);
-                if draw_width as f32 > inner {
-                    let factor = inner / draw_width as f32;
-                    draw_width = ((draw_width as f32 * factor) as u32).max(1);
-                    draw_height = ((draw_height as f32 * factor) as u32).max(1);
-                }
+                let (draw_width, draw_height) =
+                    portrait_draw_size(Some(icon), *max_width, *max_height, width);
                 let x = PADDING_X as i32
                     + ((inner_width(width) as u32).saturating_sub(draw_width) / 2) as i32;
-                blit_icon(image, icon, x, y + 4, draw_width, draw_height);
+                blit_icon(image, icon, x, y.saturating_add(4), draw_width, draw_height);
             }
         }
         CardBlock::Divider => {
-            for x in (PADDING_X as i32..width as i32 - PADDING_X as i32).step_by(2) {
+            let end_x = (width as i32).saturating_sub(PADDING_X as i32);
+            for x in (PADDING_X as i32..end_x).step_by(2) {
                 image.fill_rect(x, y, 1, 1, DIVIDER);
             }
         }
@@ -542,43 +651,48 @@ fn paint_block(
             // 별은 최대 30개(2줄)지만, 적대 입력(`u32::MAX`)에서도 유한하게 그린다.
             let mut remaining = (*total).min(120);
             let mut index = 0;
-            while remaining > 0 {
+            while remaining > 0 && row_top < image.height as i32 {
                 let count = remaining.min(15);
                 let mut x = PADDING_X as i32;
                 for slot in 0..count {
                     let text = if index + slot < *filled { "★" } else { "☆" };
                     glyphs.draw(image, x, row_top, text, size, ORANGE_BRIGHT);
-                    x += 12;
+                    x = x.saturating_add(12);
                 }
                 remaining -= count;
                 index += count;
-                row_top += 18;
+                row_top = row_top.saturating_add(18);
             }
         }
         CardBlock::Hero { icon, req } => {
             if let Some(icon) = icon
                 && !icon.is_empty()
             {
-                let scale = icon.scale.max(1);
                 let max_side = 68_u32;
-                let mut draw_width = icon.width.saturating_mul(scale);
-                let mut draw_height = icon.height.saturating_mul(scale);
-                if draw_width > max_side || draw_height > max_side {
-                    draw_width = draw_width.min(max_side);
-                    draw_height = draw_height.min(max_side);
-                }
+                let (draw_width, draw_height) = portrait_size(Some(icon), max_side, max_side);
                 blit_icon(
                     image,
                     icon,
                     PADDING_X as i32,
-                    y + 8,
+                    y.saturating_add(8),
                     draw_width,
                     draw_height,
                 );
             }
-            draw_req(image, req, 97, y + 56, glyphs, options);
+            draw_req(image, req, 97, y.saturating_add(56), glyphs, options);
         }
     }
+}
+
+/// 초상 그림의 카드 폭 제한을 반영한 그리기 크기(1패스 높이와 2패스 그리기가 함께 쓴다).
+fn portrait_draw_size(
+    image: Option<&wcr_core::chara::tooltip::IconImage>,
+    max_width: u32,
+    max_height: u32,
+    card_width: u32,
+) -> (u32, u32) {
+    let inner_max = inner_width(card_width).max(1.0) as u32;
+    portrait_size(image, max_width.min(inner_max), max_height)
 }
 
 /// 초상 그림의 그리기 크기(비율 유지, 최대 상자 안).
@@ -604,25 +718,30 @@ fn portrait_size(
     )
 }
 
-/// 색 조각들을 폭에 맞춰 접는다(낱말 경계, `\n`은 강제 줄바꿈).
+/// 색 조각들을 폭에 맞춰 접는다(낱말 경계, `\n`은 강제 줄바꿈, `\r`·제어 문자 정제).
 fn wrap_spans(
     spans: &[(String, Color)],
     glyphs: &dyn GlyphSource,
     size: f32,
     max_width: f32,
 ) -> Vec<Vec<(String, Color)>> {
+    let max_width = if max_width.is_finite() {
+        max_width.max(1.0)
+    } else {
+        1.0
+    };
     let mut lines: Vec<Vec<(String, Color)>> = Vec::new();
     let mut line: Vec<(String, Color)> = Vec::new();
     let mut width = 0.0_f32;
 
     for (text, color) in spans {
-        for (paragraph_index, paragraph) in text.split('\n').enumerate() {
-            if paragraph_index > 0 && !line.is_empty() {
+        let clean = sanitize_span_text(text);
+        for (paragraph_index, paragraph) in clean.split('\n').enumerate() {
+            if paragraph_index > 0 {
                 lines.push(std::mem::take(&mut line));
                 width = 0.0;
             }
             if paragraph.is_empty() {
-                line.push((String::new(), *color));
                 continue;
             }
             for (word_index, word) in paragraph.split(' ').enumerate() {
@@ -635,11 +754,12 @@ fn wrap_spans(
                 if width + space + word_width > max_width && !line.is_empty() {
                     lines.push(std::mem::take(&mut line));
                     width = 0.0;
-                } else if space > 0.0
-                    && let Some(last) = line.last_mut()
-                {
-                    last.0.push(' ');
+                } else if space > 0.0 {
+                    push_char(&mut line, ' ', *color);
                     width += space;
+                }
+                if word.is_empty() {
+                    continue;
                 }
                 if word_width > max_width && width == 0.0 {
                     // 낱말 하나가 카드 폭을 넘는다. 한글·한자(CJK)는 글자 사이에서 접는다
@@ -670,6 +790,20 @@ fn wrap_spans(
         lines.push(Vec::new());
     }
     lines
+}
+
+fn sanitize_span_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch == '\n' {
+            out.push('\n');
+        } else if ch == '\t' {
+            out.push(' ');
+        } else if !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn push_char(line: &mut Vec<(String, Color)>, ch: char, color: Color) {
@@ -778,10 +912,10 @@ fn draw_req(
     options: &PaintOptions,
 ) {
     let size = options.font_size;
-    let line = |offset: i32| y + offset;
-    let level = req.level - req.reduce;
+    let line = |offset: i32| y.saturating_add(offset);
+    let level = req.level.saturating_sub(req.reduce);
     let mut draw = |dx: i32, dy: i32, text: &str, color: Color| {
-        glyphs.draw(image, x + dx, line(dy), text, size, color);
+        glyphs.draw(image, x.saturating_add(dx), line(dy), text, size, color);
     };
     draw(0, 0, "Lv.", REQ_LABEL);
     draw(22, 0, &level.max(0).to_string(), req_color(level > 0));
@@ -822,41 +956,79 @@ impl AbGlyphSource {
     }
 }
 
+fn sanitize_glyph_size(size: f32) -> Option<f32> {
+    if !size.is_finite() || size <= 0.0 {
+        return None;
+    }
+    Some(size.min(MAX_GLYPH_SIZE))
+}
+
 impl GlyphSource for AbGlyphSource {
     fn measure(&self, text: &str, size: f32) -> f32 {
         use ab_glyph::{Font, ScaleFont};
+        let Some(size) = sanitize_glyph_size(size) else {
+            return 0.0;
+        };
         let scaled = self.font.as_scaled(size);
         text.chars()
-            .map(|ch| scaled.h_advance(self.font.glyph_id(ch)))
+            .filter(|ch| !ch.is_control())
+            .map(|ch| {
+                let adv = scaled.h_advance(self.font.glyph_id(ch));
+                if adv.is_finite() && adv > 0.0 {
+                    adv
+                } else {
+                    0.0
+                }
+            })
             .sum()
     }
 
     fn line_height(&self, size: f32) -> f32 {
         use ab_glyph::{Font, ScaleFont};
+        let Some(size) = sanitize_glyph_size(size) else {
+            return 0.0;
+        };
         let scaled = self.font.as_scaled(size);
-        scaled.ascent() - scaled.descent()
+        let h = scaled.ascent() - scaled.descent();
+        if h.is_finite() && h > 0.0 { h } else { 0.0 }
     }
 
     fn draw(&self, target: &mut Rgba8Image, x: i32, y: i32, text: &str, size: f32, color: Color) {
         use ab_glyph::{Font, ScaleFont};
+        let Some(size) = sanitize_glyph_size(size) else {
+            return;
+        };
         let scaled = self.font.as_scaled(size);
         let baseline = y as f32 + scaled.ascent();
+        if !baseline.is_finite() {
+            return;
+        }
         let mut caret = x as f32;
         for ch in text.chars() {
+            if ch.is_control() {
+                continue;
+            }
             let id = self.font.glyph_id(ch);
             let glyph = id.with_scale_and_position(size, ab_glyph::point(caret, baseline));
             if let Some(outlined) = self.font.outline_glyph(glyph) {
                 let bounds = outlined.px_bounds();
-                outlined.draw(|gx, gy, coverage| {
-                    target.blend(
-                        bounds.min.x as i32 + gx as i32,
-                        bounds.min.y as i32 + gy as i32,
-                        color,
-                        coverage,
-                    );
-                });
+                if bounds.min.x.is_finite() && bounds.min.y.is_finite() {
+                    let min_x = bounds.min.x as i32;
+                    let min_y = bounds.min.y as i32;
+                    outlined.draw(|gx, gy, coverage| {
+                        target.blend(
+                            min_x.saturating_add(gx as i32),
+                            min_y.saturating_add(gy as i32),
+                            color,
+                            coverage,
+                        );
+                    });
+                }
             }
-            caret += scaled.h_advance(id);
+            let adv = scaled.h_advance(id);
+            if adv.is_finite() && adv > 0.0 {
+                caret += adv;
+            }
         }
     }
 }
@@ -869,18 +1041,28 @@ pub struct StubGlyphSource;
 
 impl GlyphSource for StubGlyphSource {
     fn measure(&self, text: &str, size: f32) -> f32 {
-        text.chars().count() as f32 * size * 0.6
+        let Some(size) = sanitize_glyph_size(size) else {
+            return 0.0;
+        };
+        text.chars().filter(|ch| !ch.is_control()).count() as f32 * size * 0.6
     }
 
     fn line_height(&self, size: f32) -> f32 {
-        size
+        sanitize_glyph_size(size).unwrap_or(0.0)
     }
 
     fn draw(&self, target: &mut Rgba8Image, x: i32, y: i32, text: &str, size: f32, color: Color) {
+        let Some(size) = sanitize_glyph_size(size) else {
+            return;
+        };
         let mut caret = x as f32;
         let width = (size * 0.6).max(1.0) as u32;
-        for _ in text.chars() {
-            target.fill_rect(caret.round() as i32, y, width, size.max(1.0) as u32, color);
+        let height = size.max(1.0) as u32;
+        for ch in text.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            target.fill_rect(caret.round() as i32, y, width, height, color);
             caret += size * 0.6;
         }
     }
@@ -922,9 +1104,13 @@ mod tests {
         let image = paint_card(&card(), &StubGlyphSource, &PaintOptions::default());
         assert_eq!(image.width, CARD_WIDTH);
         assert!(image.height > 150);
-        // 배경은 반투명 남색(0,51,85) 계열이고 가장자리는 테두리 색.
+        // 배경은 반투명 남색(0,51,85,204) 스트레이트 알파이고 가장자리는 테두리 색.
         let background = image.pixel(5, 5).expect("pixel");
-        assert!(background[3] > 0);
+        assert_eq!(
+            background,
+            [0, 51, 85, 204],
+            "스트레이트 알파 배경: {background:?}"
+        );
         assert!(
             background[2] > background[0],
             "파랑이 빨강보다 진하다: {background:?}"
@@ -1205,7 +1391,7 @@ mod tests {
 
     /// 픽셀 상한을 넘는 카드도 폭·높이와 버퍼가 맞는 유효한 이미지여야 한다.
     ///
-    /// 예전에는 폭·높이만 남기고 버퍼를 비워 `egui::ColorImage::from_rgba_premultiplied`가
+    /// 예전에는 폭·높이만 남기고 버퍼를 비워 `egui::ColorImage::from_rgba_unmultiplied`가
     /// 길이 `assert_eq!`로 패닉할 수 있었다(높이 상한 200,000 × 폭 261 = 52.2M > 16M).
     #[test]
     fn oversized_card_is_clamped_to_a_consistent_image() {
@@ -1264,5 +1450,167 @@ mod tests {
             }
         }
         assert_eq!(red, 0, "왼쪽 칸이 오른쪽 칸과 겹쳤다");
+    }
+
+    #[test]
+    fn spacer_i32_max_and_extreme_width_and_req_reduce_do_not_overflow_or_hang() {
+        let mut card = TooltipCard::new();
+        card.width = 0x8000_0000;
+        card.blocks.push(CardBlock::Spacer {
+            height: i32::MAX as u32,
+        });
+        card.blocks.push(CardBlock::Hero {
+            icon: None,
+            req: ReqStats {
+                level: i32::MIN,
+                reduce: 1,
+                ..ReqStats::default()
+            },
+        });
+        card.blocks.push(CardBlock::Divider);
+        let options = PaintOptions {
+            width: 0x8000_0000,
+            ..PaintOptions::default()
+        };
+        let image = paint_card(&card, &StubGlyphSource, &options);
+        assert_eq!(image.width, super::MAX_CARD_WIDTH);
+        assert!(image.height >= 20);
+        assert_eq!(
+            image.pixels.len(),
+            image.width as usize * image.height as usize * 4
+        );
+    }
+
+    #[test]
+    fn explicit_card_width_is_not_truncated_by_paint_options() {
+        let mut card = TooltipCard::new();
+        card.width = 320;
+        let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        assert_eq!(image.width, 320);
+
+        let zero_opt = PaintOptions {
+            width: 0,
+            ..PaintOptions::default()
+        };
+        let image2 = paint_card(&card, &StubGlyphSource, &zero_opt);
+        assert_eq!(image2.width, 320);
+    }
+
+    #[test]
+    fn straight_alpha_blend_and_copy_from_remain_consistent() {
+        let mut dst = Rgba8Image::new(2, 2);
+        dst.fill_rect(
+            0,
+            0,
+            2,
+            2,
+            wcr_core::tooltip::Color {
+                r: 0,
+                g: 51,
+                b: 85,
+                a: 204,
+            },
+        );
+        assert_eq!(dst.pixel(0, 0), Some([0, 51, 85, 204]));
+
+        let mut overlay = Rgba8Image::new(1, 1);
+        overlay.fill_rect(
+            0,
+            0,
+            1,
+            1,
+            wcr_core::tooltip::Color {
+                r: 200,
+                g: 100,
+                b: 0,
+                a: 128,
+            },
+        );
+        assert_eq!(overlay.pixel(0, 0), Some([200, 100, 0, 128]));
+
+        let mut out = Rgba8Image::new(2, 2);
+        out.copy_from(&overlay, 0, 0);
+        assert_eq!(out.pixel(0, 0), Some([200, 100, 0, 128]));
+    }
+
+    #[test]
+    fn wrap_spans_strips_crlf_and_ignores_empty_leading_span() {
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::Spans {
+            spans: vec![
+                (String::new(), wcr_core::tooltip::Color::WHITE),
+                ("가".repeat(40), wcr_core::tooltip::Color::WHITE),
+            ],
+        });
+        let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        assert_eq!(
+            image.height,
+            9 + 2 * 15 + 9,
+            "선행 빈 span이 빈 줄을 만들었다"
+        );
+
+        let wrapped = super::wrap_spans(
+            &[("첫줄\r\n둘째\r".to_owned(), wcr_core::tooltip::Color::WHITE)],
+            &StubGlyphSource,
+            11.0,
+            200.0,
+        );
+        assert_eq!(wrapped.len(), 2);
+        assert_eq!(wrapped[0][0].0, "첫줄");
+        assert_eq!(wrapped[1][0].0, "둘째");
+    }
+
+    #[test]
+    fn hero_keeps_aspect_ratio_portrait_matches_height_and_large_font_scales_line_height() {
+        // 100×50 아이콘은 68×34로 축소되어야 한다(68×50 찌그러짐 금지).
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::Hero {
+            icon: Some(IconImage {
+                width: 100,
+                height: 50,
+                scale: 1,
+                rgba: [255, 0, 0, 255].repeat(100 * 50),
+                alt: "넓은 아이콘".to_owned(),
+            }),
+            req: ReqStats::default(),
+        });
+        let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        // y=9+8=17부터 높이 34px(y=17..51)은 빨강, y=52는 배경이어야 한다.
+        assert_eq!(image.pixel(13, 17 + 33).unwrap()[0], 255);
+        assert!(image.pixel(13, 17 + 40).unwrap()[0] < 60);
+
+        // 넓은 Portrait(250×250)의 높이는 실제 그려진 높이(235+8)로 맞춰져야 한다.
+        let mut p_card = TooltipCard::new();
+        p_card.blocks.push(CardBlock::Portrait {
+            image: Some(IconImage {
+                width: 250,
+                height: 250,
+                scale: 1,
+                rgba: [0, 255, 0, 255].repeat(250 * 250),
+                alt: "정사각".to_owned(),
+            }),
+            max_width: 250,
+            max_height: 250,
+        });
+        let p_image = paint_card(&p_card, &StubGlyphSource, &PaintOptions::default());
+        assert_eq!(p_image.height, 9 + 235 + 8 + 9);
+
+        // 큰 폰트 크기(28px)는 줄 높이를 키워 겹치지 않게 한다.
+        let mut big_card = TooltipCard::new();
+        big_card.blocks.push(CardBlock::Line {
+            text: "첫줄\n둘째".to_owned(),
+            color: wcr_core::tooltip::Color::WHITE,
+        });
+        let big_opts = PaintOptions {
+            font_size: 28.0,
+            ..PaintOptions::default()
+        };
+        let big_image = paint_card(&big_card, &StubGlyphSource, &big_opts);
+        assert_eq!(big_image.height, 9 + 2 * 28 + 9);
+
+        // NaN / 음수 / 0 글리프 크기도 안전하게 0을 돌려준다.
+        assert_eq!(StubGlyphSource.measure("abc", f32::NAN), 0.0);
+        assert_eq!(StubGlyphSource.measure("abc", -5.0), 0.0);
+        assert_eq!(StubGlyphSource.line_height(0.0), 0.0);
     }
 }

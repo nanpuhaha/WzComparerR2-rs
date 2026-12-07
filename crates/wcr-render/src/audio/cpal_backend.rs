@@ -63,10 +63,10 @@ struct Shared {
     playing: bool,
     /// 0.0~1.0.
     volume: f32,
-    /// 장치 채널 수(콜백의 프레임 폭).
-    channels: usize,
-    /// 스트림 오류(장치 제거 등). 다음 명령에서 오류로 보고된다.
+    /// 아직 보고되지 않은 스트림 오류(장치 제거 등). `tick()`/`check_error()`로 꺼낸다.
     error: Option<String>,
+    /// 스트림 오류가 발생한 뒤 장치 사용 불가 상태를 유지하기 위한 사유.
+    failed_reason: Option<String>,
 }
 
 impl Default for Shared {
@@ -76,8 +76,8 @@ impl Default for Shared {
             cursor: 0,
             playing: false,
             volume: DEFAULT_VOLUME,
-            channels: 2,
             error: None,
+            failed_reason: None,
         }
     }
 }
@@ -186,10 +186,16 @@ impl CpalBackend {
     /// 스트림 오류(장치 제거 등)가 있었으면 오류로 돌려준다.
     fn check_error(&self) -> Result<(), AudioError> {
         let mut state = lock(&self.shared);
-        match state.error.take() {
-            Some(message) => Err(AudioError::Backend(message)),
-            None => Ok(()),
+        if let Some(message) = state.error.take() {
+            if state.failed_reason.is_none() {
+                state.failed_reason = Some(message.clone());
+            }
+            return Err(AudioError::Backend(message));
         }
+        if let Some(message) = state.failed_reason.as_ref() {
+            return Err(AudioError::Backend(message.clone()));
+        }
+        Ok(())
     }
 }
 
@@ -211,7 +217,11 @@ impl AudioBackend for CpalBackend {
     }
 
     fn available(&self) -> bool {
-        self.commands.is_some()
+        if self.commands.is_none() || self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            return false;
+        }
+        let state = lock(&self.shared);
+        state.error.is_none() && state.failed_reason.is_none()
     }
 
     fn description(&self) -> Option<String> {
@@ -219,6 +229,7 @@ impl AudioBackend for CpalBackend {
     }
 
     fn open(&mut self, clip: &AudioClip) -> Result<(), AudioError> {
+        self.check_error()?;
         let pcm = decode_clip(clip)?;
         let samples = to_device_format(&pcm, self.sample_rate, self.channels);
         if samples.is_empty() {
@@ -233,10 +244,12 @@ impl AudioBackend for CpalBackend {
     }
 
     fn pause(&mut self) -> Result<(), AudioError> {
+        self.check_error()?;
         self.send(Command::Pause)
     }
 
     fn stop(&mut self) -> Result<(), AudioError> {
+        self.check_error()?;
         self.send(Command::Stop)
     }
 
@@ -247,7 +260,19 @@ impl AudioBackend for CpalBackend {
             volume.clamp(0.0, 1.0)
         };
         self.volume = volume;
+        self.check_error()?;
         self.send(Command::Volume(volume))
+    }
+
+    fn poll_error(&mut self) -> Option<AudioError> {
+        let mut state = lock(&self.shared);
+        if let Some(message) = state.error.take() {
+            if state.failed_reason.is_none() {
+                state.failed_reason = Some(message.clone());
+            }
+            return Some(AudioError::Backend(message));
+        }
+        None
     }
 }
 
@@ -271,27 +296,31 @@ fn run_stream(
     let _ = ready.send(Ok(info));
 
     while let Ok(command) = commands.recv() {
-        let mut state = lock(shared);
-        match command {
-            Command::Load { samples } => {
-                state.samples = samples;
-                state.cursor = 0;
-                state.playing = false;
-            }
-            Command::Play => {
-                if state.cursor >= state.samples.len() {
+        let mut dropped_samples: Option<Vec<f32>> = None;
+        {
+            let mut state = lock(shared);
+            match command {
+                Command::Load { samples } => {
+                    dropped_samples = Some(std::mem::replace(&mut state.samples, samples));
+                    state.cursor = 0;
+                    state.playing = false;
+                }
+                Command::Play => {
+                    if state.cursor >= state.samples.len() {
+                        state.cursor = 0;
+                    }
+                    state.playing = !state.samples.is_empty();
+                }
+                Command::Pause => state.playing = false,
+                Command::Stop => {
+                    state.playing = false;
                     state.cursor = 0;
                 }
-                state.playing = !state.samples.is_empty();
+                Command::Volume(volume) => state.volume = volume,
+                Command::Quit => break,
             }
-            Command::Pause => state.playing = false,
-            Command::Stop => {
-                state.playing = false;
-                state.cursor = 0;
-            }
-            Command::Volume(volume) => state.volume = volume,
-            Command::Quit => break,
         }
+        drop(dropped_samples);
     }
     // 여기서 스트림이 drop되면 장치가 닫힌다.
     drop(stream);
@@ -312,11 +341,6 @@ fn build_stream(shared: &Arc<Mutex<Shared>>) -> Result<(cpal::Stream, DeviceInfo
     let channels = config.channels;
     if sample_rate == 0 || channels == 0 {
         return Err("장치가 샘플레이트/채널 0을 보고했다".to_owned());
-    }
-
-    {
-        let mut state = lock(shared);
-        state.channels = usize::from(channels);
     }
 
     let label = format!(
@@ -367,33 +391,38 @@ where
         .map_err(|error| format!("출력 스트림을 열지 못했다: {error}"))
 }
 
-/// 오디오 콜백: 재생 중이면 다음 샘플을, 아니면 무음을 채운다.
+/// 오디오 콜백: 재생 중이면 다음 인터리브 샘플을 슬롯마다 하나씩 내보내고, 아니면 무음을 채운다.
 ///
+/// `samples`는 이미 장치 채널 수로 인터리브된 버퍼(`[L0, R0, L1, R1, ...]`)다.
 /// 잠금은 콜백마다 한 번, 경쟁이 없는 짧은 구간이다(UI는 명령을 보낼 때만 잠근다).
 fn fill<T>(data: &mut [T], shared: &Arc<Mutex<Shared>>)
 where
     T: SizedSample + FromSample<f32>,
 {
     let mut state = lock(shared);
-    let channels = state.channels.max(1);
-    for frame in data.chunks_mut(channels) {
+    for slot in data.iter_mut() {
         let value = if state.playing && state.cursor < state.samples.len() {
             let sample = state.samples[state.cursor];
             state.cursor += 1;
-            (sample * state.volume).clamp(-1.0, 1.0)
+            let scaled = sample * state.volume;
+            if scaled.is_finite() {
+                scaled.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
         } else {
             0.0
         };
-        for slot in frame.iter_mut() {
-            *slot = T::from_sample(value);
-        }
+        *slot = T::from_sample(value);
     }
 }
 
 /// 스트림 오류를 기록하고 재생을 멈춘다(장치 제거 후 무한 반복을 막는다).
 fn note_error(shared: &Arc<Mutex<Shared>>, error: &cpal::Error) {
+    let message = format!("출력 장치 오류: {error}");
     let mut state = lock(shared);
-    state.error = Some(format!("출력 장치 오류: {error}"));
+    state.error = Some(message.clone());
+    state.failed_reason = Some(message);
     state.playing = false;
 }
 
@@ -450,5 +479,107 @@ mod tests {
         if engine.device_available() {
             assert!(engine.status_text().contains("cpal"));
         }
+    }
+
+    #[test]
+    fn fill_consumes_one_interleaved_sample_per_stereo_slot() {
+        use std::sync::{Arc, Mutex};
+
+        let shared = Arc::new(Mutex::new(super::Shared {
+            samples: vec![0.2, -0.4, 0.6, -0.8],
+            cursor: 0,
+            playing: true,
+            volume: 0.5,
+            error: None,
+            failed_reason: None,
+        }));
+        let mut out = [99.0_f32; 6];
+        super::fill(&mut out, &shared);
+        assert!((out[0] - 0.1).abs() < 1e-6);
+        assert!((out[1] + 0.2).abs() < 1e-6);
+        assert!((out[2] - 0.3).abs() < 1e-6);
+        assert!((out[3] + 0.4).abs() < 1e-6);
+        // 남은 슬롯은 무음(0.0)이어야 한다.
+        assert_eq!(out[4], 0.0);
+        assert_eq!(out[5], 0.0);
+        let guard = super::lock(&shared);
+        assert_eq!(guard.cursor, 4);
+    }
+
+    #[test]
+    fn stream_error_marks_backend_unavailable_and_surfaces_via_tick_and_check_error() {
+        use std::sync::{Arc, Mutex, mpsc};
+
+        let (tx, _rx) = mpsc::channel();
+        let shared = Arc::new(Mutex::new(super::Shared {
+            samples: vec![0.5; 8],
+            cursor: 0,
+            playing: true,
+            volume: 1.0,
+            error: None,
+            failed_reason: None,
+        }));
+        let mut backend = CpalBackend {
+            commands: Some(tx),
+            worker: None,
+            shared: Arc::clone(&shared),
+            label: "테스트".to_owned(),
+            sample_rate: 48_000,
+            channels: 2,
+            volume: 1.0,
+        };
+        assert!(backend.available());
+
+        super::note_error(
+            &shared,
+            &cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable),
+        );
+        assert!(!backend.available());
+        assert!(backend.poll_error().is_some());
+        assert!(!backend.available());
+        assert!(backend.check_error().is_err());
+        assert!(backend.play().is_err());
+
+        // AudioEngine::tick으로 백엔드 오류가 전파되고 재생이 정지되는지 확인한다.
+        let (tx2, _rx2) = mpsc::channel();
+        let shared2 = Arc::new(Mutex::new(super::Shared {
+            samples: vec![0.5; 8_000],
+            cursor: 0,
+            playing: false,
+            volume: 1.0,
+            error: None,
+            failed_reason: None,
+        }));
+        let backend2 = CpalBackend {
+            commands: Some(tx2),
+            worker: None,
+            shared: Arc::clone(&shared2),
+            label: "테스트2".to_owned(),
+            sample_rate: 8_000,
+            channels: 1,
+            volume: 1.0,
+        };
+        let mut engine = AudioEngine::with_backend(Box::new(backend2), 1.0);
+        let clip = AudioClip::new(
+            "sfx",
+            AudioFormat::Wav,
+            vec![
+                b'R', b'I', b'F', b'F', 40, 0, 0, 0, b'W', b'A', b'V', b'E', b'f', b'm', b't',
+                b' ', 16, 0, 0, 0, 1, 0, 1, 0, 64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0, b'd',
+                b'a', b't', b'a', 4, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        );
+        engine.load("k", clip).expect("로드");
+        engine.play().expect("재생");
+        assert!(engine.device_available());
+
+        super::note_error(
+            &shared2,
+            &cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable),
+        );
+        assert!(!engine.device_available());
+        engine.tick(std::time::Duration::from_millis(16));
+        assert_eq!(engine.state(), PlaybackState::Stopped);
+        assert!(engine.last_error().is_some());
     }
 }

@@ -15,19 +15,27 @@
 //! 선형 보간은 BGM에도 충분하고(들리는 차이는 고주파의 미세한 감쇠) 계산이 콜백 밖에서 한 번뿐이라
 //! 비용이 문제되지 않는다. 더 좋은 필터가 필요해지면 이 함수 하나만 바꾸면 된다.
 
-use super::PcmAudio;
+use super::{MAX_AUDIO_CHANNELS, MAX_AUDIO_SAMPLES, PcmAudio};
 
 /// 원본 PCM을 장치의 샘플레이트·채널 수에 맞춘 **인터리브 f32**로 바꾼다.
 ///
 /// 반환값은 `프레임 × channels` 길이의 인터리브 샘플이다. 샘플레이트나 채널이 0이거나
-/// 입력이 비어 있으면 빈 벡터를 돌려준다(패닉 없음).
+/// 입력이 비어 있거나 출력이 상한([`MAX_AUDIO_SAMPLES`])을 넘으면 빈 벡터를 돌려준다(패닉 없음).
 #[must_use]
 pub fn to_device_format(source: &PcmAudio, sample_rate: u32, channels: u16) -> Vec<f32> {
-    let src_channels = usize::from(source.channels.max(1));
-    let dst_channels = usize::from(channels.max(1));
-    if source.sample_rate == 0 || sample_rate == 0 {
+    if source.channels == 0
+        || channels == 0
+        || source.channels > MAX_AUDIO_CHANNELS
+        || channels > MAX_AUDIO_CHANNELS
+        || source.sample_rate == 0
+        || sample_rate == 0
+        || source.sample_rate > super::MAX_AUDIO_SAMPLE_RATE
+        || sample_rate > super::MAX_AUDIO_SAMPLE_RATE
+    {
         return Vec::new();
     }
+    let src_channels = usize::from(source.channels);
+    let dst_channels = usize::from(channels);
     let src_frames = source.samples.len() / src_channels;
     if src_frames == 0 {
         return Vec::new();
@@ -39,16 +47,31 @@ pub fn to_device_format(source: &PcmAudio, sample_rate: u32, channels: u16) -> V
     let dst_frames = if same_rate {
         src_frames
     } else {
-        ((src_frames as f64) / ratio).round().max(1.0) as usize
+        let estimated = (src_frames as f64 / ratio).round().max(1.0);
+        if !estimated.is_finite() || estimated > MAX_AUDIO_SAMPLES as f64 {
+            return Vec::new();
+        }
+        estimated as usize
     };
+    let Some(dst_samples) = dst_frames.checked_mul(dst_channels) else {
+        return Vec::new();
+    };
+    if dst_samples > MAX_AUDIO_SAMPLES {
+        return Vec::new();
+    }
 
-    let mut out = Vec::with_capacity(dst_frames.saturating_mul(dst_channels));
+    let mut out = Vec::with_capacity(dst_samples);
     for index in 0..dst_frames {
         if same_rate {
             let start = index * src_channels;
             let frame = &source.samples[start..start + src_channels];
             for channel in 0..dst_channels {
-                out.push(pick(frame, src_channels, dst_channels, channel));
+                out.push(sanitize_sample(pick(
+                    frame,
+                    src_channels,
+                    dst_channels,
+                    channel,
+                )));
             }
             continue;
         }
@@ -61,12 +84,20 @@ pub fn to_device_format(source: &PcmAudio, sample_rate: u32, channels: u16) -> V
         let frame_a = &source.samples[first * src_channels..(first + 1) * src_channels];
         let frame_b = &source.samples[second * src_channels..(second + 1) * src_channels];
         for channel in 0..dst_channels {
-            let a = pick(frame_a, src_channels, dst_channels, channel);
-            let b = pick(frame_b, src_channels, dst_channels, channel);
-            out.push((a + (b - a) * fraction).clamp(-1.0, 1.0));
+            let a = sanitize_sample(pick(frame_a, src_channels, dst_channels, channel));
+            let b = sanitize_sample(pick(frame_b, src_channels, dst_channels, channel));
+            out.push(sanitize_sample(a + (b - a) * fraction));
         }
     }
     out
+}
+
+fn sanitize_sample(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// 한 프레임에서 출력 채널 `channel`의 값을 고른다.
@@ -190,5 +221,30 @@ mod tests {
         let source = stereo(48_000, &[[0.5, -0.5]]);
         let out = to_device_format(&source, 48_000, 6);
         assert_eq!(out, vec![0.5, -0.5, 0.5, -0.5, 0.5, -0.5]);
+    }
+
+    #[test]
+    fn zero_channels_returns_empty() {
+        assert!(to_device_format(&mono(48_000, vec![0.1, 0.2]), 48_000, 0).is_empty());
+        let zero_src = PcmAudio {
+            sample_rate: 48_000,
+            channels: 0,
+            samples: vec![0.1, 0.2],
+        };
+        assert!(to_device_format(&zero_src, 48_000, 2).is_empty());
+    }
+
+    #[test]
+    fn extreme_sample_rate_amplification_is_rejected_without_oom() {
+        // 50,000프레임 @ 1Hz → 48kHz 스테레오 = 4.8e9 샘플(19.2GB OOM 시도) → 상한 초과로 빈 벡터 반환.
+        let source = mono(1, vec![0.0; 50_000]);
+        assert!(to_device_format(&source, 48_000, 2).is_empty());
+    }
+
+    #[test]
+    fn nan_samples_are_sanitized_to_zero() {
+        let source = mono(8_000, vec![f32::NAN, 0.5]);
+        let out = to_device_format(&source, 16_000, 1);
+        assert!(out.iter().all(|sample| sample.is_finite()));
     }
 }

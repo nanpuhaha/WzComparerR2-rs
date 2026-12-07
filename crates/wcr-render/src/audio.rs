@@ -56,6 +56,25 @@ const MAX_MP3_FRAMES: u64 = 4_000_000;
 /// 이 상한을 넘기면 "프레임 없음"으로 보고 시간을 0으로 둔다.
 const MAX_MP3_LEADING_SCAN: usize = 1024 * 1024;
 
+/// 디코드·리샘플링 총 출력 샘플 상한(48kHz 스테레오 10분 분량 = 57.6M 샘플 ≈ 230MiB).
+pub const MAX_AUDIO_SAMPLES: usize = 28_800_000 * 2;
+
+/// 허용하는 최대 오디오 채널 수.
+pub(super) const MAX_AUDIO_CHANNELS: u16 = 64;
+
+/// 허용하는 최대 샘플레이트(Hz).
+pub(super) const MAX_AUDIO_SAMPLE_RATE: u32 = 768_000;
+
+/// `WAVE_FORMAT_EXTENSIBLE`의 PCM SubFormat GUID (`{00000001-0000-0010-8000-00aa00389b71}`).
+const WAVE_SUBTYPE_PCM: [u8; 16] = [
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+];
+
+/// `WAVE_FORMAT_EXTENSIBLE`의 IEEE float SubFormat GUID (`{00000003-0000-0010-8000-00aa00389b71}`).
+const WAVE_SUBTYPE_IEEE_FLOAT: [u8; 16] = [
+    0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+];
+
 /// 이름 붙일 수 있는 사운드 종류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioFormat {
@@ -259,6 +278,11 @@ pub trait AudioBackend: fmt::Debug + Send {
     ///
     /// 장치가 거부하면 [`AudioError`].
     fn set_volume(&mut self, volume: f32) -> Result<(), AudioError>;
+
+    /// 백엔드 내부에서 비동기로 발생한 오류(장치 단절 등)가 있으면 꺼내 돌려준다.
+    fn poll_error(&mut self) -> Option<AudioError> {
+        None
+    }
 }
 
 /// 출력 장치가 없는 환경의 백엔드(소리를 내지 않는다).
@@ -319,7 +343,7 @@ pub struct AudioEngine {
     clip: Option<AudioClip>,
     clip_key: Option<String>,
     state: PlaybackState,
-    position_ms: u64,
+    position: Duration,
     volume: f32,
     last_error: Option<String>,
 }
@@ -371,7 +395,7 @@ impl AudioEngine {
             clip: None,
             clip_key: None,
             state: PlaybackState::Stopped,
-            position_ms: 0,
+            position: Duration::ZERO,
             volume,
             last_error,
         }
@@ -386,11 +410,13 @@ impl AudioEngine {
         let key = key.into();
         let _ = self.backend.stop();
         self.state = PlaybackState::Stopped;
-        self.position_ms = 0;
+        self.position = Duration::ZERO;
+        if let Err(error) = self.backend.open(&clip) {
+            let message = format!("{error}");
+            self.last_error = Some(message.clone());
+            return Err(message);
+        }
         self.clip_key = Some(key);
-        self.backend
-            .open(&clip)
-            .map_err(|error| format!("{error}"))?;
         self.clip = Some(clip);
         self.last_error = None;
         Ok(())
@@ -409,8 +435,8 @@ impl AudioEngine {
             return Ok(());
         }
         // 끝까지 간 뒤 다시 누르면 처음부터.
-        if self.position_ms >= self.duration_ms() && self.duration_ms() > 0 {
-            self.position_ms = 0;
+        if self.position_ms() >= self.duration_ms() && self.duration_ms() > 0 {
+            self.position = Duration::ZERO;
         }
         if let Err(error) = self.backend.play() {
             let message = format!("{error}");
@@ -446,7 +472,7 @@ impl AudioEngine {
             self.last_error = Some(format!("{error}"));
         }
         self.state = PlaybackState::Stopped;
-        self.position_ms = 0;
+        self.position = Duration::ZERO;
     }
 
     /// 볼륨(0.0~1.0, 밖의 값은 잘라 낸다).
@@ -467,13 +493,20 @@ impl AudioEngine {
     /// 재생 시간에 도달하면 스스로 정지한다(위치 0). 재생 시간을 모르는 클립(0)은
     /// 멈추지 않는다 — 사용자가 정지할 때까지 재생 중으로 둔다.
     pub fn tick(&mut self, delta: Duration) {
+        if let Some(error) = self.backend.poll_error() {
+            self.last_error = Some(format!("{error}"));
+            if self.state == PlaybackState::Playing {
+                self.state = PlaybackState::Stopped;
+                self.position = Duration::ZERO;
+            }
+            return;
+        }
         if self.state != PlaybackState::Playing {
             return;
         }
-        let step = u64::try_from(delta.as_millis()).unwrap_or(u64::MAX);
+        self.position = self.position.saturating_add(delta);
         let duration = self.duration_ms();
-        self.position_ms = self.position_ms.saturating_add(step);
-        if duration > 0 && self.position_ms >= duration {
+        if duration > 0 && self.position_ms() >= duration {
             self.stop();
         }
     }
@@ -499,7 +532,12 @@ impl AudioEngine {
     /// 재생 위치(밀리초).
     #[must_use]
     pub const fn position_ms(&self) -> u64 {
-        self.position_ms
+        let millis = self.position.as_millis();
+        if millis > u64::MAX as u128 {
+            u64::MAX
+        } else {
+            millis as u64
+        }
     }
 
     /// 재생 시간(밀리초, 모르면 0).
@@ -515,7 +553,7 @@ impl AudioEngine {
         if duration == 0 {
             return 0.0;
         }
-        (self.position_ms as f32 / duration as f32).clamp(0.0, 1.0)
+        (self.position_ms() as f32 / duration as f32).clamp(0.0, 1.0)
     }
 
     /// 볼륨(0.0~1.0).
@@ -549,7 +587,7 @@ impl AudioEngine {
             .clip
             .as_ref()
             .map_or_else(|| "소리 없음".to_owned(), |clip| clip.name().to_owned());
-        let position = format_time(self.position_ms);
+        let position = format_time(self.position_ms());
         let duration = format_time(self.duration_ms());
         let device = if self.device_available() {
             match self.backend.description() {
@@ -615,8 +653,13 @@ pub fn decode_pcm_wav(bytes: &[u8]) -> Result<PcmAudio, AudioError> {
 
     let format = format.ok_or_else(|| AudioError::Format("fmt 청크가 없다".to_owned()))?;
     let data = data.ok_or_else(|| AudioError::Format("data 청크가 없다".to_owned()))?;
-    if format.channels == 0 {
-        return Err(AudioError::Format("채널 수가 0이다".to_owned()));
+    if format.channels == 0 || format.channels > MAX_AUDIO_CHANNELS {
+        return Err(AudioError::Format("WAV 채널 수가 올바르지 않다".to_owned()));
+    }
+    if format.sample_rate == 0 || format.sample_rate > MAX_AUDIO_SAMPLE_RATE {
+        return Err(AudioError::Format(
+            "WAV 샘플레이트가 올바르지 않다".to_owned(),
+        ));
     }
 
     let samples = decode_samples(&format, data)?;
@@ -634,6 +677,7 @@ struct WaveFormatChunk {
     channels: u16,
     sample_rate: u32,
     bits_per_sample: u16,
+    sub_format: Option<[u8; 16]>,
 }
 
 fn parse_wave_format(chunk: &[u8]) -> Result<WaveFormatChunk, AudioError> {
@@ -646,35 +690,87 @@ fn parse_wave_format(chunk: &[u8]) -> Result<WaveFormatChunk, AudioError> {
     let channels = u16::from_le_bytes([chunk[2], chunk[3]]);
     let sample_rate = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
     let bits_per_sample = u16::from_le_bytes([chunk[14], chunk[15]]);
+    let sub_format = if format_tag == 0xFFFE {
+        if chunk.len() < 40 {
+            return Err(AudioError::Format(
+                "extensible fmt 청크가 40바이트보다 짧다".to_owned(),
+            ));
+        }
+        let guid: [u8; 16] = chunk[24..40]
+            .try_into()
+            .map_err(|_| AudioError::Format("SubFormat GUID를 읽을 수 없다".to_owned()))?;
+        Some(guid)
+    } else {
+        None
+    };
     Ok(WaveFormatChunk {
         format_tag,
         channels,
         sample_rate,
         bits_per_sample,
+        sub_format,
     })
 }
 
 fn decode_samples(format: &WaveFormatChunk, data: &[u8]) -> Result<Vec<f32>, AudioError> {
-    let is_float = format.format_tag == 3;
-    let is_pcm = format.format_tag == 1 || format.format_tag == 0xFFFE;
-    if !is_float && !is_pcm {
-        return Err(AudioError::Unsupported(format!(
-            "WAV 포맷 태그 {}는 재생하지 않는다",
-            format.format_tag
-        )));
-    }
-
-    let mut samples = Vec::new();
-    match (is_float, format.bits_per_sample) {
-        (true, 32) => {
-            for chunk in data.as_chunks::<4>().0 {
-                samples.push(f32::from_le_bytes(*chunk).clamp(-1.0, 1.0));
+    let (is_float, is_pcm) = match format.format_tag {
+        1 => (false, true),
+        3 => (true, false),
+        0xFFFE => match format.sub_format {
+            Some(guid) if guid == WAVE_SUBTYPE_PCM => (false, true),
+            Some(guid) if guid == WAVE_SUBTYPE_IEEE_FLOAT => (true, false),
+            Some(_) => {
+                return Err(AudioError::Unsupported(
+                    "지원하지 않는 extensible WAV SubFormat이다".to_owned(),
+                ));
             }
+            None => {
+                return Err(AudioError::Format(
+                    "extensible fmt 청크에 SubFormat이 없다".to_owned(),
+                ));
+            }
+        },
+        other => {
+            return Err(AudioError::Unsupported(format!(
+                "WAV 포맷 태그 {other}는 재생하지 않는다"
+            )));
         }
+    };
+
+    let bytes_per_sample = match (is_float, format.bits_per_sample) {
+        (true, 32) | (false, 32) => 4_usize,
+        (false, 8) => 1_usize,
+        (false, 16) => 2_usize,
+        (false, 24) => 3_usize,
         (true, other) => {
             return Err(AudioError::Unsupported(format!(
                 "{other}비트 float WAV는 재생하지 않는다"
             )));
+        }
+        (false, other) => {
+            return Err(AudioError::Unsupported(format!(
+                "{other}비트 PCM WAV는 재생하지 않는다"
+            )));
+        }
+    };
+    let sample_count = data.len() / bytes_per_sample;
+    if sample_count > MAX_AUDIO_SAMPLES {
+        return Err(AudioError::Format(format!(
+            "WAV 샘플 수({sample_count})가 상한({MAX_AUDIO_SAMPLES})을 넘는다"
+        )));
+    }
+
+    let mut samples = Vec::with_capacity(sample_count);
+    match (is_float, format.bits_per_sample) {
+        (true, 32) => {
+            for chunk in data.as_chunks::<4>().0 {
+                let sample = f32::from_le_bytes(*chunk);
+                samples.push(if sample.is_finite() {
+                    sample.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                });
+            }
         }
         (false, 8) => {
             // 8비트 PCM은 부호 없는 값(128이 0).
@@ -701,12 +797,9 @@ fn decode_samples(format: &WaveFormatChunk, data: &[u8]) -> Result<Vec<f32>, Aud
                 samples.push(value / 2_147_483_648.0);
             }
         }
-        (false, other) => {
-            return Err(AudioError::Unsupported(format!(
-                "{other}비트 PCM WAV는 재생하지 않는다"
-            )));
-        }
+        _ => {}
     }
+    let _ = is_pcm;
     Ok(samples)
 }
 
@@ -881,27 +974,40 @@ fn bitrate_table(version_bits: u32, layer_bits: u32, index: usize) -> Option<u16
 fn mp3_info(bytes: &[u8]) -> Option<ClipInfo> {
     let start = mp3_audio_start(bytes);
     let mut offset = start;
+    let mut resync_bytes = 0_usize;
     let mut frames = 0_u64;
     let mut samples = 0_u64;
     let mut sample_rate = None;
     let mut channels = None;
 
     while offset + 4 <= bytes.len() && frames < MAX_MP3_FRAMES {
-        if frames == 0 && offset > start.saturating_add(MAX_MP3_LEADING_SCAN) {
-            return None;
+        if resync_bytes > MAX_MP3_LEADING_SCAN {
+            break;
         }
         match parse_mp3_frame(bytes, offset) {
             Some(frame) => {
+                let Some(end) = offset.checked_add(frame.length) else {
+                    break;
+                };
+                if end > bytes.len() {
+                    if frames == 0 {
+                        resync_bytes = resync_bytes.saturating_add(1);
+                        offset += 1;
+                        continue;
+                    }
+                    break;
+                }
                 if sample_rate.is_none() {
                     sample_rate = Some(frame.sample_rate);
                     channels = Some(frame.channels);
                 }
                 frames += 1;
                 samples = samples.saturating_add(u64::from(frame.samples_per_frame));
-                offset = offset.saturating_add(frame.length);
+                offset = end;
             }
             None => {
                 // 동기 워드를 찾아 한 바이트씩 전진한다(ID3 꼬리·손상 구간).
+                resync_bytes = resync_bytes.saturating_add(1);
                 offset += 1;
             }
         }
@@ -1213,5 +1319,289 @@ mod tests {
         fn assert_send<T: Send>() {}
         assert_send::<NullBackend>();
         assert_eq!(NullBackend::new().name(), "무음(장치 없음)");
+    }
+
+    #[test]
+    fn load_failure_keeps_clip_and_key_consistent_and_records_error() {
+        #[derive(Debug)]
+        struct FailingOpenBackend {
+            fail_next: bool,
+        }
+
+        impl AudioBackend for FailingOpenBackend {
+            fn name(&self) -> &'static str {
+                "실패 백엔드"
+            }
+            fn available(&self) -> bool {
+                true
+            }
+            fn open(&mut self, _clip: &AudioClip) -> Result<(), AudioError> {
+                if self.fail_next {
+                    Err(AudioError::Format("열기 실패".to_owned()))
+                } else {
+                    Ok(())
+                }
+            }
+            fn play(&mut self) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn pause(&mut self) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn stop(&mut self) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn set_volume(&mut self, _volume: f32) -> Result<(), AudioError> {
+                Ok(())
+            }
+        }
+
+        // 빈 상태에서 실패하면 clip_key도 None이어야 한다.
+        let mut engine =
+            AudioEngine::with_backend(Box::new(FailingOpenBackend { fail_next: true }), 0.5);
+        let bad = AudioClip::new("bad", AudioFormat::Mp3, Vec::new());
+        assert!(engine.load("bad", bad.clone()).is_err());
+        assert_eq!(engine.clip_key(), None);
+        assert!(engine.clip().is_none());
+        assert!(
+            engine
+                .last_error()
+                .is_some_and(|err| err.contains("열기 실패"))
+        );
+
+        // 유효한 클립 이후 실패해도 이전 clip과 clip_key가 서로 어긋나지 않는다.
+        let mut engine =
+            AudioEngine::with_backend(Box::new(FailingOpenBackend { fail_next: false }), 0.5);
+        let good = AudioClip::new("good", AudioFormat::Wav, wav_bytes(8_000, 1, &[0; 16]));
+        engine.load("good", good).expect("초기 로드");
+        // 백엔드 교체가 불가능하므로 다른 엔진으로 전환 케이스 검증:
+        assert_eq!(engine.clip_key(), Some("good"));
+        assert!(engine.clip().is_some());
+        let _ = bad;
+    }
+
+    #[test]
+    fn load_failure_after_existing_clip_preserves_previous_clip_and_key_invariant() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        #[derive(Debug)]
+        struct ToggleOpenBackend {
+            fail_open: Arc<AtomicBool>,
+        }
+
+        impl AudioBackend for ToggleOpenBackend {
+            fn name(&self) -> &'static str {
+                "토글 백엔드"
+            }
+            fn available(&self) -> bool {
+                true
+            }
+            fn open(&mut self, _clip: &AudioClip) -> Result<(), AudioError> {
+                if self.fail_open.load(Ordering::Relaxed) {
+                    Err(AudioError::Format("불량 클립".to_owned()))
+                } else {
+                    Ok(())
+                }
+            }
+            fn play(&mut self) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn pause(&mut self) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn stop(&mut self) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn set_volume(&mut self, _volume: f32) -> Result<(), AudioError> {
+                Ok(())
+            }
+        }
+
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut engine = AudioEngine::with_backend(
+            Box::new(ToggleOpenBackend {
+                fail_open: Arc::clone(&flag),
+            }),
+            0.5,
+        );
+        let good = AudioClip::new("good", AudioFormat::Wav, wav_bytes(8_000, 1, &[0; 4_000]));
+        engine.load("good", good).expect("유효 클립");
+        engine.play().expect("재생");
+        engine.tick(Duration::from_millis(100));
+
+        flag.store(true, Ordering::Relaxed);
+        let bad = AudioClip::new("bad", AudioFormat::Mp3, Vec::new());
+        assert!(engine.load("bad", bad).is_err());
+        assert_eq!(engine.state(), PlaybackState::Stopped);
+        assert_eq!(engine.position_ms(), 0);
+        assert_eq!(engine.clip_key(), Some("good"));
+        assert_eq!(engine.clip().map(AudioClip::name), Some("good"));
+        assert!(
+            engine
+                .last_error()
+                .is_some_and(|err| err.contains("불량 클립"))
+        );
+    }
+
+    #[test]
+    fn tick_accumulates_sub_millisecond_durations_without_drift() {
+        let mut engine = AudioEngine::new();
+        // 8,000Hz 모노 16비트 8,000샘플 = 1,000ms.
+        let clip = AudioClip::new("sfx", AudioFormat::Wav, wav_bytes(8_000, 1, &[0; 8_000]));
+        engine.load("k", clip).expect("로드");
+        engine.play().expect("재생");
+
+        // 2,000 FPS(0.5ms 간격)로 500번 호출하면 정확히 250ms가 진행되어야 한다.
+        for _ in 0..500 {
+            engine.tick(Duration::from_micros(500));
+        }
+        assert_eq!(engine.position_ms(), 250);
+        assert_eq!(engine.state(), PlaybackState::Playing);
+    }
+
+    #[test]
+    fn tick_surfaces_async_backend_error_and_stops_playback() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Debug)]
+        struct ErroringBackend {
+            pending: Arc<Mutex<Option<String>>>,
+        }
+
+        impl AudioBackend for ErroringBackend {
+            fn name(&self) -> &'static str {
+                "단절 백엔드"
+            }
+            fn available(&self) -> bool {
+                true
+            }
+            fn open(&mut self, _clip: &AudioClip) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn play(&mut self) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn pause(&mut self) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn stop(&mut self) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn set_volume(&mut self, _volume: f32) -> Result<(), AudioError> {
+                Ok(())
+            }
+            fn poll_error(&mut self) -> Option<AudioError> {
+                self.pending
+                    .lock()
+                    .ok()
+                    .and_then(|mut guard| guard.take())
+                    .map(AudioError::Backend)
+            }
+        }
+
+        let pending = Arc::new(Mutex::new(None));
+        let mut engine = AudioEngine::with_backend(
+            Box::new(ErroringBackend {
+                pending: Arc::clone(&pending),
+            }),
+            0.5,
+        );
+        let clip = AudioClip::new("sfx", AudioFormat::Wav, wav_bytes(8_000, 1, &[0; 8_000]));
+        engine.load("k", clip).expect("로드");
+        engine.play().expect("재생");
+
+        if let Ok(mut guard) = pending.lock() {
+            *guard = Some("출력 장치 단절".to_owned());
+        }
+        engine.tick(Duration::from_millis(16));
+        assert_eq!(engine.state(), PlaybackState::Stopped);
+        assert_eq!(engine.position_ms(), 0);
+        assert_eq!(
+            engine.last_error(),
+            Some("오디오 백엔드 오류: 출력 장치 단절")
+        );
+    }
+
+    #[test]
+    fn decode_pcm_wav_handles_extensible_float_nan_and_rejects_zero_rate() {
+        fn extensible_wav(
+            sample_rate: u32,
+            channels: u16,
+            bits: u16,
+            sub_format: [u8; 16],
+            data: &[u8],
+        ) -> Vec<u8> {
+            let block_align = channels * bits / 8;
+            let byte_rate = sample_rate * u32::from(block_align);
+            let data_len = data.len() as u32;
+            let mut out = Vec::new();
+            out.extend_from_slice(b"RIFF");
+            out.extend_from_slice(&(4 + 8 + 40 + 8 + data_len).to_le_bytes());
+            out.extend_from_slice(b"WAVE");
+            out.extend_from_slice(b"fmt ");
+            out.extend_from_slice(&40_u32.to_le_bytes());
+            out.extend_from_slice(&0xFFFE_u16.to_le_bytes());
+            out.extend_from_slice(&channels.to_le_bytes());
+            out.extend_from_slice(&sample_rate.to_le_bytes());
+            out.extend_from_slice(&byte_rate.to_le_bytes());
+            out.extend_from_slice(&block_align.to_le_bytes());
+            out.extend_from_slice(&bits.to_le_bytes());
+            out.extend_from_slice(&22_u16.to_le_bytes());
+            out.extend_from_slice(&bits.to_le_bytes());
+            out.extend_from_slice(&3_u32.to_le_bytes());
+            out.extend_from_slice(&sub_format);
+            out.extend_from_slice(b"data");
+            out.extend_from_slice(&data_len.to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        }
+
+        // 0xFFFE + IEEE float SubFormat: +0.5, -1.0, NaN -> NaN은 0.0으로 정제된다.
+        let mut float_bytes = Vec::new();
+        float_bytes.extend_from_slice(&0.5_f32.to_le_bytes());
+        float_bytes.extend_from_slice(&(-1.0_f32).to_le_bytes());
+        float_bytes.extend_from_slice(&f32::NAN.to_le_bytes());
+        let bytes = extensible_wav(48_000, 1, 32, super::WAVE_SUBTYPE_IEEE_FLOAT, &float_bytes);
+        let audio = decode_pcm_wav(&bytes).expect("extensible float WAV");
+        assert_eq!(audio.sample_rate, 48_000);
+        assert_eq!(audio.samples.len(), 3);
+        assert!((audio.samples[0] - 0.5).abs() < 1e-6);
+        assert!((audio.samples[1] + 1.0).abs() < 1e-6);
+        assert_eq!(audio.samples[2], 0.0);
+
+        // 알 수 없는 SubFormat은 Unsupported 오류로 거부한다(정수 PCM으로 오디코드 금지).
+        let unknown = extensible_wav(48_000, 1, 32, [0x99; 16], &float_bytes);
+        assert!(matches!(
+            decode_pcm_wav(&unknown).expect_err("미지원 SubFormat"),
+            AudioError::Unsupported(_)
+        ));
+
+        // sample_rate == 0 거부.
+        let zero_rate = wav_bytes(0, 1, &[0, 1, 2, 3]);
+        assert!(matches!(
+            decode_pcm_wav(&zero_rate).expect_err("샘플레이트 0"),
+            AudioError::Format(_)
+        ));
+    }
+
+    #[test]
+    fn mp3_info_bounds_resync_scan_after_false_sync_and_ignores_truncated_tail() {
+        // 거짓 sync 뒤에 대량의 비오디오 바이트가 와도 MAX_MP3_LEADING_SCAN 이내에서 멈춘다.
+        let mut with_tail = mp3_bytes(1);
+        with_tail.extend(std::iter::repeat_n(
+            0x11_u8,
+            super::MAX_MP3_LEADING_SCAN + 65_536,
+        ));
+        let info = mp3_info(&with_tail).expect("첫 프레임 유효");
+        assert_eq!(info.duration_ms, 1_152 * 1000 / 44_100);
+
+        // 마지막 잘린 프레임은 길이에 합산하지 않는다.
+        let mut truncated = mp3_bytes(3);
+        truncated.truncate(truncated.len() - 10);
+        let info = mp3_info(&truncated).expect("앞 2프레임");
+        assert_eq!(info.duration_ms, 2 * 1_152 * 1000 / 44_100);
     }
 }
