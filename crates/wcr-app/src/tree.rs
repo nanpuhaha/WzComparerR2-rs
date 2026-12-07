@@ -185,6 +185,7 @@ pub struct VisibleTree {
     filter: String,
     expanded_rev: u64,
     document_rev: u64,
+    initialized: bool,
     builds: u64,
     last_build: std::time::Duration,
 }
@@ -211,7 +212,8 @@ impl VisibleTree {
     /// 지금 조건과 캐시가 맞는가.
     #[must_use]
     pub fn is_current(&self, filter: &str, expanded_rev: u64, document_rev: u64) -> bool {
-        self.filter == filter
+        self.initialized
+            && self.filter == filter
             && self.expanded_rev == expanded_rev
             && self.document_rev == document_rev
     }
@@ -267,6 +269,7 @@ impl VisibleTree {
         self.filter = filter.to_owned();
         self.expanded_rev = expanded_rev;
         self.document_rev = document_rev;
+        self.initialized = true;
         self.builds += 1;
         self.last_build = started.elapsed();
     }
@@ -312,10 +315,10 @@ impl<S: TreeSource, E: Expansion> Walker<'_, S, E> {
             Some(node.children.as_slice())
         };
         let has_children = children.is_some_and(|children| !children.is_empty());
-        let has_toggle = has_children || is_image;
-        // 루트는 언제나 펼쳐진 것으로 본다(문서를 열면 최상위 항목이 바로 보인다).
-        let open =
-            depth == 0 || self.expanded.is_expanded(path) || (self.filtering && has_children);
+        // 루트와 필터링으로 강제 펼쳐진 컨테이너는 접을 수 없으므로 토글을 숨긴다.
+        let forced_open = depth == 0 || (self.filtering && has_children);
+        let has_toggle = (has_children || is_image) && !forced_open;
+        let open = forced_open || self.expanded.is_expanded(path);
 
         let mut any_child = false;
         if open {
@@ -484,10 +487,15 @@ pub fn show(
                         }
                     }
                     RowKind::Node => {
+                        let row_label = if row.label.is_empty() {
+                            "(이름 없음)"
+                        } else {
+                            row.label.as_str()
+                        };
                         if let Some(open) = row.toggle {
                             let arrow = if open { "\u{25BC}" } else { "\u{25B6}" };
                             let label =
-                                format!("{} {}", row.label, if open { "접기" } else { "펼치기" });
+                                format!("{row_label} {}", if open { "접기" } else { "펼치기" });
                             if access::icon_button(ui, arrow, &label).clicked() {
                                 action.toggled = Some(row.path.clone());
                             }
@@ -495,7 +503,7 @@ pub fn show(
                             ui.add_space(TOGGLE_WIDTH);
                         }
                         let is_selected = selected == Some(&row.path);
-                        if ui.selectable_label(is_selected, &row.label).clicked() {
+                        if ui.selectable_label(is_selected, row_label).clicked() {
                             action.clicked = Some(row.path.clone());
                         }
                         if !row.badge.is_empty() {
@@ -552,8 +560,8 @@ mod tests {
         assert_eq!(visible.len(), 5);
         assert_eq!(visible.rows()[0].label, "Root");
         assert_eq!(visible.rows()[0].depth, 0);
-        // 루트는 언제나 펼쳐져 있다(최상위 항목이 바로 보인다). 하위 디렉터리는 접혀 있다.
-        assert_eq!(visible.rows()[0].toggle, Some(true));
+        // 루트는 언제나 펼쳐져 있고 접을 수 없으므로 토글을 숨긴다. 하위 디렉터리는 접혀 있다.
+        assert_eq!(visible.rows()[0].toggle, None);
         assert_eq!(visible.rows()[1].toggle, Some(false));
     }
 
@@ -717,5 +725,31 @@ mod tests {
             "점프한 행이 화면에 없다"
         );
         assert!(harness.query_by_label("row000").is_none());
+    }
+
+    #[test]
+    fn default_tree_is_not_current_until_rebuilt_and_filter_hides_toggles() {
+        let mut tree = VisibleTree::default();
+        assert!(!tree.is_current("", 0, 0));
+
+        let mut root = WzNode::directory("Data.wz");
+        let mut mob = WzNode::directory("Mob");
+        mob.push(WzNode::int("0100100", 1));
+        root.push(mob);
+
+        let expanded = HashSet::from([NodePath::root()]);
+        tree.rebuild(&NodeTree::new(&root), &expanded, "", 0, 0);
+        assert!(tree.is_current("", 0, 0));
+
+        tree.rebuild(&NodeTree::new(&root), &expanded, "0100100", 1, 0);
+        let mob_row = tree
+            .rows()
+            .iter()
+            .find(|row| row.label == "Mob")
+            .expect("Mob 행");
+        assert_eq!(
+            mob_row.toggle, None,
+            "필터링 중 강제 펼침 컨테이너는 토글을 숨긴다"
+        );
     }
 }

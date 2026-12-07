@@ -106,6 +106,7 @@ impl EasyCompareState {
         self.diff = None;
         self.preview = None;
         self.painted_for = None;
+        self.error = None;
     }
 
     /// 다시 그려야 하는가(입력이 바뀌었는가).
@@ -147,8 +148,10 @@ impl EasyCompareState {
             }
         };
         let image = paint_compare(&diff, glyphs, &CompareOptions::default());
-        let expected = image.width as usize * image.height as usize * 4;
-        if image.width == 0 || image.height == 0 || image.pixels.len() != expected {
+        let expected = (image.width as usize)
+            .checked_mul(image.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        if image.width == 0 || image.height == 0 || expected != Some(image.pixels.len()) {
             self.painted_for = Some((left.label(), right.label()));
             self.diff = None;
             self.preview = None;

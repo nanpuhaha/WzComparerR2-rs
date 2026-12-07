@@ -246,11 +246,9 @@ impl WcrApp {
             });
 
             ui.menu_button("보기", |ui| {
-                if ui
-                    .checkbox(&mut self.state.only_changes, "바뀐 항목만 표시")
-                    .changed()
-                {
-                    self.state.save_settings();
+                let mut only_changes = self.state.only_changes;
+                if ui.checkbox(&mut only_changes, "바뀐 항목만 표시").changed() {
+                    self.state.set_only_changes(only_changes);
                 }
             });
 
@@ -295,8 +293,10 @@ impl WcrApp {
                     .hint_text("String.wz · Data/Quest(폴더) · Mob_00000.ms")
                     .desired_width(240.0),
             );
+            let enter_open =
+                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             let _ = access::label_a11y(response, egui::Role::TextInput, "열 파일 경로");
-            if ui.button("열기").clicked() {
+            if enter_open || ui.button("열기").clicked() {
                 self.open_typed_path();
             }
             if ui.button("다시 열기").clicked() {
@@ -404,7 +404,7 @@ impl WcrApp {
         });
     }
 
-    /// 프레임 시작 처리(창 크기 복원·사운드 위치 진행·창 크기 기억).
+    /// 프레임 시작 처리(창 크기 복원·백그라운드 폴링·사운드 위치 진행·창 크기 기억).
     pub fn begin_frame(&mut self, ui: &mut Ui) {
         // 설정에서 복원한 창 크기는 첫 프레임에 한 번만 적용한다.
         if let Some(size) = self.pending_window.take() {
@@ -414,8 +414,18 @@ impl WcrApp {
                 )));
         }
 
-        // 백그라운드 검색 결과를 매 프레임 흡수한다(검색 탭이 보이지 않아도 진행된다).
+        // 백그라운드 작업(검색·일괄 내보내기·문자열 사전)을 매 프레임 흡수한다.
         self.state.poll_search();
+        self.state.poll_batch();
+        self.state.charsim.poll_linker();
+
+        if self.state.search.is_running()
+            || self.state.batch.running()
+            || self.state.charsim.is_linker_loading()
+            || self.state.audio.state() == wcr_render::audio::PlaybackState::Playing
+        {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
 
         // 사운드 재생 위치는 벽시계가 아니라 프레임 시간으로 흐른다(테스트에서 제어 가능).
         let delta = ui.input(|input| input.stable_dt);
@@ -426,8 +436,11 @@ impl WcrApp {
         };
         self.state.tick_audio(Duration::from_secs_f32(safe_delta));
 
-        // 창 크기도 기억한다(저장은 종료·설정 변경 시).
-        if let Some(rect) = ui.ctx().input(|input| input.viewport().inner_rect) {
+        // 창 크기도 기억한다(최소화 시 [0, 0] 덮어쓰기 방지, 저장은 종료·설정 변경 시).
+        if let Some(rect) = ui.ctx().input(|input| input.viewport().inner_rect)
+            && rect.width() > 0.0
+            && rect.height() > 0.0
+        {
             self.state.settings.window_size = Some([rect.width(), rect.height()]);
         }
     }
@@ -501,8 +514,9 @@ pub fn default_layout_with(fractions: LayoutFractions) -> DockState<Tab> {
 
 /// 현재 도킹 상태에서 패널 비율을 읽는다(저장용).
 ///
-/// 노드 저장소는 이진 힙 배열이다(`0`이 루트, 자식은 `2i+1`·`2i+2`). 각 분할의 하위 트리에
-/// 어떤 탭이 있는지로 역할을 알아내므로, 탭을 드래그해 순서가 바뀌어도 같은 값을 읽는다.
+/// 노드 저장소는 이진 힙 배열이다(`0`이 루트, 자식은 `2i+1`·`2i+2`).
+/// 분할 노드의 **왼쪽(위)과 오른쪽(아래) 자식 하위 트리**를 각각 확인해 어느 분할이
+/// 트리·프로퍼티·비교 영역을 나누는지 판별한다.
 #[must_use]
 pub fn capture_layout(dock: &DockState<Tab>) -> LayoutFractions {
     let surface = dock.main_surface();
@@ -510,17 +524,21 @@ pub fn capture_layout(dock: &DockState<Tab>) -> LayoutFractions {
     let mut fractions = LayoutFractions::default();
 
     for (index, node) in nodes.iter().enumerate() {
+        let first = subtree_tabs(&nodes, index * 2 + 1);
+        let second = subtree_tabs(&nodes, index * 2 + 2);
         match node {
             Node::Horizontal(split) => {
-                let tabs = subtree_tabs(&nodes, index);
-                if tabs.contains(&Tab::WzTree) {
+                if first.contains(&Tab::WzTree) && !second.contains(&Tab::WzTree) {
                     fractions.left = split.fraction;
-                } else if tabs.contains(&Tab::Properties) {
+                } else if second.contains(&Tab::Properties)
+                    && !first.contains(&Tab::Properties)
+                    && !first.is_empty()
+                {
                     fractions.right = split.fraction;
                 }
             }
             Node::Vertical(split) => {
-                if subtree_tabs(&nodes, index).contains(&Tab::Compare) {
+                if second.contains(&Tab::Compare) && !first.contains(&Tab::Compare) {
                     fractions.bottom = split.fraction;
                 }
             }
@@ -528,10 +546,10 @@ pub fn capture_layout(dock: &DockState<Tab>) -> LayoutFractions {
         }
     }
 
-    fractions
+    fractions.sanitized()
 }
 
-/// `index` 하위 트리에 들어 있는 탭(최대 16개 — 레이아웃은 네 개뿐이다).
+/// `index` 하위 트리에 들어 있는 탭(최대 32개).
 fn subtree_tabs(nodes: &[&Node<Tab>], index: usize) -> Vec<Tab> {
     let mut out = Vec::new();
     collect_tabs(nodes, index, &mut out);
@@ -539,7 +557,7 @@ fn subtree_tabs(nodes: &[&Node<Tab>], index: usize) -> Vec<Tab> {
 }
 
 fn collect_tabs(nodes: &[&Node<Tab>], index: usize, out: &mut Vec<Tab>) {
-    if out.len() >= 16 {
+    if out.len() >= 32 {
         return;
     }
     match nodes.get(index).copied() {
@@ -606,5 +624,30 @@ mod tests {
             .expect_err("없는 파일");
         assert!(error.contains("열지 못했다") || error.contains("없"));
         assert!(app.status().starts_with("열기 실패"));
+    }
+
+    #[test]
+    fn begin_frame_preserves_window_size_when_viewport_is_zero() {
+        let mut app = WcrApp::demo();
+        app.pending_window = None;
+        app.state.settings.window_size = Some([1024.0, 768.0]);
+
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::ZERO,
+                )),
+                ..egui::ViewportInfo::default()
+            },
+        );
+        let mut output = ctx.run_ui(raw, |ui| {
+            app.begin_frame(ui);
+        });
+        output.textures_delta.clear();
+        assert_eq!(app.state.settings.window_size, Some([1024.0, 768.0]));
     }
 }

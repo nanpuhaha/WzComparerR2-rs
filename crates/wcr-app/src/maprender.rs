@@ -968,9 +968,19 @@ struct Resolver<'a> {
     document: Option<&'a Document>,
     cache: &'a mut SpriteCache,
     base_image: String,
+    images: Vec<(String, Option<WzImage>)>,
 }
 
-impl Resolver<'_> {
+impl<'a> Resolver<'a> {
+    fn new(document: Option<&'a Document>, cache: &'a mut SpriteCache, base_image: String) -> Self {
+        Self {
+            document,
+            cache,
+            base_image,
+            images: Vec::new(),
+        }
+    }
+
     /// 키 → 디코드된 그림. 실패도 캐시한다(같은 키를 반복해 열지 않는다).
     fn resolve(&mut self, key: &str) -> Option<CachedSprite> {
         if let Some(cached) = self.cache.get(key) {
@@ -982,19 +992,25 @@ impl Resolver<'_> {
     }
 
     /// 키를 프레임 묶음으로 푼다. 생명체는 `stand`가 없으면 `move` → `fly`로 물러난다.
-    fn decode_key(&self, key: &str) -> Option<CachedSprite> {
+    fn decode_key(&mut self, key: &str) -> Option<CachedSprite> {
+        let document = self.document?;
+        let base_image = self.base_image.clone();
+        let mut opener = ImageOpener::new(document, &base_image, &mut self.images);
         for candidate in key_candidates(key) {
-            if let Some(sprite) = self.decode_once(&candidate) {
+            if let Some(sprite) = Self::decode_once(&mut opener, &base_image, &candidate) {
                 return Some(sprite);
             }
         }
         None
     }
 
-    fn decode_once(&self, key: &str) -> Option<CachedSprite> {
-        let document = self.document?;
-        let (image_path, inner) = resolve_image_and_inner(document, &self.base_image, key)?;
-        let (mut frames, delays, motion) = self.collect(document, &image_path, &inner, 0)?;
+    fn decode_once(
+        opener: &mut ImageOpener<'_>,
+        base_image: &str,
+        key: &str,
+    ) -> Option<CachedSprite> {
+        let (image_path, inner) = resolve_image_and_inner(opener.document, base_image, key)?;
+        let (mut frames, delays, motion) = Self::collect(opener, &image_path, &inner, 0)?;
         if frames.is_empty() {
             return None;
         }
@@ -1010,17 +1026,13 @@ impl Resolver<'_> {
 
     /// 노드 하나를 프레임 목록으로 편다(원본 `InnerLoadAnimationData`).
     ///
-    /// * 캔버스 하나면 한 장짜리.
+    /// * UOL(`../stand` 등)이면 대상 노드를 먼저 따라가 폴더/캔버스를 모두 지원한다.
+    /// * 캔버스 하나면 한 장짜리(`origin`·`delay`·`a0`/`a1`·`blend`는 UOL 해석된 노드 기준).
     /// * `0` 하위가 디렉터리면 그 안이 프레임 목록이다(한 단계 더 들어간다).
-    /// * `0`,`1`,… 자식이 캔버스면 그것들이 프레임이다(프레임별 `delay`·`a0`/`a1`·`blend`).
-    ///
-    /// 프레임마다 `.img`를 다시 파싱하지 않는다 — 처음 한 번 연 이미지를 재사용하고, 다른
-    /// 이미지를 가리키는 프레임만 `ImageOpener` 캐시로 한 번씩 연다(예전에는 프레임마다
-    /// `open_image_by_path`를 N+1회 불렀다).
+    /// * `0`,`1`,… 자식이 캔버스(또는 UOL)면 그것들이 프레임이다.
     #[allow(clippy::type_complexity)]
     fn collect(
-        &self,
-        document: &Document,
+        opener: &mut ImageOpener<'_>,
         image_path: &str,
         inner: &str,
         depth: usize,
@@ -1028,79 +1040,113 @@ impl Resolver<'_> {
         if depth > MAX_LINK_HOPS * 2 {
             return None;
         }
-        let image = document.open_image_by_path(image_path).ok()?;
-        let node = image.root.find_path(inner)?;
-        let mut opener = ImageOpener::new(document, &self.base_image);
-        // 자리표식(`_outlink`/`_inlink`)이거나 UOL(`../0`)이거나 캔버스 하나면 한 장짜리다 —
-        // `origin`·`delay`는 **원래 노드**에서, 그림만 링크를 따라간 곳에서 읽는다(원본
-        // `LoadFrame`). UOL을 실패로 보면 그 프레임 하나 때문에 애니메이션 전체가 `missing`이
-        // 되므로(예전 동작) 여기서 따라간다.
-        let linked = node.find("_outlink").is_some()
-            || node.find("_inlink").is_some()
-            || matches!(node.value, WzValue::Uol(_));
-        if linked || matches!(node.value, WzValue::Canvas(_)) {
-            let (target_path, canvas_inner) = opener.target(image_path, inner, 0)?;
-            let external;
-            let texture_image = if target_path == image_path {
-                &image
-            } else {
-                external = opener.open(&target_path)?;
-                external
-            };
-            let canvas_node = texture_image.root.find_path(&canvas_inner)?;
-            let WzValue::Canvas(canvas) = &canvas_node.value else {
-                return None;
-            };
-            let sprite = frame_sprite(texture_image, canvas, node)?;
-            return Some((vec![sprite], vec![frame_delay(node)], None));
+        let (resolved_path, resolved_inner) = opener.resolve_uol(image_path, inner, 0)?;
+
+        enum NodeShape {
+            SingleCanvas(FrameMeta),
+            NestedZero,
+            Frames,
         }
-        let first = node.find("0")?;
-        if matches!(
-            first.value,
-            WzValue::None | WzValue::Image(_) | WzValue::MsImage(_)
-        ) {
-            return self.collect(document, image_path, &format!("{inner}/0"), depth + 1);
-        }
-        let mut frames = Vec::new();
-        let mut delays = Vec::new();
-        let mut motion = None;
-        let mut index = 0_usize;
-        while node.find(&index.to_string()).is_some() {
-            let frame_inner = format!("{inner}/{index}");
-            let Some((target_path, canvas_inner)) = opener.target(image_path, &frame_inner, 0)
-            else {
-                break;
-            };
-            let external;
-            let frame_image = if target_path == image_path {
-                &image
+
+        let shape = {
+            let image = opener.open(&resolved_path)?;
+            let node = image.root.find_path(&resolved_inner)?;
+            let linked = node.find("_outlink").is_some() || node.find("_inlink").is_some();
+            if linked || matches!(node.value, WzValue::Canvas(_)) {
+                NodeShape::SingleCanvas(FrameMeta::from_node(node))
             } else {
-                external = opener.open(&target_path)?;
-                external
-            };
-            let Some(canvas_node) = frame_image.root.find_path(&canvas_inner) else {
-                break;
-            };
-            let WzValue::Canvas(canvas) = &canvas_node.value else {
-                break;
-            };
-            let Some(frame_node) = node.find(&index.to_string()) else {
-                break;
-            };
-            let Some(sprite) = frame_sprite(frame_image, canvas, frame_node) else {
-                break;
-            };
-            if index == 0 {
-                motion = ObjMotion::from_node(frame_node).map(Arc::new);
+                let first = node.find("0")?;
+                if !matches!(first.value, WzValue::Uol(_))
+                    && matches!(
+                        first.value,
+                        WzValue::None | WzValue::Image(_) | WzValue::MsImage(_)
+                    )
+                {
+                    NodeShape::NestedZero
+                } else {
+                    NodeShape::Frames
+                }
             }
-            frames.push(sprite);
-            delays.push(frame_delay(frame_node));
-            index = index.saturating_add(1);
+        };
+
+        match shape {
+            NodeShape::SingleCanvas(meta) => {
+                let (target_path, canvas_inner) =
+                    opener.target(&resolved_path, &resolved_inner, 0)?;
+                let texture_image = opener.open(&target_path)?;
+                let canvas_node = texture_image.root.find_path(&canvas_inner)?;
+                let WzValue::Canvas(canvas) = &canvas_node.value else {
+                    return None;
+                };
+                let sprite = frame_sprite_with_meta(texture_image, canvas, meta)?;
+                Some((vec![sprite], vec![meta.delay], None))
+            }
+            NodeShape::NestedZero => Self::collect(
+                opener,
+                &resolved_path,
+                &format!("{resolved_inner}/0"),
+                depth + 1,
+            ),
+            NodeShape::Frames => {
+                let mut frames = Vec::new();
+                let mut delays = Vec::new();
+                let mut motion = None;
+                let mut index = 0_usize;
+                loop {
+                    let frame_inner = format!("{resolved_inner}/{index}");
+                    let exists = opener
+                        .open(&resolved_path)
+                        .is_some_and(|image| image.root.find_path(&frame_inner).is_some());
+                    if !exists {
+                        break;
+                    }
+                    let Some((meta_path, meta_inner)) =
+                        opener.resolve_uol(&resolved_path, &frame_inner, 0)
+                    else {
+                        break;
+                    };
+                    let (meta, first_motion) = {
+                        let Some(meta_image) = opener.open(&meta_path) else {
+                            break;
+                        };
+                        let Some(meta_node) = meta_image.root.find_path(&meta_inner) else {
+                            break;
+                        };
+                        (
+                            FrameMeta::from_node(meta_node),
+                            (index == 0).then(|| ObjMotion::from_node(meta_node).map(Arc::new)),
+                        )
+                    };
+                    let Some((target_path, canvas_inner)) =
+                        opener.target(&meta_path, &meta_inner, 0)
+                    else {
+                        break;
+                    };
+                    let Some(frame_image) = opener.open(&target_path) else {
+                        break;
+                    };
+                    let Some(canvas_node) = frame_image.root.find_path(&canvas_inner) else {
+                        break;
+                    };
+                    let WzValue::Canvas(canvas) = &canvas_node.value else {
+                        break;
+                    };
+                    let Some(sprite) = frame_sprite_with_meta(frame_image, canvas, meta) else {
+                        break;
+                    };
+                    if let Some(m) = first_motion.flatten() {
+                        motion = Some(m);
+                    }
+                    frames.push(sprite);
+                    delays.push(meta.delay);
+                    index = index.saturating_add(1);
+                }
+                if frames.is_empty() {
+                    return None;
+                }
+                Some((frames, delays, motion))
+            }
         }
-        if frames.is_empty() {
-            return None;
-        }
-        Some((frames, delays, motion))
     }
 
     /// 해석한 그림 한 장(미니맵 canvas 등 0프레임만 필요할 때).
@@ -1109,15 +1155,41 @@ impl Resolver<'_> {
     }
 }
 
-/// 한 번의 그림 해석 동안 연 `.img`를 들고 있는 작은 캐시.
-///
-/// `Document::open_image_by_path`는 부를 때마다 블록을 읽고 트리를 다시 파싱한다. 애니메이션
-/// 프레임이 모두 같은 `.img`를 가리키는 것이 보통이므로, 링크를 따라갈 때 같은 파일을 두 번
-/// 열지 않는다.
+/// 프레임 메타데이터(UOL 대상 노드 또는 `_inlink`/`_outlink` 소유 노드에서 읽는다).
+#[derive(Clone, Copy)]
+struct FrameMeta {
+    origin: (i32, i32),
+    z: i32,
+    alpha: u8,
+    alpha_to: u8,
+    blend: bool,
+    delay: u32,
+}
+
+impl FrameMeta {
+    fn from_node(node: &WzNode) -> Self {
+        let alpha = int_of(node.find("a0"))
+            .map(|value| value.clamp(0, 255) as u8)
+            .unwrap_or(255);
+        let alpha_to = int_of(node.find("a1"))
+            .map(|value| value.clamp(0, 255) as u8)
+            .unwrap_or(alpha);
+        Self {
+            origin: vector_of(node.find("origin")).unwrap_or((0, 0)),
+            z: int_of(node.find("z")).unwrap_or(0),
+            alpha,
+            alpha_to,
+            blend: flag_of(node.find("blend")),
+            delay: frame_delay(node),
+        }
+    }
+}
+
+/// `.img` 오픈 캐시(실패도 캐시해 누락 몹당 3회 재파싱을 막는다).
 struct ImageOpener<'a> {
     document: &'a Document,
     base_image: &'a str,
-    cache: Vec<(String, WzImage)>,
+    cache: &'a mut Vec<(String, Option<WzImage>)>,
 }
 
 /// 링크(UOL·`_outlink`·`_inlink`)를 따라간 결과.
@@ -1130,63 +1202,91 @@ enum TargetStep {
 
 impl<'a> ImageOpener<'a> {
     /// 캐시를 붙인 해석기.
-    fn new(document: &'a Document, base_image: &'a str) -> Self {
+    fn new(
+        document: &'a Document,
+        base_image: &'a str,
+        cache: &'a mut Vec<(String, Option<WzImage>)>,
+    ) -> Self {
         Self {
             document,
             base_image,
-            cache: Vec::new(),
+            cache,
         }
     }
 
-    /// 이미지 하나(이미 연 것은 다시 파싱하지 않는다). 캐시는 최근 8개까지.
+    /// 이미지 하나(이미 시도한 경로는 성공·실패 모두 재사용한다). 캐시는 최근 16개까지.
     fn open(&mut self, path: &str) -> Option<&WzImage> {
         if let Some(position) = self.cache.iter().position(|(cached, _)| cached == path) {
-            return Some(&self.cache[position].1);
+            return self.cache[position].1.as_ref();
         }
-        let image = self.document.open_image_by_path(path).ok()?;
-        if self.cache.len() >= 8 {
+        let image = self.document.open_image_by_path(path).ok();
+        if self.cache.len() >= 16 {
             self.cache.remove(0);
         }
         self.cache.push((path.to_owned(), image));
-        self.cache.last().map(|(_, image)| image)
+        self.cache.last().and_then(|(_, image)| image.as_ref())
     }
 
-    /// 프레임 노드가 가리키는 (이미지 경로, 이미지 안 경로)를 찾는다.
-    ///
-    /// * `Uol` — 프레임 노드의 **부모** 기준 상대경로(예: `../0`)다(원본 `Wz_Uol.HandleUol`).
-    ///   같은 이미지 안이면 그 노드로, 이미지 밖(`../../X.img/0`)이면 그 이미지로 잇는다.
-    /// * `_outlink` — 문서 기준 경로. * `_inlink` — 지금 이미지 안 경로(`\`도 `/`로 본다).
-    fn target(&mut self, path: &str, inner: &str, depth: usize) -> Option<(String, String)> {
+    /// UOL 노드를 대상 노드까지 따라간다(폴더 대상 UOL·교차 이미지 깊이 보존).
+    fn resolve_uol(&mut self, path: &str, inner: &str, depth: usize) -> Option<(String, String)> {
         if depth > MAX_LINK_HOPS {
             return None;
         }
         let step = {
             let image = self.open(path)?;
             let node = image.root.find_path(inner)?;
-            if let WzValue::Uol(target) = &node.value {
-                let parent = inner.rfind('/').map_or("", |index| &inner[..index]);
-                match WzNode::normalize_path(parent, target) {
-                    Some(next) if image.root.find_path(&next).is_some() => TargetStep::Same(next),
-                    _ => {
-                        let directory = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-                        let candidate = join_relative(directory, target)?;
-                        TargetStep::Other(split_at_image(&candidate)?)
-                    }
+            let WzValue::Uol(target) = &node.value else {
+                return Some((path.to_owned(), inner.to_owned()));
+            };
+            let parent = inner.rfind('/').map_or("", |index| &inner[..index]);
+            match WzNode::normalize_path(parent, target) {
+                Some(next) if image.root.find_path(&next).is_some() => TargetStep::Same(next),
+                _ => {
+                    let full_parent = if parent.is_empty() {
+                        path.to_owned()
+                    } else {
+                        format!("{path}/{parent}")
+                    };
+                    let candidate = join_relative(&full_parent, target)?;
+                    TargetStep::Other(split_at_image(&candidate)?)
                 }
-            } else if let Some(outlink) = text_of(node.find("_outlink")) {
-                TargetStep::Other(resolve_image_and_inner(
-                    self.document,
-                    self.base_image,
-                    &normalize_link(&outlink),
-                )?)
-            } else if let Some(inlink) = text_of(node.find("_inlink")) {
-                TargetStep::Same(normalize_link(&inlink))
-            } else {
-                // 그림이 있는 캔버스면 여기가 끝이다.
-                return matches!(node.value, WzValue::Canvas(_))
-                    .then(|| (path.to_owned(), inner.to_owned()));
             }
         };
+        match step {
+            TargetStep::Same(next) => self.resolve_uol(path, &next, depth + 1),
+            TargetStep::Other((next_path, next_inner)) => {
+                self.resolve_uol(&next_path, &next_inner, depth + 1)
+            }
+        }
+    }
+
+    /// 프레임 노드가 가리키는 픽셀 캔버스 `(이미지 경로, 이미지 안 경로)`를 찾는다.
+    fn target(&mut self, path: &str, inner: &str, depth: usize) -> Option<(String, String)> {
+        if depth > MAX_LINK_HOPS {
+            return None;
+        }
+        let step =
+            {
+                let image = self.open(path)?;
+                let node = image.root.find_path(inner)?;
+                if matches!(node.value, WzValue::Uol(_)) {
+                    return self.resolve_uol(path, inner, depth).and_then(
+                        |(next_path, next_inner)| self.target(&next_path, &next_inner, depth + 1),
+                    );
+                } else if let Some(outlink) = text_of(node.find("_outlink")) {
+                    TargetStep::Other(resolve_image_and_inner(
+                        self.document,
+                        self.base_image,
+                        &normalize_link(&outlink),
+                    )?)
+                } else if let Some(inlink) = text_of(node.find("_inlink")) {
+                    TargetStep::Same(normalize_link(&inlink))
+                } else {
+                    // 그림이 있는 캔버스면 여기가 끝이다.
+                    return matches!(node.value, WzValue::Canvas(_))
+                        .then(|| (path.to_owned(), inner.to_owned()));
+                }
+            };
         match step {
             TargetStep::Same(next) => self.target(path, &next, depth + 1),
             TargetStep::Other((next_path, next_inner)) => {
@@ -1263,24 +1363,19 @@ fn key_candidates(key: &str) -> Vec<String> {
     candidates
 }
 
-/// 프레임 노드 하나를 스프라이트로 만든다(그림 + `origin`·`z`·`a0`/`a1`·`blend`).
-fn frame_sprite(image: &WzImage, canvas: &wcr_wz::WzCanvas, node: &WzNode) -> Option<SpriteFrame> {
+/// 프레임 캔버스를 미리 읽은 메타데이터와 합쳐 스프라이트로 만든다.
+fn frame_sprite_with_meta(
+    image: &WzImage,
+    canvas: &wcr_wz::WzCanvas,
+    meta: FrameMeta,
+) -> Option<SpriteFrame> {
     let decoded = image.decode_canvas(canvas).ok()?;
     let raster = RasterImage::from_rgba8(decoded.width, decoded.height, decoded.rgba8)?;
-    let alpha = int_of(node.find("a0"))
-        .map(|value| value.clamp(0, 255) as u8)
-        .unwrap_or(255);
-    let alpha_to = int_of(node.find("a1"))
-        .map(|value| value.clamp(0, 255) as u8)
-        .unwrap_or(alpha);
     Some(
-        SpriteFrame::new(
-            Arc::new(raster),
-            vector_of(node.find("origin")).unwrap_or((0, 0)),
-        )
-        .with_z(int_of(node.find("z")).unwrap_or(0))
-        .with_alpha(alpha, alpha_to)
-        .with_blend(flag_of(node.find("blend"))),
+        SpriteFrame::new(Arc::new(raster), meta.origin)
+            .with_z(meta.z)
+            .with_alpha(meta.alpha, meta.alpha_to)
+            .with_blend(meta.blend),
     )
 }
 
@@ -1685,11 +1780,7 @@ impl crate::state::AppState {
                 SpriteRef::Inlink(inner) => format!("{base_image}/{inner}"),
             };
             let mut cache = SpriteCache::default();
-            let mut resolver = Resolver {
-                document: Some(document),
-                cache: &mut cache,
-                base_image,
-            };
+            let mut resolver = Resolver::new(Some(document), &mut cache, base_image);
             resolver.image_for(&sprite)
         });
         match (&data.mini_map, &self.maprender.minimap_canvas) {
@@ -1749,7 +1840,11 @@ impl crate::state::AppState {
             .iter()
             .filter_map(|portal| portal.to_map)
             .collect();
+        if let Some(id) = data.id {
+            ids.push(id);
+        }
         ids.extend(graph.iter().map(|entry| entry.target_map));
+        ids.retain(|id| *id > 0 && *id != NO_DESTINATION_MAP);
         ids.sort_unstable();
         ids.dedup();
         let names = if ids.is_empty() {
@@ -1785,17 +1880,19 @@ impl crate::state::AppState {
             .water_enabled
             .then(wcr_render::shader::WaterSettings::default);
 
-        let mut resolver = Resolver {
-            document: self.document.as_ref(),
-            cache: &mut self.maprender.cache,
-            base_image: self.maprender.base_image.clone(),
-        };
+        let mut resolver = Resolver::new(
+            self.document.as_ref(),
+            &mut self.maprender.cache,
+            self.maprender.base_image.clone(),
+        );
         let (frame, stats) = render_map(&data, &camera, &mut resolver, &options);
         let image = Arc::new(frame);
-        let pixels = image.pixels().to_vec();
         let texture = ctx.load_texture(
             format!("{TEXTURE_PREFIX}{width}x{height}"),
-            egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &pixels),
+            egui::ColorImage::from_rgba_unmultiplied(
+                [width as usize, height as usize],
+                image.pixels(),
+            ),
             egui::TextureOptions::NEAREST,
         );
 
@@ -2116,18 +2213,17 @@ impl crate::state::AppState {
         } else {
             (out_w.div_ceil(CAPTURE_BLOCK), out_h.div_ceil(CAPTURE_BLOCK))
         };
+        let mut resolver = Resolver::new(
+            self.document.as_ref(),
+            &mut self.maprender.cache,
+            self.maprender.base_image.clone(),
+        );
         if blocks_x == 1 && blocks_y == 1 {
             let center = (
                 world.left as f32 + (out_w as f32 / 2.0) / zoom,
                 world.top as f32 + (out_h as f32 / 2.0) / zoom,
             );
-            let mut camera = MapCamera::new(center, zoom, out_w, out_h, world);
-            camera.set_clamp(false);
-            let mut resolver = Resolver {
-                document: self.document.as_ref(),
-                cache: &mut self.maprender.cache,
-                base_image: self.maprender.base_image.clone(),
-            };
+            let camera = MapCamera::new_unclamped(center, zoom, out_w, out_h, world);
             let (block_image, _) = render_map(data, &camera, &mut resolver, &options);
             return Ok((block_image.into_pixels(), out_w, out_h));
         }
@@ -2147,13 +2243,7 @@ impl crate::state::AppState {
                     world.left as f32 + (left as f32 + width as f32 / 2.0) / zoom,
                     world.top as f32 + (top as f32 + height as f32 / 2.0) / zoom,
                 );
-                let mut camera = MapCamera::new(center, zoom, width, height, world);
-                camera.set_clamp(false);
-                let mut resolver = Resolver {
-                    document: self.document.as_ref(),
-                    cache: &mut self.maprender.cache,
-                    base_image: self.maprender.base_image.clone(),
-                };
+                let camera = MapCamera::new_unclamped(center, zoom, width, height, world);
                 let (block_image, _) = render_map(data, &camera, &mut resolver, &options);
                 image.copy_from(&block_image, left as i32, top as i32);
             }
@@ -2419,5 +2509,171 @@ mod tests {
         assert_eq!(w, 1);
         assert_eq!(h as u64, super::CAPTURE_MAX_PIXELS);
         assert!(zoom > 0.0 && zoom < 0.02);
+    }
+
+    #[test]
+    fn uol_resolution_keeps_target_meta_and_supports_folder_and_cross_image_uol() {
+        use super::{ImageOpener, Resolver};
+        use crate::Document;
+        use wcr_wz::{WzNode, WzValue};
+
+        let dir = std::env::temp_dir().join(format!("wcr-map-uol-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("임시 폴더");
+        let path = dir.join("Map.wz");
+        std::fs::write(&path, wcr_wz::testkit::sample_maprender_slice2_bytes()).expect("쓰기");
+        let document = Document::open(&path).expect("열기");
+
+        let base_img = document
+            .open_image_by_path("Map/Map1/_Canvas/100000001.img")
+            .expect("샘플 캔버스 이미지");
+        let sample_canvas = base_img
+            .root
+            .find_path("miniMap/canvas")
+            .expect("canvas")
+            .value
+            .clone();
+
+        let mut img_a = base_img.clone();
+        img_a.name = "TestA.img".to_owned();
+        img_a.root = WzNode::directory("TestA.img");
+
+        let mut sub = WzNode::directory("sub");
+        let mut target = WzNode::new("target", sample_canvas.clone());
+        target.push(WzNode::new("origin", WzValue::Vector { x: 7, y: 9 }));
+        target.push(WzNode::int("delay", 250));
+        target.push(WzNode::int("z", 3));
+        target.push(WzNode::int("a0", 200));
+        target.push(WzNode::int("a1", 50));
+        target.push(WzNode::int("blend", 1));
+        sub.push(target);
+        sub.push(WzNode::new("link", WzValue::Uol("target".to_owned())));
+        img_a.root.push(sub);
+
+        let mut stand = WzNode::directory("stand");
+        let mut stand0 = WzNode::new("0", sample_canvas.clone());
+        stand0.push(WzNode::int("delay", 180));
+        stand.push(stand0);
+        img_a.root.push(stand);
+        img_a
+            .root
+            .push(WzNode::new("move", WzValue::Uol("stand".to_owned())));
+
+        let mut cross = WzNode::directory("cross");
+        let mut nested = WzNode::directory("nested");
+        nested.push(WzNode::new(
+            "0",
+            WzValue::Uol("../../../TestB.img/deep/0".to_owned()),
+        ));
+        cross.push(nested);
+        img_a.root.push(cross);
+
+        let mut img_b = base_img;
+        img_b.name = "TestB.img".to_owned();
+        img_b.root = WzNode::directory("TestB.img");
+        let mut deep = WzNode::directory("deep");
+        let mut deep0 = WzNode::new("0", sample_canvas);
+        deep0.push(WzNode::int("delay", 310));
+        deep.push(deep0);
+        img_b.root.push(deep);
+
+        let mut cache = vec![
+            ("Map/Map1/TestA.img".to_owned(), Some(img_a)),
+            ("Map/Map1/TestB.img".to_owned(), Some(img_b)),
+        ];
+        let mut opener = ImageOpener {
+            document: &document,
+            base_image: "Map/Map1/100000001.img",
+            cache: &mut cache,
+        };
+
+        // 1. 프레임 UOL은 대상 노드의 origin·delay·z·a0·a1·blend를 보존한다.
+        let (frames, delays, _) =
+            Resolver::collect(&mut opener, "Map/Map1/TestA.img", "sub/link", 0)
+                .expect("프레임 UOL");
+        assert_eq!(delays, vec![250]);
+        assert_eq!(frames[0].origin, (7, 9));
+        assert_eq!(frames[0].z, 3);
+        assert_eq!(frames[0].alpha, 200);
+        assert_eq!(frames[0].alpha_to, 50);
+        assert!(frames[0].blend);
+
+        // 2. 폴더 UOL(move -> stand)도 프레임 시퀀스를 푼다.
+        let (_, move_delays, _) =
+            Resolver::collect(&mut opener, "Map/Map1/TestA.img", "move", 0).expect("폴더 UOL");
+        assert_eq!(move_delays, vec![180]);
+
+        // 3. 다른 이미지 UOL은 이미지 내부 깊이(cross/nested)를 유지한다.
+        let (resolved_path, resolved_inner) = opener
+            .resolve_uol("Map/Map1/TestA.img", "cross/nested/0", 0)
+            .expect("교차 UOL");
+        assert_eq!(resolved_path, "Map/Map1/TestB.img");
+        assert_eq!(resolved_inner, "deep/0");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn collect_portal_hints_includes_map_id_and_skips_invalid_targets() {
+        use crate::AppState;
+
+        let dir = std::env::temp_dir().join(format!("wcr-map-hints-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("임시 폴더");
+        let path = dir.join("Map.wz");
+        std::fs::write(&path, wcr_wz::testkit::sample_maprender_slice2_bytes()).expect("쓰기");
+        let mut state = AppState::empty();
+        state.open_path(&path).expect("열기");
+        let document = state.document().expect("문서");
+
+        let make_portal = |index, to_map| Portal {
+            index,
+            name: None,
+            kind: PortalKind::Visible,
+            x: 0,
+            y: 0,
+            horizontal_impact: 0,
+            vertical_impact: 0,
+            h_range: 0,
+            v_range: 0,
+            to_map,
+            to_name: None,
+            script: None,
+            image: 0,
+            enchant_portal: false,
+            shown_at_minimap: false,
+        };
+        let data = wcr_core::map::MapData {
+            id: Some(100_000_000),
+            portals: vec![
+                make_portal(0, Some(0)),
+                make_portal(1, Some(-5)),
+                make_portal(2, Some(super::NO_DESTINATION_MAP)),
+            ],
+            ..wcr_core::map::MapData::default()
+        };
+        let (_hints, _areas, names, _graph) = state.collect_portal_hints(document, &data);
+        assert_eq!(
+            names.get(&100_000_000).map(String::as_str),
+            Some("헤네시스")
+        );
+        assert!(!names.contains_key(&0));
+        assert!(!names.contains_key(&-5));
+        assert!(!names.contains_key(&super::NO_DESTINATION_MAP));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn render_full_map_handles_oversized_world_below_min_zoom() {
+        use crate::AppState;
+
+        let mut state = AppState::empty();
+        let data = wcr_core::map::MapData {
+            vrect: wcr_core::map::MapRect::new(-100_000, -100_000, 100_000, 100_000),
+            ..wcr_core::map::MapData::default()
+        };
+        let (pixels, out_w, out_h) = state.render_full_map(&data).expect("전체 맵 렌더");
+        assert!(out_w > 0 && out_h > 0);
+        assert!(u64::from(out_w) * u64::from(out_h) <= super::CAPTURE_MAX_PIXELS);
+        assert_eq!(pixels.len(), out_w as usize * out_h as usize * 4);
     }
 }

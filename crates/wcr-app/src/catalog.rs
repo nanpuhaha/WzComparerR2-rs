@@ -85,8 +85,8 @@ pub struct CatalogState {
     pub entries: Vec<CatalogEntry>,
     /// 필터에 맞는 전체 수(상한과 무관).
     pub matches: usize,
-    /// 어떤 입력으로 만들었는가(종류, 필터, 상한, 사전 크기).
-    built: Option<(CatalogKind, String, usize, usize)>,
+    /// 어떤 입력으로 만들었는가(종류, 필터, 상한, 사전 세대).
+    built: Option<(CatalogKind, String, usize, u64)>,
     /// 상태 표시줄 문구.
     pub status: String,
 }
@@ -126,8 +126,8 @@ fn tables(kind: CatalogKind) -> &'static [(CharaSimKind, StringTable)] {
 
 impl CatalogState {
     /// 입력이 바뀌었을 때만 목록을 다시 만든다.
-    pub fn rebuild_if_needed(&mut self, linker: &StringLinker) {
-        let key = (self.kind, self.filter.clone(), self.limit, linker.len());
+    pub fn rebuild_if_needed(&mut self, linker: &StringLinker, linker_rev: u64) {
+        let key = (self.kind, self.filter.clone(), self.limit, linker_rev);
         if self.built.as_ref() == Some(&key) {
             return;
         }
@@ -170,14 +170,48 @@ impl CatalogState {
     }
 }
 
+const fn preferred_folder(kind: CharaSimKind) -> Option<&'static str> {
+    match kind {
+        CharaSimKind::Gear => Some("Character"),
+        CharaSimKind::Item => Some("Item"),
+        CharaSimKind::Skill => Some("Skill"),
+        CharaSimKind::Mob => Some("Mob"),
+        CharaSimKind::Npc => Some("Npc"),
+        CharaSimKind::SetItem => Some("Etc"),
+    }
+}
+
+fn find_candidate_image(
+    images: &[(NodePath, String)],
+    folder: Option<&str>,
+    name: &str,
+) -> Option<NodePath> {
+    if let Some(folder_name) = folder
+        && let Some((path, _)) = images.iter().find(|(path, image_name)| {
+            image_name.eq_ignore_ascii_case(name)
+                && path
+                    .steps()
+                    .next()
+                    .is_some_and(|step| step.name.eq_ignore_ascii_case(folder_name))
+        })
+    {
+        return Some(path.clone());
+    }
+    images
+        .iter()
+        .find(|(_, image_name)| image_name.eq_ignore_ascii_case(name))
+        .map(|(path, _)| path.clone())
+}
+
 /// 카탈로그 항목의 트리 위치를 찾는다.
 ///
 /// 배포 구조가 종류마다 달라서 순서대로 시도한다:
 /// 1. 이미지 이름이 ID인 경우 — 장비 `01002000.img`, 몹/NPC/스킬 `0100000.img`.
-/// 2. 이미지 안쪽 노드인 경우 — 아이템 `0200.img/02000000`, 스킬 `100.img/skill/1001002`.
+/// 2. 이미지 안쪽 노드인 경우 — 아이템 `0200.img/02000000`, 스킬 `100.img/skill/1001002`(또는 `8000xx.img`).
 #[must_use]
 pub fn locate(document: &Document, kind: CharaSimKind, id: i32) -> Option<NodePath> {
     let images = image_nodes(document.root(), &NodePath::root(), 4);
+    let folder = preferred_folder(kind);
     let mut names: Vec<String> = Vec::new();
     match kind {
         CharaSimKind::Gear => names.push(format!("{id:08}.img")),
@@ -191,24 +225,16 @@ pub fn locate(document: &Document, kind: CharaSimKind, id: i32) -> Option<NodePa
         CharaSimKind::Skill | CharaSimKind::SetItem => {}
     }
     for name in &names {
-        if let Some((path, _)) = images
-            .iter()
-            .find(|(_, image_name)| image_name.eq_ignore_ascii_case(name))
-        {
-            return Some(path.clone());
+        if let Some(path) = find_candidate_image(&images, folder, name) {
+            return Some(path);
         }
     }
-    // 카테고리 이미지 안쪽(아이템·스킬).
     let category = match kind {
         CharaSimKind::Item => Some(format!("{:04}.img", id / 10_000)),
-        CharaSimKind::Skill => Some(format!("{:03}.img", id / 10_000)),
+        CharaSimKind::Skill => Some(skill_category_image(id)),
         _ => None,
     };
-    let (path, _) = category.and_then(|name| {
-        images
-            .iter()
-            .find(|(_, image_name)| image_name.eq_ignore_ascii_case(&name))
-    })?;
+    let path = category.and_then(|name| find_candidate_image(&images, folder, &name))?;
     let image = document.open_image_by_path(&path.name_path()).ok()?;
     let (root, prefix) = match kind {
         CharaSimKind::Skill => (image.root.find("skill")?, vec!["skill"]),
@@ -222,7 +248,7 @@ pub fn locate(document: &Document, kind: CharaSimKind, id: i32) -> Option<NodePa
         .children
         .iter()
         .position(|child| child.name == target || child.name == format!("{id:08}"))?;
-    let mut result = path.clone();
+    let mut result = path;
     for step in prefix {
         let step_index = image
             .root
@@ -251,6 +277,9 @@ fn collect_image_nodes(
         return;
     }
     for (index, child) in node.children.iter().enumerate() {
+        if child.name.eq_ignore_ascii_case("_Canvas") {
+            continue;
+        }
         let child_path = path.join(index, child.name.clone());
         if matches!(
             child.value,
@@ -262,6 +291,14 @@ fn collect_image_nodes(
         if depth > 0 {
             collect_image_nodes(child, &child_path, depth - 1, out);
         }
+    }
+}
+
+fn skill_category_image(id: i32) -> String {
+    if id / 10_000_000 == 8 {
+        format!("{:03}.img", id / 100)
+    } else {
+        format!("{:03}.img", id / 10_000)
     }
 }
 
@@ -292,22 +329,87 @@ mod tests {
             filter: "빨간".to_owned(),
             ..CatalogState::default()
         };
-        state.rebuild_if_needed(&linker);
+        state.rebuild_if_needed(&linker, 1);
         assert_eq!(state.matches, 2);
         assert_eq!(state.entries.len(), 2);
         // ID 오름차순(`BTreeMap`) — 1001000(빨간 신발)이 먼저다.
         assert_eq!(state.entries[0].name, "빨간 신발");
         // 같은 입력이면 다시 만들지 않는다.
         let before = state.status.clone();
-        state.rebuild_if_needed(&linker);
+        state.rebuild_if_needed(&linker, 1);
         assert_eq!(state.status, before);
+
+        // 사전 세대(linker_rev)가 바뀌면 크기가 같아도 다시 만든다.
+        linker.insert(
+            StringTable::Eqp,
+            1_002_000,
+            StringResult {
+                name: "빨간 왕관".to_owned(),
+                ..StringResult::default()
+            },
+        );
+        state.rebuild_if_needed(&linker, 2);
+        assert!(state.entries.iter().any(|entry| entry.name == "빨간 왕관"));
     }
 
     #[test]
     fn empty_dictionary_says_so() {
         let mut state = CatalogState::default();
-        state.rebuild_if_needed(&StringLinker::new());
+        state.rebuild_if_needed(&StringLinker::new(), 0);
         assert!(state.entries.is_empty());
         assert!(state.status.contains("아직 없다"));
+    }
+
+    #[test]
+    fn skill_category_image_uses_special_rule_for_8000xxxx() {
+        assert_eq!(super::skill_category_image(1_001_002), "100.img");
+        assert_eq!(super::skill_category_image(1_000), "000.img");
+        assert_eq!(super::skill_category_image(80_001_234), "800012.img");
+    }
+
+    #[test]
+    fn image_nodes_skips_canvas_and_candidate_lookup_disambiguates_mob_and_npc() {
+        use wcr_wz::{WzImageRef, WzNode};
+
+        let image_ref = || WzImageRef {
+            offset: 0,
+            size: 0,
+            checksum: 0,
+            hashed_offset: 0,
+            hashed_offset_position: 0,
+            file_index: 0,
+        };
+        let mut root = WzNode::directory("DATA");
+        let mut canvas_dir = WzNode::directory("_Canvas");
+        canvas_dir.push(WzNode::image("0100100.img", image_ref()));
+        root.push(canvas_dir);
+
+        let mut mob_dir = WzNode::directory("Mob");
+        mob_dir.push(WzNode::image("0100100.img", image_ref()));
+        root.push(mob_dir);
+
+        let mut npc_dir = WzNode::directory("Npc");
+        npc_dir.push(WzNode::image("0100100.img", image_ref()));
+        root.push(npc_dir);
+
+        let images = super::image_nodes(&root, &crate::path::NodePath::root(), 4);
+        let names: Vec<String> = images.iter().map(|(path, _)| path.name_path()).collect();
+        assert_eq!(names, vec!["Mob/0100100.img", "Npc/0100100.img"]);
+
+        let mob_path = super::find_candidate_image(
+            &images,
+            super::preferred_folder(crate::charsim::CharaSimKind::Mob),
+            "0100100.img",
+        )
+        .expect("Mob 이미지");
+        assert_eq!(mob_path.name_path(), "Mob/0100100.img");
+
+        let npc_path = super::find_candidate_image(
+            &images,
+            super::preferred_folder(crate::charsim::CharaSimKind::Npc),
+            "0100100.img",
+        )
+        .expect("Npc 이미지");
+        assert_eq!(npc_path.name_path(), "Npc/0100100.img");
     }
 }

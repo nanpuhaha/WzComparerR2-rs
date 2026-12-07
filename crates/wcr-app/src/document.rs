@@ -526,11 +526,10 @@ impl Document {
         let is_ms = matches!(self.source, Source::Ms(_));
 
         let resolution: UolResolution = if is_ms {
-            match ancestor {
-                // 이미지 안쪽 UOL은 이미지 트리에서 먼저 풀고, `..`로 이미지를 나가면
-                // 컨테이너 트리(이미지 노드의 부모) 기준으로 다시 푼다. 원본 `HandleUol`도
-                // 이미지 경계를 넘을 때 상위 트리로 이어 간다.
-                Some((image_path, inner)) if !inner.is_empty() => {
+            let leading_slash_inside_image = source_text.starts_with('/')
+                && matches!(ancestor, Some((_, ref inner)) if !inner.is_empty());
+            if leading_slash_inside_image {
+                if let Some((image_path, inner)) = ancestor {
                     self.ensure_open(&image_path)?;
                     let inner_names = inner.name_path();
                     let inner_resolution = {
@@ -541,16 +540,14 @@ impl Document {
                         cached.image.root.resolve_uol(&inner_names, MAX_UOL_HOPS)
                     };
                     match inner_resolution {
-                        UolResolution::Escaped => {
-                            self.resolve_relative_to(&image_path, &source_text)
-                        }
+                        UolResolution::Escaped => self.resolve_ms_uol_chain(path, &source_text)?,
                         other => prefix_image_resolution(other, &image_path),
                     }
+                } else {
+                    self.resolve_ms_uol_chain(path, &source_text)?
                 }
-                _ => match &self.source {
-                    Source::Ms(file) => file.root.resolve_uol(&path.name_path(), MAX_UOL_HOPS),
-                    Source::Package(_) => return Err("문서 종류가 맞지 않는다".to_owned()),
-                },
+            } else {
+                self.resolve_ms_uol_chain(path, &source_text)?
             }
         } else {
             match &self.source {
@@ -596,40 +593,76 @@ impl Document {
     /// 이름 경로에는 색인이 없으므로 중복 이름은 원본과 같이 **마지막 것**을 고른다
     /// ([`WzNode::find_last`] 규약).
     fn summary_at_name_path(&mut self, name_path: &str) -> Option<String> {
+        let prefix = self.open_name_path(name_path).ok().flatten()?;
+        self.node(&prefix)
+            .map(|node| wcr_core::compare::summary(&node.value))
+    }
+
+    /// 이름 경로를 따라 노드를 찾고, 지나가는 이미지는 열어 둔다.
+    fn open_name_path(&mut self, name_path: &str) -> Result<Option<NodePath>, String> {
         let mut prefix = NodePath::root();
         for segment in name_path.split('/').filter(|segment| !segment.is_empty()) {
             // `children()`을 쓴다 — 이미지 노드면 열린 이미지의 자식 목록이 곧 다음 단계다.
-            let children = self.children(&prefix)?;
-            let index = children.iter().rposition(|child| child.name == segment)?;
-            let name = children.get(index)?.name.clone();
+            let Some(children) = self.children(&prefix) else {
+                return Ok(None);
+            };
+            let Some(index) = children.iter().rposition(|child| child.name == segment) else {
+                return Ok(None);
+            };
+            let Some(name) = children.get(index).map(|child| child.name.clone()) else {
+                return Ok(None);
+            };
             prefix = prefix.join(index, name);
             let is_image = self.node(&prefix).is_some_and(|child| {
                 matches!(child.value, WzValue::Image(_) | WzValue::MsImage(_))
             });
             if is_image {
-                self.ensure_open(&prefix).ok()?;
+                self.ensure_open(&prefix)?;
             }
         }
-        self.node(&prefix)
-            .map(|node| wcr_core::compare::summary(&node.value))
+        Ok(Some(prefix))
     }
 
-    /// 이미지 노드 경로를 기준으로 상대 UOL을 컨테이너 트리에서 해석한다(.ms 경계 넘기).
-    ///
-    /// 대상이 존재하면 [`UolResolution::Found`], 경로가 루트 위로 나가면
-    /// [`UolResolution::Escaped`], 계산됐지만 노드가 없으면 [`UolResolution::Missing`].
-    fn resolve_relative_to(&mut self, image_path: &NodePath, source: &str) -> UolResolution {
-        match WzNode::normalize_path(&image_path.name_path(), source) {
-            None => UolResolution::Escaped,
-            Some(target) if target.is_empty() => UolResolution::Found(String::new()),
-            Some(target) => {
-                if self.summary_at_name_path(&target).is_some() {
-                    UolResolution::Found(target)
-                } else {
-                    UolResolution::Missing(target)
+    /// `.ms` 문서에서 이미지 내부·경계 밖 UOL 체인을 부모 깊이를 유지한 채 다단계로 추적한다.
+    fn resolve_ms_uol_chain(
+        &mut self,
+        start_path: &NodePath,
+        source_text: &str,
+    ) -> Result<UolResolution, String> {
+        let mut visited: HashSet<String> = HashSet::new();
+        visited.insert(start_path.name_path());
+        let mut current_parent = start_path
+            .parent()
+            .map(|parent| parent.name_path())
+            .unwrap_or_default();
+        let mut current_uol = source_text.to_owned();
+
+        for _ in 0..=MAX_UOL_HOPS {
+            let Some(target) = WzNode::normalize_path(&current_parent, &current_uol) else {
+                return Ok(UolResolution::Escaped);
+            };
+            if target.is_empty() {
+                return Ok(UolResolution::Found(String::new()));
+            }
+            let Some(target_node_path) = self.open_name_path(&target)? else {
+                return Ok(UolResolution::Missing(target));
+            };
+            let value = self.node(&target_node_path).map(|node| node.value.clone());
+            match value {
+                Some(WzValue::Uol(next_uol)) => {
+                    if !visited.insert(target.clone()) {
+                        return Ok(UolResolution::Cycle(target));
+                    }
+                    current_parent = target
+                        .rsplit_once('/')
+                        .map_or(String::new(), |(parent, _)| parent.to_owned());
+                    current_uol = next_uol;
                 }
+                Some(_) => return Ok(UolResolution::Found(target)),
+                None => return Ok(UolResolution::Missing(target)),
             }
         }
+        Ok(UolResolution::Cycle(current_parent))
     }
 
     /// 지금 보이는(열린) 노드들의 경로(전위 순회, `limit`개까지).
@@ -638,6 +671,49 @@ impl Document {
         let mut out = Vec::new();
         self.collect_into(&mut out, &NodePath::root(), limit);
         out
+    }
+
+    /// 열지 않은 이미지를 건드리지 않고, 자식이 있는 컨테이너 디렉터리 경로만 모은다(`expand_all`용).
+    #[must_use]
+    pub fn collect_container_paths(&self, limit: usize) -> Vec<NodePath> {
+        let mut out = Vec::new();
+        self.collect_containers_into(&mut out, self.root(), &NodePath::root(), limit);
+        out
+    }
+
+    fn collect_containers_into(
+        &self,
+        out: &mut Vec<NodePath>,
+        node: &WzNode,
+        path: &NodePath,
+        limit: usize,
+    ) {
+        if out.len() >= limit {
+            return;
+        }
+        let children = if matches!(node.value, WzValue::Image(_) | WzValue::MsImage(_)) {
+            let Some(cached) = self.images.get(&path.key()) else {
+                return;
+            };
+            cached.image.root.children.as_slice()
+        } else {
+            if node.children.is_empty() {
+                return;
+            }
+            out.push(path.clone());
+            node.children.as_slice()
+        };
+        for (index, child) in children.iter().enumerate() {
+            if out.len() >= limit {
+                break;
+            }
+            if matches!(child.value, WzValue::Image(_) | WzValue::MsImage(_))
+                || !child.children.is_empty()
+            {
+                let child_path = path.join(index, child.name.clone());
+                self.collect_containers_into(out, child, &child_path, limit);
+            }
+        }
     }
 
     fn collect_into(&self, out: &mut Vec<NodePath>, path: &NodePath, limit: usize) {
@@ -672,15 +748,36 @@ impl Document {
         }
     }
 
-    /// 이름 경로(`A/B/C.img`)로 노드를 찾는다(이미지 안쪽은 열려 있어야 보인다).
+    /// 이름 경로(`A/B/C.img` 또는 이미 열린 이미지 안쪽 `A/B/C.img/inner`)로 노드를 찾는다.
     ///
     /// MapRender(MAP-02)가 스프라이트 참조(`Map/Back/x.img/back/0`)를 풀 때 쓴다.
     #[must_use]
     pub fn node_by_path(&self, path: &str) -> Option<&WzNode> {
-        if path.is_empty() {
+        let trimmed = path.trim_matches('/');
+        if trimmed.is_empty() {
             return Some(self.root());
         }
-        self.root().find_path(path.trim_matches('/'))
+        let mut current = self.root();
+        let mut current_path = NodePath::root();
+        for segment in trimmed.split('/').filter(|part| !part.is_empty()) {
+            let children = if matches!(current.value, WzValue::Image(_) | WzValue::MsImage(_)) {
+                self.images
+                    .get(&current_path.key())?
+                    .image
+                    .root
+                    .children
+                    .as_slice()
+            } else {
+                current.children.as_slice()
+            };
+            let (index, child) = children
+                .iter()
+                .enumerate()
+                .rfind(|(_, child)| child.name == segment)?;
+            current_path = current_path.join(index, child.name.clone());
+            current = child;
+        }
+        Some(current)
     }
 
     /// 경로가 이미지 노드일 때 그 `.img`를 **LRU 캐시를 거치지 않고** 연다.
@@ -1056,6 +1153,84 @@ mod tests {
             estimated_bytes >= node_count * std::mem::size_of::<wcr_wz::WzNode>(),
             "estimated={estimated_bytes}, nodes={node_count}"
         );
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn collect_container_paths_skips_leaves_and_descends_into_opened_images() {
+        let path = temp_file("Skill.wz", &testkit::sample_skill_wz_bytes());
+        let mut document = Document::open(&path).expect("open Skill");
+        let img_index = document
+            .root()
+            .children
+            .iter()
+            .position(|child| child.name == "100.img")
+            .expect("100.img");
+        let img_path = NodePath::root().join(img_index, "100.img");
+
+        let before = document.collect_container_paths(1_000);
+        assert!(!before.iter().any(|p| p == &img_path));
+        assert!(!before.iter().any(|p| p.name_path().contains("skill")));
+
+        document.ensure_open(&img_path).expect("100.img 열기");
+        let after = document.collect_container_paths(1_000);
+        assert!(!after.iter().any(|p| p == &img_path));
+        assert!(
+            after.iter().any(|p| p.name_path() == "100.img/skill"),
+            "열린 이미지 안 컨테이너를 못 찾았다: {after:?}"
+        );
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn node_by_path_and_ms_uol_chain_preserve_depth_and_stop_on_cycle() {
+        use wcr_wz::{WzNode, WzValue};
+
+        let path = temp_file(testkit::MS_FILE_NAME, &testkit::sample_ms_bytes());
+        let mut document = Document::open(&path).expect("open MS");
+        let mob_idx = document
+            .root()
+            .children
+            .iter()
+            .position(|child| child.name == "Mob")
+            .expect("Mob");
+        let mob_dir = NodePath::root().join(mob_idx, "Mob");
+        let img0_idx = document
+            .children(&mob_dir)
+            .expect("Mob 자식")
+            .iter()
+            .position(|child| child.name == "0100000.img")
+            .expect("0100000.img");
+        let img0 = mob_dir.join(img0_idx, "0100000.img");
+        document.ensure_open(&img0).expect("open 0100000.img");
+
+        assert!(document.node_by_path("Mob/0100000.img/icon").is_some());
+
+        let cached = document.images.get_mut(&img0.key()).expect("cached image");
+        let sub_idx = cached.image.root.children.len();
+        let mut sub = WzNode::directory("sub");
+        let mut deep = WzNode::directory("deep");
+        deep.push(WzNode::new("hop", WzValue::Uol("../b".to_owned())));
+        sub.push(deep);
+        sub.push(WzNode::new(
+            "b",
+            WzValue::Uol("../../0100001.img/id".to_owned()),
+        ));
+        sub.push(WzNode::new("cycle1", WzValue::Uol("cycle2".to_owned())));
+        sub.push(WzNode::new("cycle2", WzValue::Uol("cycle1".to_owned())));
+        cached.image.root.push(sub);
+
+        let sub_path = img0.join(sub_idx, "sub");
+        let hop_path = sub_path.join(0, "deep").join(0, "hop");
+        let resolved = document.resolve_uol(&hop_path).expect("chained MS UOL");
+        assert!(!resolved.escaped, "{resolved:?}");
+        assert_eq!(resolved.target.as_deref(), Some("Mob/0100001.img/id"));
+
+        let cycle_path = sub_path.join(2, "cycle1");
+        let cyc = document.resolve_uol(&cycle_path).expect("cycle MS UOL");
+        assert!(!cyc.escaped);
 
         std::fs::remove_dir_all(path.parent().expect("parent")).ok();
     }

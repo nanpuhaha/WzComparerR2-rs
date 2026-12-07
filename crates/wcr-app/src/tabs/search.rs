@@ -89,13 +89,14 @@ fn conditions(ui: &mut Ui, state: &mut AppState, running: bool) {
 
             ui.label("값 종류");
             let mut kind = state.search.spec.value_kind;
-            egui::ComboBox::from_label("값 종류")
+            let combo = egui::ComboBox::from_id_salt("wcr-search-value-kind")
                 .selected_text(kind.label())
                 .show_ui(ui, |ui| {
                     for option in ValueKind::ALL {
                         ui.selectable_value(&mut kind, option, option.label());
                     }
                 });
+            let _ = access::label_a11y(combo.response, egui::Role::ComboBox, "값 종류");
             state.search.spec.value_kind = kind;
 
             ui.label("숫자 범위");
@@ -215,19 +216,20 @@ fn pattern_row(ui: &mut Ui, state: &mut AppState, running: bool, field: Field) {
         return;
     };
 
-    let (combo_label, input_label) = match field {
-        Field::Name => ("이름 비교 방식", "이름 조건"),
-        Field::Value => ("값 비교 방식", "값 조건"),
+    let (combo_label, input_label, case_label) = match field {
+        Field::Name => ("이름 비교 방식", "이름 조건", "이름 대소문자 구분"),
+        Field::Value => ("값 비교 방식", "값 조건", "값 대소문자 구분"),
     };
 
     let mut mode = pattern.mode;
-    egui::ComboBox::from_label(combo_label)
+    let combo = egui::ComboBox::from_id_salt(combo_label)
         .selected_text(mode.label())
         .show_ui(ui, |ui| {
             for option in TextMatchMode::ALL {
                 ui.selectable_value(&mut mode, option, option.label());
             }
         });
+    let _ = access::label_a11y(combo.response, egui::Role::ComboBox, combo_label);
     pattern.mode = mode;
 
     let _ = access::label_a11y(
@@ -235,7 +237,7 @@ fn pattern_row(ui: &mut Ui, state: &mut AppState, running: bool, field: Field) {
             !running,
             egui::TextEdit::singleline(&mut pattern.text)
                 .hint_text(match pattern.mode {
-                    TextMatchMode::Regex => "정규식 (예: ^Mob.+\\\\.img$)",
+                    TextMatchMode::Regex => r"정규식 (예: ^Mob.+\.img$)",
                     TextMatchMode::Wildcard => "와일드카드 (예: Mob*.img)",
                     _ => "문자열",
                 })
@@ -244,7 +246,7 @@ fn pattern_row(ui: &mut Ui, state: &mut AppState, running: bool, field: Field) {
         egui::Role::TextInput,
         input_label,
     );
-    ui.checkbox(&mut pattern.case_sensitive, "대소문자 구분");
+    ui.checkbox(&mut pattern.case_sensitive, case_label);
 }
 
 /// 진행률·요약.
@@ -309,7 +311,7 @@ fn progress(ui: &mut Ui, state: &mut AppState) {
 fn results(ui: &mut Ui, state: &mut AppState) {
     let page_count = state.search.page_count();
     let page = state.search.page + 1;
-    let mut jump: Option<NodePath> = None;
+    let mut jump: Option<wcr_core::query::SearchHit> = None;
     let mut next = false;
     let mut prev = false;
     let mut export: Option<ExportFormat> = None;
@@ -358,7 +360,7 @@ fn results(ui: &mut Ui, state: &mut AppState) {
         }
     }
 
-    let hits = state.search.page_slice().to_vec();
+    let hits = state.search.page_slice();
     egui::ScrollArea::vertical()
         .id_salt("wcr-search-results")
         .auto_shrink([false, false])
@@ -368,18 +370,18 @@ fn results(ui: &mut Ui, state: &mut AppState) {
                 ui.weak("결과가 없습니다.");
                 return;
             }
-            for hit in &hits {
+            for hit in hits {
                 let label = format!("{}  —  {}", hit.name_path, hit.value);
                 let response = ui.selectable_label(false, RichText::new(label).monospace());
                 if response.clicked() {
-                    jump = Some(path_from_hit(hit));
+                    jump = Some(hit.clone());
                 }
                 response.on_hover_text(format!("타입: {}", hit.type_name));
             }
         });
 
-    if let Some(path) = jump {
-        state.jump_to(&path);
+    if let Some(hit) = jump {
+        state.jump_to_search_hit(&hit);
     }
 }
 

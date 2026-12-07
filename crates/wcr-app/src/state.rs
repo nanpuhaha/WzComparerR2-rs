@@ -292,7 +292,9 @@ impl AppState {
         );
 
         self.document = Some(document);
-        self.search.cancel();
+        self.audio.clear();
+        self.search.reset_for_document();
+        self.batch.reset_for_document();
         self.expanded.clear();
         self.expanded.insert(NodePath::root());
         self.selected = Some(NodePath::root());
@@ -308,11 +310,10 @@ impl AppState {
         self.worldmap.reset();
         self.maprender.clear();
         self.pending_tab = None;
-        // 다른 문서의 CharaSim 카드가 남지 않게 캐시·미리보기를 비운다(같은 노드 경로가
-        // 다른 문서에서 이전 카드를 보여 주던 결함).
-        self.charsim = CharaSimState::default();
+        // 다른 문서의 CharaSim 카드가 남지 않게 캐시·미리보기를 비운다(폰트 캐시는 유지).
+        self.charsim.reset_for_document();
         self.easycompare = EasyCompareState::default();
-        self.catalog.invalidate();
+        self.catalog = CatalogState::default();
         self.status = summary;
         // 최근 문서(APP-02): 열린 것만 남긴다. 저장에 실패해도 여는 일은 계속된다.
         self.settings.push_recent(path);
@@ -469,6 +470,9 @@ impl AppState {
 
     /// 펼치기/접기. 이미지 노드를 펼칠 때는 이미지를 연다.
     pub fn toggle(&mut self, path: &NodePath) {
+        if path.is_root() {
+            return;
+        }
         if self.expanded.remove(path) {
             // 접기도 펼침 집합을 바꾸므로 평탄화 캐시와 핀 집합을 즉시 동기화한다
             // (예전에는 펼칠 때만 올려서 접은 뒤에도 자식 행이 남았다).
@@ -493,11 +497,7 @@ impl AppState {
         let Some(document) = self.document.as_ref() else {
             return;
         };
-        let paths = document.collect_paths(EXPAND_ALL_LIMIT);
-        let containers: Vec<NodePath> = paths
-            .into_iter()
-            .filter(|path| !document.is_image_node(path))
-            .collect();
+        let containers = document.collect_container_paths(EXPAND_ALL_LIMIT);
         let count = containers.len();
         self.expanded.extend(containers);
         self.status = format!("트리를 모두 펼쳤다(컨테이너 {count}개 — 이미지는 펼칠 때 연다)");
@@ -880,9 +880,10 @@ impl AppState {
         std::fs::create_dir_all(&self.export_dir)
             .map_err(|err| format!("저장 폴더를 만들지 못했다: {err}"))?;
         let stem = sanitize_file_stem(&path.display(), "sound");
-        let target = self
-            .export_dir
-            .join(format!("{stem}.{}", extracted.extension()));
+        let target = unique_export_path(
+            &self.export_dir,
+            &format!("{stem}.{}", extracted.extension()),
+        );
         std::fs::write(&target, &extracted.bytes)
             .map_err(|err| format!("사운드를 저장하지 못했다: {err}"))?;
 
@@ -1055,6 +1056,13 @@ impl AppState {
         let Some(path) = self.selected.clone() else {
             return Err("선택된 노드가 없다".to_owned());
         };
+        let doc_path = self
+            .document
+            .as_ref()
+            .map(|document| document.path().to_path_buf())
+            .ok_or_else(|| "열린 문서가 없다".to_owned())?;
+        self.charsim.ensure_linker(&doc_path);
+        self.charsim.poll_linker();
         let Some(document) = self.document.as_mut() else {
             return Err("열린 문서가 없다".to_owned());
         };
@@ -1111,8 +1119,16 @@ impl AppState {
 
     /// 문자열 사전이 준비됐으면 카탈로그 목록을 갱신한다(안 바뀌면 그대로).
     pub fn refresh_catalog(&mut self) {
+        if let Some(doc_path) = self
+            .document
+            .as_ref()
+            .map(|document| document.path().to_path_buf())
+        {
+            self.charsim.ensure_linker(&doc_path);
+        }
         self.charsim.poll_linker();
-        self.catalog.rebuild_if_needed(&self.charsim.linker);
+        self.catalog
+            .rebuild_if_needed(&self.charsim.linker, self.charsim.linker_rev());
     }
 
     /// 카탈로그 항목의 모델 노드로 이동한다(미리보기는 CharaSim 탭이 만든다).
@@ -1204,10 +1220,17 @@ impl AppState {
         let Some(result) = session.poll() else {
             return;
         };
+        let final_progress = session.progress().snapshot();
         // `session`의 대여를 끝낸 뒤 세션을 버린다(드롭이 스레드를 join한다).
         self.batch.session = None;
         match result {
             Ok(done) => {
+                self.batch.progress = (
+                    final_progress.0,
+                    final_progress.1,
+                    done.written,
+                    done.error_count,
+                );
                 self.batch.errors = done.errors;
                 self.batch.error_count = done.error_count;
                 self.batch.last = Some(format!(
@@ -1230,6 +1253,7 @@ impl AppState {
                 self.status = self.batch.status.clone();
             }
             Err(error) => {
+                self.batch.progress = final_progress;
                 self.batch.status = format!("내보내기 실패: {error}");
                 self.status = self.batch.status.clone();
             }
@@ -1270,7 +1294,7 @@ impl AppState {
         std::fs::create_dir_all(&self.export_dir)
             .map_err(|err| format!("저장 폴더를 만들지 못했다: {err}"))?;
         let stem = sanitize_file_stem(&path.display(), "canvas");
-        let target = self.export_dir.join(format!("{stem}.png"));
+        let target = unique_export_path(&self.export_dir, &format!("{stem}.png"));
         std::fs::write(&target, &bytes).map_err(|err| format!("PNG를 저장하지 못했다: {err}"))?;
 
         self.last_export = Some(target.clone());
@@ -1372,11 +1396,44 @@ impl AppState {
         Ok(AudioClip::new(path.display(), format, extracted.bytes))
     }
 
+    /// 비교 탭 "바뀐 항목만" 토글을 바꾸고 설정에 저장한다.
+    pub fn set_only_changes(&mut self, only_changes: bool) {
+        self.only_changes = only_changes;
+        self.settings.only_changes = only_changes;
+        self.save_settings();
+    }
+
+    /// 검색 결과(슬래시 포함 노드명 포함)로 트리를 연 뒤 이동한다.
+    pub fn jump_to_search_hit(&mut self, hit: &wcr_core::query::SearchHit) {
+        let resolved = self
+            .document
+            .as_mut()
+            .and_then(|doc| path_from_hit_indices(doc, &hit.indices))
+            .unwrap_or_else(|| crate::tabs::search::path_from_hit(hit));
+        self.jump_to(&resolved);
+    }
+
     /// 비교를 다시 계산한다(스타터 데모 트리).
     pub fn recompute_diff(&mut self) {
         self.differences = wcr_core::diff(&self.base, &self.target);
         self.status = format!("비교 완료: 차이 {}건", self.differences.len());
     }
+}
+
+/// 검색 결과의 `indices`만을 따라 문서에서 실제 `NodePath`를 복원한다(노드 이름에 `/`가 있어도 안전).
+fn path_from_hit_indices(document: &mut Document, indices: &[usize]) -> Option<NodePath> {
+    let mut path = NodePath::root();
+    for &index in indices {
+        let child_name = {
+            let children = document.children(&path)?;
+            children.get(index)?.name.clone()
+        };
+        path = path.join(index, child_name);
+        if document.is_image_node(&path) && document.ensure_open(&path).is_err() {
+            return None;
+        }
+    }
+    Some(path)
 }
 
 /// 캔버스 포맷 코드의 이름(원본 `Wz_TextureFormat`).
@@ -1665,5 +1722,119 @@ mod tests {
         assert_ne!(third.summary, "cached-marker");
 
         std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn open_path_clears_audio_search_batch_and_keeps_font_cache() {
+        let path = temp_file(testkit::WZ_FILE_NAME, &testkit::sample_wz_bytes());
+        let mut state = AppState::empty();
+        state.open_path(&path).expect("open");
+        let mob = child_path(&state, &NodePath::root(), "Mob.img");
+        state.select(&mob);
+        let sfx = child_path(&state, &mob, "sfx");
+        state.select(&sfx);
+        state.play_selected_sound().expect("사운드 재생");
+        assert!(state.audio.clip().is_some());
+
+        state.search.error = Some("이전 검색 오류".to_owned());
+        state.batch.last = Some("이전 일괄 작업".to_owned());
+        state.charsim.ensure_font();
+        assert!(state.charsim.font_checked());
+        let prev_rev = state.charsim.linker_rev();
+
+        state.open_path(&path).expect("reopen");
+        assert!(state.audio.clip().is_none());
+        assert_eq!(
+            state.audio.state(),
+            wcr_render::audio::PlaybackState::Stopped
+        );
+        assert!(state.search.error.is_none());
+        assert!(state.batch.last.is_none());
+        assert!(state.charsim.font_checked());
+        assert!(state.charsim.preview.is_none());
+        assert_ne!(state.charsim.linker_rev(), prev_rev);
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn jump_to_search_hit_uses_indices_even_when_path_contains_extra_slashes() {
+        let path = temp_file(testkit::WZ_FILE_NAME, &testkit::sample_wz_bytes());
+        let mut probe = crate::document::Document::open(&path).expect("probe");
+        let mob_index = probe
+            .root()
+            .children
+            .iter()
+            .position(|node| node.name == "Mob.img")
+            .expect("Mob.img");
+        let mob_probe = NodePath::root().join(mob_index, "Mob.img");
+        probe.ensure_open(&mob_probe).expect("open Mob.img");
+        let dup_index = probe
+            .children(&mob_probe)
+            .expect("Mob.img 자식")
+            .iter()
+            .position(|node| node.name == "dup")
+            .expect("dup");
+        drop(probe);
+
+        let mut state = AppState::empty();
+        state.open_path(&path).expect("open");
+        let hit = wcr_core::query::SearchHit {
+            name_path: "Mob.img/name/with/slashes".to_owned(),
+            indices: vec![mob_index, dup_index],
+            type_name: "Int".to_owned(),
+            value: String::new(),
+        };
+        state.jump_to_search_hit(&hit);
+        assert_eq!(state.selected, Some(mob_probe.join(dup_index, "dup")));
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn export_selected_canvas_and_sound_avoid_overwriting_existing_files() {
+        let path = temp_file(testkit::WZ_FILE_NAME, &testkit::sample_wz_bytes());
+        let mut state = AppState::empty();
+        state.open_path(&path).expect("open");
+        state.export_dir = path.parent().expect("parent").join("exports");
+
+        let mob = child_path(&state, &NodePath::root(), "Mob.img");
+        state.select(&mob);
+        let sfx = child_path(&state, &mob, "sfx");
+        state.select(&sfx);
+        let s1 = state.export_selected_sound().expect("첫 사운드 저장");
+        let s2 = state.export_selected_sound().expect("둘째 사운드 저장");
+        assert_ne!(s1, s2);
+        assert!(s1.is_file() && s2.is_file());
+        assert!(
+            s2.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with("-1.wav")),
+            "두 번째 사운드 이름이 겹친다: {}",
+            s2.display()
+        );
+
+        let icon = child_path(&state, &mob, testkit::WZ_CANVAS_NODE);
+        state.select(&icon);
+        let p1 = state.export_selected_canvas_png().expect("첫 PNG 저장");
+        let p2 = state.export_selected_canvas_png().expect("둘째 PNG 저장");
+        assert_ne!(p1, p2);
+        assert!(p1.is_file() && p2.is_file());
+        assert!(
+            p2.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with("-1.png")),
+            "두 번째 PNG 이름이 겹친다: {}",
+            p2.display()
+        );
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn sanitize_file_stem_escapes_windows_device_names() {
+        assert_eq!(sanitize_file_stem("CON", "export"), "CON_");
+        assert_eq!(sanitize_file_stem("aux.txt", "export"), "aux_.txt");
+        assert_eq!(sanitize_file_stem("", "export"), "export");
     }
 }

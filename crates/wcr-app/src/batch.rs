@@ -36,6 +36,7 @@ const WORKER_BUDGET: ImageBudget = ImageBudget {
 };
 /// 오류 목록 상한(나머지는 건수만 남긴다).
 pub const MAX_ERRORS: usize = 50;
+
 /// 내보낼 종류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BatchFilter {
@@ -534,6 +535,9 @@ fn collect_images(
         if index % 256 == 0 && cancel.load(Ordering::Relaxed) {
             return;
         }
+        if child.name.eq_ignore_ascii_case("_Canvas") {
+            continue;
+        }
         let child_path = path.join(index, child.name.clone());
         if matches!(child.value, WzValue::Image(_) | WzValue::MsImage(_)) {
             if matches_folder(&child_path.name_path(), folder) {
@@ -584,6 +588,41 @@ mod tests {
         assert!(!matches_folder("Cape/01003000.img", "Cap"));
         assert!(matches_folder("Cape/01003000.img", "Cape/"));
         assert!(!matches_folder("Cap/01002000.img", "Ca"));
+    }
+
+    #[test]
+    fn collect_images_skips_canvas_directories() {
+        use std::sync::atomic::AtomicBool;
+        use wcr_wz::{WzImageRef, WzNode};
+
+        let image_ref = || WzImageRef {
+            offset: 0,
+            size: 0,
+            checksum: 0,
+            hashed_offset: 0,
+            hashed_offset_position: 0,
+            file_index: 0,
+        };
+        let mut root = WzNode::directory("Map");
+        let mut canvas_dir = WzNode::directory("_Canvas");
+        canvas_dir.push(WzNode::image("100000001.img", image_ref()));
+        root.push(canvas_dir);
+        let mut map1 = WzNode::directory("Map1");
+        map1.push(WzNode::image("100000001.img", image_ref()));
+        root.push(map1);
+
+        let cancel = AtomicBool::new(false);
+        let mut out = Vec::new();
+        super::collect_images(
+            &root,
+            &crate::path::NodePath::root(),
+            "",
+            &cancel,
+            &mut out,
+            6,
+        );
+        let paths: Vec<String> = out.iter().map(crate::path::NodePath::name_path).collect();
+        assert_eq!(paths, vec!["Map1/100000001.img".to_owned()]);
     }
 }
 
@@ -651,5 +690,17 @@ impl BatchPanel {
         if let Some(session) = self.session.as_ref() {
             session.cancel();
         }
+    }
+
+    /// 문서 전환 시 진행 중인 내보내기를 취소하고 이전 진행·오류를 비운다(설정·폴더·종류는 유지).
+    pub fn reset_for_document(&mut self) {
+        if let Some(session) = self.session.take() {
+            session.cancel();
+        }
+        self.progress = (0, 0, 0, 0);
+        self.errors.clear();
+        self.error_count = 0;
+        self.last = None;
+        self.status = "내보낼 폴더를 확인하고 '내보내기 시작'을 누르세요.".to_owned();
     }
 }

@@ -13,9 +13,6 @@ use crate::catalog::CatalogKind;
 use crate::easycompare::CompareSide;
 use crate::state::AppState;
 
-/// 화면에 그리는 최대 줄 수(목록 상한과 별개 — 프레임을 지킨다).
-const VISIBLE_ROWS: usize = 200;
-
 /// 카탈로그 탭 내용.
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     ui.heading("카탈로그");
@@ -69,54 +66,71 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 
     ui.separator();
     // 목록은 복사해 둔다(아래에서 `state`를 다시 빌려 점프·고정을 한다).
-    let entries: Vec<crate::catalog::CatalogEntry> = state
-        .catalog
-        .entries
-        .iter()
-        .take(VISIBLE_ROWS)
-        .cloned()
-        .collect();
-    let shown = entries.len();
+    let kind_is_all = state.catalog.kind == CatalogKind::All;
+    let entries: Vec<crate::catalog::CatalogEntry> = state.catalog.entries.clone();
+    let row_height = ui
+        .text_style_height(&egui::TextStyle::Body)
+        .max(ui.spacing().interact_size.y)
+        .max(20.0);
     egui::ScrollArea::vertical()
         .id_salt("wcr-catalog-list")
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for entry in &entries {
-                ui.horizontal(|ui| {
-                    let text = format!("{} {} {}", entry.kind.label(), entry.id, entry.name);
-                    let label = ui.label(text);
-                    let _ = crate::access::label_a11y(
-                        label,
-                        egui::Role::Label,
-                        format!("카탈로그 항목 {} {}", entry.id, entry.name),
-                    );
-                    if crate::access::icon_button(ui, "→", &format!("{} 미리보기", entry.id))
+        .show_rows(ui, row_height, entries.len(), |ui, range| {
+            for entry in &entries[range] {
+                let id_prefix = if kind_is_all {
+                    format!("{} ", entry.kind.label())
+                } else {
+                    String::new()
+                };
+                ui.push_id((entry.kind.label(), entry.id), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(row_height);
+                        let text = format!("{} {} {}", entry.kind.label(), entry.id, entry.name);
+                        let label = ui.label(text);
+                        let _ = crate::access::label_a11y(
+                            label,
+                            egui::Role::Label,
+                            format!(
+                                "카탈로그 항목 {} {} {}",
+                                entry.kind.label(),
+                                entry.id,
+                                entry.name
+                            ),
+                        );
+                        if crate::access::icon_button(
+                            ui,
+                            "→",
+                            &format!("{id_prefix}{} 미리보기", entry.id),
+                        )
                         .clicked()
-                        && let Err(error) = state.catalog_jump(entry.kind, entry.id)
-                    {
-                        state.status = error;
-                    }
-                    if crate::access::icon_button(ui, "A", &format!("{} A로 고정", entry.id))
+                            && let Err(error) = state.catalog_jump(entry.kind, entry.id)
+                        {
+                            state.status = error;
+                        }
+                        if crate::access::icon_button(
+                            ui,
+                            "A",
+                            &format!("{id_prefix}{} A로 고정", entry.id),
+                        )
                         .clicked()
-                        && let Err(error) =
-                            state.catalog_capture(entry.kind, entry.id, CompareSide::Left)
-                    {
-                        state.status = error;
-                    }
-                    if crate::access::icon_button(ui, "B", &format!("{} B로 고정", entry.id))
+                            && let Err(error) =
+                                state.catalog_capture(entry.kind, entry.id, CompareSide::Left)
+                        {
+                            state.status = error;
+                        }
+                        if crate::access::icon_button(
+                            ui,
+                            "B",
+                            &format!("{id_prefix}{} B로 고정", entry.id),
+                        )
                         .clicked()
-                        && let Err(error) =
-                            state.catalog_capture(entry.kind, entry.id, CompareSide::Right)
-                    {
-                        state.status = error;
-                    }
+                            && let Err(error) =
+                                state.catalog_capture(entry.kind, entry.id, CompareSide::Right)
+                        {
+                            state.status = error;
+                        }
+                    });
                 });
-            }
-            if state.catalog.entries.len() > shown {
-                ui.weak(format!(
-                    "…외 {}건은 필터를 좁혀서 보세요",
-                    state.catalog.entries.len() - shown
-                ));
             }
         });
 }

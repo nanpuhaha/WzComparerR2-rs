@@ -114,11 +114,13 @@ impl NodePath {
     }
 
     /// 상태 키·`Id`용 문자열(`이름#색인/이름#색인`). 루트는 빈 문자열이다.
+    ///
+    /// 이름에 `%`·`#`·`/`가 들어가도 서로 다른 경로가 같은 키로 겹치지 않도록 `%` 이스케이프한다.
     #[must_use]
     pub fn key(&self) -> String {
         self.steps
             .iter()
-            .map(|step| format!("{}#{}", step.name, step.index))
+            .map(|step| format!("{}#{}", escape_key_segment(&step.name), step.index))
             .collect::<Vec<_>>()
             .join("/")
     }
@@ -140,6 +142,19 @@ impl NodePath {
     }
 }
 
+fn escape_key_segment(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '#' => out.push_str("%23"),
+            '/' => out.push_str("%2F"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 impl fmt::Display for NodePath {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.display())
@@ -158,6 +173,21 @@ mod tests {
         assert_eq!(first.display(), second.display());
         assert_ne!(first.key(), second.key());
         assert_eq!(second.key(), "dup#1");
+    }
+
+    #[test]
+    fn keys_escape_hash_and_slash_without_collision() {
+        let slashed = NodePath::root().join(0, "a/b");
+        let hashed = NodePath::root().join(0, "a#1").join(0, "b");
+        let nested = NodePath::root().join(0, "a#0/b");
+        let nested_plain = NodePath::root().join(0, "a").join(0, "b");
+
+        assert_ne!(slashed.key(), hashed.key());
+        assert_ne!(nested.key(), nested_plain.key());
+        assert_ne!(
+            NodePath::root().join(0, "a#0/b").key(),
+            NodePath::root().join(0, "a").join(0, "b#0").key()
+        );
     }
 
     #[test]

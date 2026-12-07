@@ -82,6 +82,9 @@ pub struct FileDialog {
     typed_path: String,
     show_all: bool,
     error: Option<String>,
+    /// 매 프레임 `stat()` 호출을 피하기 위한 확인 경로 캐시.
+    cached_confirm_key: Option<(DialogMode, PathBuf, Option<usize>, String)>,
+    cached_confirm_target: Option<PathBuf>,
 }
 
 impl Default for FileDialog {
@@ -104,6 +107,8 @@ impl FileDialog {
             typed_path: String::new(),
             show_all: false,
             error: None,
+            cached_confirm_key: None,
+            cached_confirm_target: None,
         }
     }
 
@@ -114,9 +119,11 @@ impl FileDialog {
         let dir = if start.is_dir() {
             start.to_path_buf()
         } else if start.is_file() {
-            start
-                .parent()
-                .map_or_else(|| self.dir.clone(), Path::to_path_buf)
+            match start.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+                Some(_) => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                None => self.dir.clone(),
+            }
         } else {
             self.dir.clone()
         };
@@ -125,6 +132,8 @@ impl FileDialog {
         self.dir = dir;
         self.selected = None;
         self.show_all = false;
+        self.cached_confirm_key = None;
+        self.cached_confirm_target = None;
         self.refresh();
     }
 
@@ -133,6 +142,8 @@ impl FileDialog {
         self.open = false;
         self.selected = None;
         self.error = None;
+        self.cached_confirm_key = None;
+        self.cached_confirm_target = None;
     }
 
     /// 열려 있는가.
@@ -190,6 +201,7 @@ impl FileDialog {
     pub fn select(&mut self, index: usize) {
         if index < self.entries.len() {
             self.selected = Some(index);
+            self.cached_confirm_key = None;
         }
     }
 
@@ -211,6 +223,7 @@ impl FileDialog {
     /// 읽기에 실패하면 목록을 비우고 [`FileDialog::error`]에 이유를 남긴다(패닉 없음).
     pub fn refresh(&mut self) {
         self.typed_path = self.dir.display().to_string();
+        self.cached_confirm_key = None;
         match list_dir(&self.dir, self.mode, self.show_all) {
             Ok(entries) => {
                 self.entries = entries;
@@ -234,20 +247,34 @@ impl FileDialog {
             return None;
         }
         self.selected = Some(index);
+        self.cached_confirm_key = None;
         Some(entry.path)
     }
 
     /// 확인 버튼이 고른 경로.
     ///
-    /// * 폴더 모드: 지금 폴더.
-    /// * 파일 모드: 직접 입력한 경로가 있으면 그 경로(파일이면), 아니면 선택한 파일.
+    /// * 폴더 모드: 직접 입력한 경로가 폴더면 그 폴더, 아니면 지금 폴더.
+    /// * 파일 모드: 직접 입력한 경로가 파일이면 그 경로, 아니면 선택한 파일.
     ///   선택한 줄이 폴더면 `None`(먼저 들어가야 한다).
     #[must_use]
     pub fn confirm(&self) -> Option<PathBuf> {
+        let typed = self.typed_path.trim();
         match self.mode {
-            DialogMode::OpenFolder => Some(self.dir.clone()),
+            DialogMode::OpenFolder => {
+                if !typed.is_empty() {
+                    let path = PathBuf::from(typed);
+                    if path != self.dir && path.is_dir() {
+                        return Some(path);
+                    }
+                }
+                if let Some(entry) = self.selected.and_then(|index| self.entries.get(index))
+                    && entry.is_dir
+                {
+                    return Some(entry.path.clone());
+                }
+                Some(self.dir.clone())
+            }
             DialogMode::OpenFile => {
-                let typed = self.typed_path.trim();
                 if !typed.is_empty() {
                     let path = PathBuf::from(typed);
                     if path != self.dir && path.is_file() {
@@ -262,6 +289,21 @@ impl FileDialog {
             }
         }
     }
+
+    /// UI 표시용 캐시 확인(`typed_path`·폴더·선택이 바뀔 때만 파일시스템을 본다).
+    fn confirm_cached(&mut self) -> Option<PathBuf> {
+        let key = (
+            self.mode,
+            self.dir.clone(),
+            self.selected,
+            self.typed_path.clone(),
+        );
+        if self.cached_confirm_key.as_ref() != Some(&key) {
+            self.cached_confirm_target = self.confirm();
+            self.cached_confirm_key = Some(key);
+        }
+        self.cached_confirm_target.clone()
+    }
 }
 
 /// 대화상자에서 사용자가 누른 것.
@@ -273,6 +315,12 @@ pub enum DialogAction {
     Confirm,
     /// 취소 또는 창 닫기.
     Cancel,
+}
+
+enum EntryRowAction {
+    EnterDir(usize),
+    SelectFile(usize),
+    ConfirmFile(usize),
 }
 
 /// 대화상자 창을 그린다. 누른 결과만 돌려주고, 실제 열기는 호출자(`AppState`)가 한다.
@@ -310,7 +358,25 @@ pub fn show(ui: &mut Ui, dialog: &mut FileDialog) -> DialogAction {
                     .hint_text("경로를 직접 입력해도 됩니다")
                     .desired_width(width),
             );
+            let typed_enter =
+                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             let _ = access::label_a11y(response, egui::Role::TextInput, "대화상자 경로");
+            if typed_enter {
+                let typed = dialog.typed_path.trim().to_owned();
+                if !typed.is_empty() {
+                    let path = PathBuf::from(&typed);
+                    if path.is_dir() {
+                        dialog.dir = path;
+                        dialog.selected = None;
+                        dialog.refresh();
+                        if dialog.mode == DialogMode::OpenFolder {
+                            action = DialogAction::Confirm;
+                        }
+                    } else if dialog.mode == DialogMode::OpenFile && path.is_file() {
+                        action = DialogAction::Confirm;
+                    }
+                }
+            }
 
             if shows_files
                 && ui
@@ -324,30 +390,29 @@ pub fn show(ui: &mut Ui, dialog: &mut FileDialog) -> DialogAction {
             }
             ui.separator();
 
-            let entries = dialog.entries.clone();
+            let mut row_action: Option<EntryRowAction> = None;
             let selected = dialog.selected;
             egui::ScrollArea::vertical()
                 .id_salt("wcr-file-dialog-list")
                 .max_height(240.0)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    if entries.is_empty() {
+                    if dialog.entries.is_empty() {
                         ui.weak("표시할 항목이 없습니다");
                     }
-                    for (index, entry) in entries.iter().enumerate() {
+                    for (index, entry) in dialog.entries.iter().enumerate() {
                         ui.horizontal(|ui| {
                             let response =
                                 ui.selectable_label(selected == Some(index), &entry.name);
                             if response.clicked() {
                                 if entry.is_dir {
-                                    dialog.enter(index);
+                                    row_action = Some(EntryRowAction::EnterDir(index));
                                 } else {
-                                    dialog.select(index);
+                                    row_action = Some(EntryRowAction::SelectFile(index));
                                 }
                             }
                             if response.double_clicked() && !entry.is_dir {
-                                dialog.select(index);
-                                action = DialogAction::Confirm;
+                                row_action = Some(EntryRowAction::ConfirmFile(index));
                             }
                             if entry.is_dir {
                                 ui.weak("[폴더]");
@@ -356,7 +421,22 @@ pub fn show(ui: &mut Ui, dialog: &mut FileDialog) -> DialogAction {
                     }
                 });
 
+            match row_action {
+                Some(EntryRowAction::EnterDir(index)) => {
+                    dialog.enter(index);
+                }
+                Some(EntryRowAction::SelectFile(index)) => {
+                    dialog.select(index);
+                }
+                Some(EntryRowAction::ConfirmFile(index)) => {
+                    dialog.select(index);
+                    action = DialogAction::Confirm;
+                }
+                None => {}
+            }
+
             ui.separator();
+            let preview_confirm = dialog.confirm_cached();
             ui.horizontal(|ui| {
                 if ui.button(dialog.mode.confirm_label()).clicked() {
                     action = DialogAction::Confirm;
@@ -364,7 +444,7 @@ pub fn show(ui: &mut Ui, dialog: &mut FileDialog) -> DialogAction {
                 if ui.button("취소").clicked() {
                     action = DialogAction::Cancel;
                 }
-                if let Some(path) = dialog.confirm() {
+                if let Some(path) = preview_confirm {
                     ui.weak(format!("선택: {}", path.display()));
                 }
             });
@@ -390,7 +470,8 @@ fn list_dir(dir: &Path, mode: DialogMode, show_all: bool) -> Result<Vec<FileEntr
         let Ok(file_type) = item.file_type() else {
             continue;
         };
-        let is_dir = file_type.is_dir();
+        let is_dir = file_type.is_dir()
+            || (file_type.is_symlink() && std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()));
         let name = item.file_name().to_string_lossy().into_owned();
         if name.is_empty() {
             continue;
@@ -574,5 +655,52 @@ mod tests {
         assert_eq!(dialog.confirm(), None, "선택이 없으면 확정하지 않는다");
         dialog.close();
         assert!(!dialog.is_open());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_directory_is_listed_as_directory() {
+        let root = tree("symlink-dir");
+        let real = root.join("real_dir");
+        std::fs::create_dir_all(&real).expect("실제 폴더");
+        let link = root.join("link_dir");
+        std::os::unix::fs::symlink(&real, &link).expect("심볼릭 링크");
+
+        let mut dialog = FileDialog::new();
+        dialog.open(DialogMode::OpenFolder, &root);
+        assert!(
+            dialog
+                .entries()
+                .iter()
+                .any(|entry| entry.name == "link_dir" && entry.is_dir),
+            "심볼릭 링크 디렉터리가 목록에 없다: {:?}",
+            dialog.entries()
+        );
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn folder_mode_confirm_honors_typed_path() {
+        let root = tree("folder-typed");
+        let a = root.join("a");
+        let b = root.join("b");
+        std::fs::create_dir_all(&a).expect("a");
+        std::fs::create_dir_all(&b).expect("b");
+
+        let mut dialog = FileDialog::new();
+        dialog.open(DialogMode::OpenFolder, &a);
+        *dialog.typed_path() = b.display().to_string();
+        assert_eq!(dialog.confirm(), Some(b));
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn single_component_relative_path_uses_non_empty_dir() {
+        let mut dialog = FileDialog::new();
+        dialog.open(DialogMode::OpenFile, std::path::Path::new("Cargo.toml"));
+        assert!(!dialog.dir().as_os_str().is_empty());
+        assert!(dialog.dir().is_dir());
     }
 }
