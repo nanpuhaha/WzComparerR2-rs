@@ -76,7 +76,7 @@ impl Recipe {
     /// 노드에서 레시피를 만든다(원본 `Recipe.CreateFromNode`).
     #[must_use]
     pub fn from_node(node: &WzNode) -> Option<Self> {
-        let recipe_id = node.name.parse().ok()?;
+        let recipe_id = node.name.trim().parse().ok()?;
         let mut recipe = Self {
             recipe_id,
             ..Self::default()
