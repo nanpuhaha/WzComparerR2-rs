@@ -19,6 +19,31 @@ pub fn read_int(node: &WzNode) -> Option<i32> {
     }
 }
 
+/// 정수(숫자 문자열도 읽는다) — 원본 `GetValueEx<int>`.
+///
+/// 원본 `Wz_Node.GetValue<T>`는 `value is T`가 아니면 `ObjectConverter.TryParse`로
+/// **문자열을 숫자로 바꾼다**. 실제 `Map`의 `life/<n>/id`는 문자열(`"1541067"`)이라
+/// 이 규칙이 없으면 등장 몹·NPC 목록이 통째로 빈다. Slice 3 이전 모델(`read_int`)은
+/// 동작을 바꾸지 않도록 그대로 두고, CHR-06 모델들이 이 함수를 쓴다.
+#[must_use]
+pub fn read_int_ex(node: &WzNode) -> Option<i32> {
+    read_int(node).or_else(|| match &node.value {
+        WzValue::String(text) => text.trim().parse().ok(),
+        WzValue::Float(value) => Some(*value as i32),
+        WzValue::Double(value) => Some(*value as i32),
+        _ => None,
+    })
+}
+
+/// 실수(숫자 문자열도 읽는다) — 원본 `GetValueEx<float>`.
+#[must_use]
+pub fn read_f64_ex(node: &WzNode) -> Option<f64> {
+    read_f64(node).or_else(|| match &node.value {
+        WzValue::String(text) => text.trim().parse().ok(),
+        _ => None,
+    })
+}
+
 /// 64비트 정수(`maxHP`처럼 int 범위를 넘는 값).
 #[must_use]
 pub fn read_i64(node: &WzNode) -> Option<i64> {

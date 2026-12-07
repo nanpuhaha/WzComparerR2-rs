@@ -904,7 +904,7 @@ impl GearPropType {
             "reducecooltime" => Some(Self::ReduceCooltime),
             "inccriticaldamagemax" => Some(Self::IncCriticaldamageMax),
             "inccriticaldamagemin" => Some(Self::IncCriticaldamageMin),
-            "@sealed" => Some(Self::Sealed),
+            "@sealed" | "sealed" => Some(Self::Sealed),
             "incstrlv" => Some(Self::IncStRlv),
             "incdexlv" => Some(Self::IncDeXlv),
             "incintlv" => Some(Self::IncInTlv),
