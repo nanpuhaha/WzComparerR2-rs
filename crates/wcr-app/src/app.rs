@@ -419,8 +419,12 @@ impl WcrApp {
 
         // 사운드 재생 위치는 벽시계가 아니라 프레임 시간으로 흐른다(테스트에서 제어 가능).
         let delta = ui.input(|input| input.stable_dt);
-        self.state
-            .tick_audio(Duration::from_secs_f32(delta.clamp(0.0, 0.25)));
+        let safe_delta = if delta.is_finite() {
+            delta.clamp(0.0, 0.25)
+        } else {
+            0.0
+        };
+        self.state.tick_audio(Duration::from_secs_f32(safe_delta));
 
         // 창 크기도 기억한다(저장은 종료·설정 변경 시).
         if let Some(rect) = ui.ctx().input(|input| input.viewport().inner_rect) {

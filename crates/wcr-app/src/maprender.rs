@@ -2088,18 +2088,7 @@ impl crate::state::AppState {
         if world.is_empty() {
             return Err("맵 경계가 비어 있다".to_owned());
         }
-        let world_w = world.width().max(1) as u64;
-        let world_h = world.height().max(1) as u64;
-        let (out_w, out_h, zoom) = if world_w.saturating_mul(world_h) > CAPTURE_MAX_PIXELS {
-            let scale = (CAPTURE_MAX_PIXELS as f64 / (world_w * world_h) as f64).sqrt();
-            (
-                ((world_w as f64 * scale).floor() as u64).max(1) as u32,
-                ((world_h as f64 * scale).floor() as u64).max(1) as u32,
-                scale as f32,
-            )
-        } else {
-            (world_w as u32, world_h as u32, 1.0)
-        };
+        let (out_w, out_h, zoom) = full_capture_layout(world);
         let mut options = self.maprender.options.clone();
         options.life_poses = self.maprender.life_poses();
         options.previews = self.maprender.preview_placements();
@@ -2121,27 +2110,35 @@ impl crate::state::AppState {
             b: 0,
             a: 255,
         };
-        let mut image = RasterImage::new(out_w, out_h);
         // 축소 캡처는 한 번에 그린다(블록 카메라의 월드 범위가 겹치면 안 된다).
         let (blocks_x, blocks_y) = if zoom < 1.0 {
             (1, 1)
         } else {
             (out_w.div_ceil(CAPTURE_BLOCK), out_h.div_ceil(CAPTURE_BLOCK))
         };
+        if blocks_x == 1 && blocks_y == 1 {
+            let center = (
+                world.left as f32 + (out_w as f32 / 2.0) / zoom,
+                world.top as f32 + (out_h as f32 / 2.0) / zoom,
+            );
+            let mut camera = MapCamera::new(center, zoom, out_w, out_h, world);
+            camera.set_clamp(false);
+            let mut resolver = Resolver {
+                document: self.document.as_ref(),
+                cache: &mut self.maprender.cache,
+                base_image: self.maprender.base_image.clone(),
+            };
+            let (block_image, _) = render_map(data, &camera, &mut resolver, &options);
+            return Ok((block_image.into_pixels(), out_w, out_h));
+        }
+
+        let mut image = RasterImage::new(out_w, out_h);
         for by in 0..blocks_y {
             for bx in 0..blocks_x {
                 let left = bx * CAPTURE_BLOCK;
                 let top = by * CAPTURE_BLOCK;
-                let width = if blocks_x == 1 {
-                    out_w
-                } else {
-                    (out_w - left).min(CAPTURE_BLOCK)
-                };
-                let height = if blocks_y == 1 {
-                    out_h
-                } else {
-                    (out_h - top).min(CAPTURE_BLOCK)
-                };
+                let width = (out_w - left).min(CAPTURE_BLOCK);
+                let height = (out_h - top).min(CAPTURE_BLOCK);
                 // 블록의 **월드** 중심. `left`/`width`는 출력 픽셀이라, 축소 캡처(`zoom < 1.0`)에서는
                 // 그대로 더하면 월드 중심이 아니라 축소된 화면의 절반이 된다(오른쪽·아래가 잘리고
                 // 왼쪽·위에 검은 여백이 생긴다). 화면 픽셀을 배율로 나눠 월드로 환산한다
@@ -2161,7 +2158,7 @@ impl crate::state::AppState {
                 image.copy_from(&block_image, left as i32, top as i32);
             }
         }
-        Ok((image.pixels().to_vec(), out_w, out_h))
+        Ok((image.into_pixels(), out_w, out_h))
     }
 
     fn map_full_png_name(&self) -> String {
@@ -2376,4 +2373,51 @@ mod tests {
         assert_eq!(describe_map(100_000_005, &names, &areas), " (헤네시스)");
         assert_eq!(describe_map(200_000_000, &names, &areas), "");
     }
+
+    #[test]
+    fn extreme_aspect_full_capture_never_exceeds_pixel_budget() {
+        let wide = wcr_core::map::MapRect::new(0, 0, 2_000_000_000, 1);
+        let (w, h, zoom) = super::full_capture_layout(wide);
+        assert!(u64::from(w) * u64::from(h) <= super::CAPTURE_MAX_PIXELS);
+        assert_eq!(h, 1);
+        assert_eq!(w as u64, super::CAPTURE_MAX_PIXELS);
+        assert!(zoom > 0.0 && zoom < 0.02);
+
+        let tall = wcr_core::map::MapRect::new(0, 0, 1, 2_000_000_000);
+        let (w, h, zoom) = super::full_capture_layout(tall);
+        assert!(u64::from(w) * u64::from(h) <= super::CAPTURE_MAX_PIXELS);
+        assert_eq!(w, 1);
+        assert_eq!(h as u64, super::CAPTURE_MAX_PIXELS);
+        assert!(zoom > 0.0 && zoom < 0.02);
+    }
+}
+
+/// 전체 맵 캡처의 출력 치수 `(width, height, zoom)`을 픽셀 예산 안에서 고른다.
+fn full_capture_layout(world: wcr_core::map::MapRect) -> (u32, u32, f32) {
+    let world_w = world.width().max(1) as u64;
+    let world_h = world.height().max(1) as u64;
+    let total = world_w.saturating_mul(world_h);
+    let (mut out_w, mut out_h, mut zoom) = if total > CAPTURE_MAX_PIXELS {
+        let scale = (CAPTURE_MAX_PIXELS as f64 / (world_w as f64 * world_h as f64)).sqrt();
+        (
+            ((world_w as f64 * scale).floor() as u64).max(1),
+            ((world_h as f64 * scale).floor() as u64).max(1),
+            scale,
+        )
+    } else {
+        (world_w, world_h, 1.0_f64)
+    };
+    if out_w.saturating_mul(out_h) > CAPTURE_MAX_PIXELS {
+        if out_w >= out_h {
+            out_w = (CAPTURE_MAX_PIXELS / out_h).max(1);
+            zoom = out_w as f64 / world_w as f64;
+        } else {
+            out_h = (CAPTURE_MAX_PIXELS / out_w).max(1);
+            zoom = out_h as f64 / world_h as f64;
+        }
+    }
+    let out_w = u32::try_from(out_w.min(u64::from(u32::MAX))).unwrap_or(u32::MAX);
+    let out_h = u32::try_from(out_h.min(u64::from(u32::MAX))).unwrap_or(u32::MAX);
+    let zoom = (zoom as f32).max(f32::MIN_POSITIVE);
+    (out_w, out_h, zoom)
 }
