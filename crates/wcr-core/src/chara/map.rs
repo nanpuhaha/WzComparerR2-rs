@@ -24,7 +24,7 @@
 
 use wcr_wz::{WzNode, WzValue};
 
-use crate::chara::link::{NodeLookup, NoLookup, child_int, child_string, lookup};
+use crate::chara::link::{NoLookup, NodeLookup, child_int, child_string, lookup};
 use crate::chara::value::{read_int_ex as read_int, read_string, read_vector};
 
 /// 미니맵 아이콘 하나(원본 `Map.MiniMapIcon`).
@@ -127,9 +127,12 @@ impl Map {
         }
 
         // 연결 맵: `Map/Map/Map<구역>/<ID>.img`.
-        let linked = map
-            .link
-            .and_then(|link| lookup(find, &format!("Map/Map/Map{}/{link:09}.img", link / 100_000_000)));
+        let linked = map.link.and_then(|link| {
+            lookup(
+                find,
+                &format!("Map/Map/Map{}/{link:09}.img", link / 100_000_000),
+            )
+        });
         let linked = linked.unwrap_or(node);
 
         if let Some(mini) = linked.find("miniMap") {
@@ -258,11 +261,8 @@ impl Map {
                 if let Some(start) = cluster.find("start")
                     && let Some((x, y)) = read_vector(start)
                 {
-                    map.minimap_illuminant_clusters.push(MiniMapIcon {
-                        x,
-                        y,
-                        kind: 0,
-                    });
+                    map.minimap_illuminant_clusters
+                        .push(MiniMapIcon { x, y, kind: 0 });
                 }
             }
         }
@@ -360,10 +360,7 @@ mod tests {
 
         let mut clusters = WzNode::directory("illuminantCluster");
         let mut cluster = WzNode::directory("0");
-        cluster.push(WzNode::new(
-            "start",
-            WzValue::Vector { x: 11, y: 12 },
-        ));
+        cluster.push(WzNode::new("start", WzValue::Vector { x: 11, y: 12 }));
         clusters.push(cluster);
         node.push(clusters);
         node
@@ -375,10 +372,7 @@ mod tests {
         let mut npc_info = WzNode::directory("info");
         npc_info.push(WzNode::int("shop", 1));
         let bag = Bag {
-            nodes: BTreeMap::from([(
-                "Npc/1000000.img/info".to_owned(),
-                &npc_info,
-            )]),
+            nodes: BTreeMap::from([("Npc/1000000.img/info".to_owned(), &npc_info)]),
         };
         let map = Map::from_node_with(&node, &bag).expect("map");
         assert_eq!(map.map_id, 100_000_000);
@@ -399,7 +393,11 @@ mod tests {
             }
         );
         assert_eq!(map.minimap_mobs[0].y, -3, "나는 몹이 아니면 cy");
-        assert_eq!(map.minimap_portals.len(), 2, "shownAtMinimap=0인 pt8은 뺀다");
+        assert_eq!(
+            map.minimap_portals.len(),
+            2,
+            "shownAtMinimap=0인 pt8은 뺀다"
+        );
         assert_eq!(map.minimap_portals[0].kind, 1);
         assert_eq!(map.minimap_portals[1].kind, 2);
         assert_eq!(map.minimap_illuminant_clusters[0].x, 11);
@@ -416,13 +414,14 @@ mod tests {
         npcs.push(WzNode::int("0", 1_000_003));
         object_info.push(npcs);
         let bag = Bag {
-            nodes: BTreeMap::from([(
-                "Etc/MapObjectInfo.img/100000000".to_owned(),
-                &object_info,
-            )]),
+            nodes: BTreeMap::from([("Etc/MapObjectInfo.img/100000000".to_owned(), &object_info)]),
         };
         let map = Map::from_node_with(&node, &bag).expect("map");
-        assert_eq!(map.mobs, vec![100_200, 100_300], "life의 몹은 더하지 않는다");
+        assert_eq!(
+            map.mobs,
+            vec![100_200, 100_300],
+            "life의 몹은 더하지 않는다"
+        );
         assert_eq!(map.npcs, vec![1_000_003]);
         // 아이콘은 life에서 그대로 만든다.
         assert_eq!(map.minimap_npcs.len(), 1);
@@ -441,10 +440,7 @@ mod tests {
         info.push(WzNode::int("link", 100_000_001));
         node.push(info);
         let bag = Bag {
-            nodes: BTreeMap::from([(
-                "Map/Map/Map1/100000001.img".to_owned(),
-                &linked,
-            )]),
+            nodes: BTreeMap::from([("Map/Map/Map1/100000001.img".to_owned(), &linked)]),
         };
         let map = Map::from_node_with(&node, &bag).expect("map");
         assert_eq!(map.map_id, 100_000_002);

@@ -3486,6 +3486,173 @@ static SLICE4_BACKGROUND_PIXELS: [u8; 200 * 120 * 4] = [120; 200 * 120 * 4];
 static SLICE4_SPINE_PIXELS: [u8; 32 * 16 * 4] = [180; 32 * 16 * 4];
 static SLICE4_WORLDMAP_PIXELS: [u8; 64 * 48 * 4] = [90; 64 * 48 * 4];
 
+/// CHR-06 모프 WZ — `Morph/0001.img`(`info` + `stand/0` 그림).
+#[must_use]
+pub fn sample_morph_wz_bytes() -> Vec<u8> {
+    let image = build_morph_image();
+    let entries = vec![Spec::Image {
+        name: "0001.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_morph_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("speed", ImgValue::Int(80)),
+                ("jump", ImgValue::Int(100)),
+                ("noCancelDamage", ImgValue::Int(1)),
+            ]),
+        ),
+        (
+            "stand",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Canvas {
+                    width: 2,
+                    height: 2,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &ITEM_ICON_PIXELS,
+                },
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
+/// CHR-06 리액터 WZ — `Reactor/1000.img`(`info/viewName`·`action`·클립 `0`).
+#[must_use]
+pub fn sample_reactor_wz_bytes() -> Vec<u8> {
+    let image = build_reactor_image();
+    let entries = vec![Spec::Image {
+        name: "1000.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_reactor_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![("viewName", ImgValue::String("나무 상자"))]),
+        ),
+        ("action", ImgValue::String("hit")),
+        (
+            "0",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Canvas {
+                    width: 2,
+                    height: 2,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels: &ITEM_ICON_PIXELS,
+                },
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
+/// CHR-06 업적 WZ — `AchievementData/1234.img`(`info`·`mission`).
+#[must_use]
+pub fn sample_achievement_wz_bytes() -> Vec<u8> {
+    let image = build_achievement_image();
+    let entries = vec![Spec::Image {
+        name: "1234.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_achievement_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "info",
+            ImgValue::Object(vec![
+                ("score", ImgValue::Int(30)),
+                ("mainCategory", ImgValue::String("growth")),
+                (
+                    "uiType",
+                    ImgValue::Object(vec![("uiForm", ImgValue::String("all"))]),
+                ),
+            ]),
+        ),
+        (
+            "mission",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![("name", ImgValue::String("레벨 200 달성"))]),
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
+/// CHR-06 퀘스트 WZ — `QuestData/1000.img`(`QuestInfo`·`Check/0`·`Act/1`).
+#[must_use]
+pub fn sample_quest_data_wz_bytes() -> Vec<u8> {
+    let image = build_quest_image();
+    let entries = vec![Spec::Image {
+        name: "1000.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+fn build_quest_image() -> Vec<u8> {
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "QuestInfo",
+            ImgValue::Object(vec![
+                ("name", ImgValue::String("첫 퀘스트")),
+                ("0", ImgValue::String("세라를 만나자")),
+                ("summary", ImgValue::String("요약")),
+            ]),
+        ),
+        (
+            "Check",
+            ImgValue::Object(vec![(
+                "0",
+                ImgValue::Object(vec![
+                    ("npc", ImgValue::Int(2_000_000)),
+                    ("lvmin", ImgValue::Int(10)),
+                ]),
+            )]),
+        ),
+        (
+            "Act",
+            ImgValue::Object(vec![(
+                "1",
+                ImgValue::Object(vec![
+                    ("exp", ImgValue::Int(500)),
+                    ("money", ImgValue::Int(1000)),
+                ]),
+            )]),
+        ),
+    ]);
+    builder.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MS_FILE_NAME, WZ_FILE_NAME, sample_ms_bytes, sample_wz_bytes};

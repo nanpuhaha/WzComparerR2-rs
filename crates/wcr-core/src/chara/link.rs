@@ -169,11 +169,10 @@ mod tests {
             path_segments(r"Map\Map\Map1\100000000.img"),
             vec!["Map", "Map", "Map1", "100000000.img"]
         );
-        assert_eq!(path_segments("Npc/0100000.img//info"), vec![
-            "Npc",
-            "0100000.img",
-            "info"
-        ]);
+        assert_eq!(
+            path_segments("Npc/0100000.img//info"),
+            vec!["Npc", "0100000.img", "info"]
+        );
     }
 
     #[test]

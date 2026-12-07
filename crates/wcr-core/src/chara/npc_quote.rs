@@ -210,20 +210,24 @@ mod tests {
             name: "상인".to_owned(),
             ..StringResult::default()
         };
-        npc.extra.insert("n0".to_owned(), "#p1000000#의 가게".to_owned());
+        npc.extra
+            .insert("n0".to_owned(), "#p1000000#의 가게".to_owned());
         npc.extra
             .insert("f0".to_owned(), "#b안녕#k #n반가워".to_owned());
         linker.insert(StringTable::Npc, 100, npc);
-        linker.insert(StringTable::Npc, 1_000_000, StringResult {
-            name: "상인".to_owned(),
-            ..StringResult::default()
-        });
+        linker.insert(
+            StringTable::Npc,
+            1_000_000,
+            StringResult {
+                name: "상인".to_owned(),
+                ..StringResult::default()
+            },
+        );
         let mut map = StringResult {
             name: "헤네시스 : 마을".to_owned(),
             ..StringResult::default()
         };
-        map.extra
-            .insert("mapName".to_owned(), "마을".to_owned());
+        map.extra.insert("mapName".to_owned(), "마을".to_owned());
         linker.insert(StringTable::Map, 100_000_000, map);
         linker
     }
@@ -231,7 +235,10 @@ mod tests {
     #[test]
     fn quotes_are_collected_by_letter() {
         let quote = NpcQuote::from_linker(100, &linker()).expect("quote");
-        assert_eq!(quote.n_quote.get(&0).map(String::as_str), Some("상인의 가게"));
+        assert_eq!(
+            quote.n_quote.get(&0).map(String::as_str),
+            Some("상인의 가게")
+        );
         assert_eq!(
             quote.f_quote.get(&0).map(String::as_str),
             Some("안녕  반가워"),

@@ -68,7 +68,17 @@ pub const fn compare_kind(kind: CharaSimKind) -> Option<CharaKind> {
         CharaSimKind::Skill => Some(CharaKind::Skill),
         CharaSimKind::Mob => Some(CharaKind::Mob),
         CharaSimKind::Npc => Some(CharaKind::Npc),
-        CharaSimKind::SetItem => None,
+        CharaSimKind::SetItem
+        | CharaSimKind::Achievement
+        | CharaSimKind::Quest
+        | CharaSimKind::Map
+        | CharaSimKind::Reactor
+        | CharaSimKind::Morph
+        | CharaSimKind::Recipe
+        | CharaSimKind::Familiar
+        | CharaSimKind::CashPackage
+        | CharaSimKind::DamageSkin
+        | CharaSimKind::ExclusiveEquip => None,
     }
 }
 
@@ -115,7 +125,17 @@ pub fn snapshot(
         CharaSimKind::Skill => charsim.linker.skill_text(id).map(|text| text.name.clone()),
         CharaSimKind::Mob => charsim.linker.mob(id).map(|entry| entry.name.clone()),
         CharaSimKind::Npc => charsim.linker.npc(id).map(|entry| entry.name.clone()),
-        CharaSimKind::SetItem => None,
+        CharaSimKind::SetItem
+        | CharaSimKind::Achievement
+        | CharaSimKind::Quest
+        | CharaSimKind::Map
+        | CharaSimKind::Reactor
+        | CharaSimKind::Morph
+        | CharaSimKind::Recipe
+        | CharaSimKind::Familiar
+        | CharaSimKind::CashPackage
+        | CharaSimKind::DamageSkin
+        | CharaSimKind::ExclusiveEquip => None,
     }
     .unwrap_or_else(|| id.to_string());
 
@@ -138,6 +158,18 @@ pub fn snapshot(
         CharaSimKind::Mob => SnapshotModel::Mob(Mob::from_node(id, root)),
         CharaSimKind::Npc => SnapshotModel::Npc(Npc::from_node(id, root)),
         CharaSimKind::SetItem => return Err("세트는 비교할 수 없다".to_owned()),
+        CharaSimKind::Achievement
+        | CharaSimKind::Quest
+        | CharaSimKind::Map
+        | CharaSimKind::Reactor
+        | CharaSimKind::Morph
+        | CharaSimKind::Recipe
+        | CharaSimKind::Familiar
+        | CharaSimKind::CashPackage
+        | CharaSimKind::DamageSkin
+        | CharaSimKind::ExclusiveEquip => {
+            return Err(format!("{}는 아직 비교할 수 없다", kind.label()));
+        }
     };
 
     let compare = compare_kind(kind).ok_or_else(|| "세트는 비교할 수 없다".to_owned())?;

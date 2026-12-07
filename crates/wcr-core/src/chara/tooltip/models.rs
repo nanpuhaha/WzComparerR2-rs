@@ -154,7 +154,11 @@ pub fn quest_card(quest: &Quest, linker: &StringLinker) -> TooltipCard {
     if !quest.check1_items.is_empty() {
         section(&mut card, "[수집]");
         for (key, item) in quest.check1_items.iter().take(8) {
-            let kind = if key.starts_with("mob") { "몹" } else { "아이템" };
+            let kind = if key.starts_with("mob") {
+                "몹"
+            } else {
+                "아이템"
+            };
             let name = if kind == "몹" {
                 mob_name(linker, item.id)
             } else {
@@ -279,11 +283,7 @@ pub fn morph_card(morph: &Morph) -> TooltipCard {
 #[must_use]
 pub fn recipe_card(recipe: &Recipe, linker: &StringLinker) -> TooltipCard {
     let mut card = TooltipCard::new();
-    title(
-        &mut card,
-        format!("레시피 {}", recipe.recipe_id),
-        "",
-    );
+    title(&mut card, format!("레시피 {}", recipe.recipe_id), "");
     if let Some(target) = recipe.target_items.first() {
         line(
             &mut card,
@@ -328,7 +328,10 @@ pub fn familiar_card(familiar: &Familiar, linker: &StringLinker) -> TooltipCard 
         .get(StringTable::FamiliarSkill, familiar.skill_id)
         .map_or_else(String::new, |entry| entry.name.clone());
     title(&mut card, name, &format!("패밀리어 {}", familiar.id));
-    line(&mut card, format!("몹 {}", mob_name(linker, familiar.mob_id)));
+    line(
+        &mut card,
+        format!("몹 {}", mob_name(linker, familiar.mob_id)),
+    );
     line(
         &mut card,
         format!(
@@ -424,22 +427,38 @@ mod tests {
 
     fn linker() -> StringLinker {
         let mut linker = StringLinker::new();
-        linker.insert(StringTable::Achievement, 1, StringResult {
-            name: "첫 업적".to_owned(),
-            ..StringResult::default()
-        });
-        linker.insert(StringTable::Quest, 2, StringResult {
-            name: "첫 퀘스트".to_owned(),
-            ..StringResult::default()
-        });
-        linker.insert(StringTable::Map, 100_000_000, StringResult {
-            name: "마을".to_owned(),
-            ..StringResult::default()
-        });
-        linker.insert(StringTable::Mob, 100_100, StringResult {
-            name: "달팽이".to_owned(),
-            ..StringResult::default()
-        });
+        linker.insert(
+            StringTable::Achievement,
+            1,
+            StringResult {
+                name: "첫 업적".to_owned(),
+                ..StringResult::default()
+            },
+        );
+        linker.insert(
+            StringTable::Quest,
+            2,
+            StringResult {
+                name: "첫 퀘스트".to_owned(),
+                ..StringResult::default()
+            },
+        );
+        linker.insert(
+            StringTable::Map,
+            100_000_000,
+            StringResult {
+                name: "마을".to_owned(),
+                ..StringResult::default()
+            },
+        );
+        linker.insert(
+            StringTable::Mob,
+            100_100,
+            StringResult {
+                name: "달팽이".to_owned(),
+                ..StringResult::default()
+            },
+        );
         linker
     }
 
@@ -502,6 +521,10 @@ mod tests {
     #[test]
     fn damageskin_card_shows_counts() {
         let skin = DamageSkin::from_node(&WzNode::directory("7")).expect("skin");
-        assert!(damageskin_card(&skin).plain_text().contains("데미지 스킨 7"));
+        assert!(
+            damageskin_card(&skin)
+                .plain_text()
+                .contains("데미지 스킨 7")
+        );
     }
 }

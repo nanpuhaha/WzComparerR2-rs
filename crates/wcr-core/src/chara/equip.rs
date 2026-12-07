@@ -134,8 +134,14 @@ mod tests {
 
     #[test]
     fn alien_stone_grades_are_bounded() {
-        assert_eq!(AlienStoneGrade::from_value(0), Some(AlienStoneGrade::Normal));
-        assert_eq!(AlienStoneGrade::from_value(4), Some(AlienStoneGrade::Legendary));
+        assert_eq!(
+            AlienStoneGrade::from_value(0),
+            Some(AlienStoneGrade::Normal)
+        );
+        assert_eq!(
+            AlienStoneGrade::from_value(4),
+            Some(AlienStoneGrade::Legendary)
+        );
         assert_eq!(AlienStoneGrade::from_value(5), None);
         assert_eq!(AlienStoneGrade::from_value(-1), None);
     }

@@ -98,8 +98,7 @@ impl Familiar {
                     "range" => familiar.range = read_int(prop).unwrap_or(0),
                     "skill" => {
                         familiar.skill_id = child_int(Some(prop), "id", 0);
-                        familiar.skill_effect_after =
-                            child_int(Some(prop), "effectAfter", 0);
+                        familiar.skill_effect_after = child_int(Some(prop), "effectAfter", 0);
                     }
                     "portrait" => {
                         familiar.cover_size = canvas_size(Some(prop));

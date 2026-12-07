@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use wcr_wz::{WzNode, WzValue};
 
-use crate::chara::link::{NodeLookup, NoLookup, child_string, lookup};
+use crate::chara::link::{NoLookup, NodeLookup, child_string, lookup};
 use crate::chara::value::read_int_ex as read_int;
 
 /// 리액터 하나(원본 `Reactor`).
@@ -82,8 +82,8 @@ impl Reactor {
                 link = Some(link_id);
                 if visited.insert(reactor_id) {
                     let path = format!("Reactor/{link_id}.img");
-                    if let Some(linked) = lookup(find, &path)
-                        .and_then(|linked| Self::inner(linked, find, visited))
+                    if let Some(linked) =
+                        lookup(find, &path).and_then(|linked| Self::inner(linked, find, visited))
                     {
                         reactor = linked;
                     }

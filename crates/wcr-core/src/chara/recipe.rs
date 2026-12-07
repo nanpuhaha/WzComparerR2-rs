@@ -117,9 +117,7 @@ impl Recipe {
     /// 첫 target 아이템 ID(원본 `MainTargetItemID`).
     #[must_use]
     pub fn main_target_item_id(&self) -> i32 {
-        self.target_items
-            .first()
-            .map_or(0, |item| item.item_id)
+        self.target_items.first().map_or(0, |item| item.item_id)
     }
 }
 

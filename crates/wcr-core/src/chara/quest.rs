@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 use wcr_wz::WzNode;
 
-use crate::chara::link::{NodeLookup, NoLookup, child_int, child_string, lookup};
+use crate::chara::link::{NoLookup, NodeLookup, child_int, child_string, lookup};
 use crate::chara::npc::Npc;
 use crate::chara::value::{read_int_ex as read_int, read_string};
 
@@ -181,10 +181,7 @@ impl QuestReward {
                         .filter(|id| *id > 0)
                         .collect()
                 });
-                reward.sps.push(SpJob {
-                    sp: sp_value,
-                    jobs,
-                });
+                reward.sps.push(SpJob { sp: sp_value, jobs });
             }
         }
         reward
@@ -268,16 +265,18 @@ impl Quest {
     #[must_use]
     pub fn from_node_with<L: NodeLookup + ?Sized>(node: &WzNode, find: &L) -> Option<Self> {
         let id = Self::id_from_name(&node.name)?;
-        Some(Self::read(id, Some(node), node.find("QuestInfo"), false, find))
+        Some(Self::read(
+            id,
+            Some(node),
+            node.find("QuestInfo"),
+            false,
+            find,
+        ))
     }
 
     /// `Quest/QuestInfo.img/<ID>` 항목에서 만든다(원본 `fromInfoNode` 경로).
     #[must_use]
-    pub fn from_info_node<L: NodeLookup + ?Sized>(
-        id: i32,
-        node: &WzNode,
-        find: &L,
-    ) -> Self {
+    pub fn from_info_node<L: NodeLookup + ?Sized>(id: i32, node: &WzNode, find: &L) -> Self {
         Self::read(id, None, Some(node), true, find)
     }
 
@@ -338,7 +337,8 @@ impl Quest {
                     "npc" => {
                         let npc_id = read_int(prop).unwrap_or(0);
                         let path = format!("Npc/{npc_id:07}.img");
-                        quest.check0_npc = lookup(find, &path).map(|node| Npc::from_node(npc_id, node));
+                        quest.check0_npc =
+                            lookup(find, &path).map(|node| Npc::from_node(npc_id, node));
                     }
                     "lvmin" => quest.lv_min = read_int(prop).unwrap_or(0),
                     "lvmax" => quest.lv_max = read_int(prop).unwrap_or(0),
@@ -371,10 +371,7 @@ impl Quest {
                             let variable =
                                 child_string(Some(entry), "exVariable").unwrap_or_default();
                             let cond = child_int(Some(entry), "cond", 0);
-                            quest
-                                .check1_infoex
-                                .entry(variable)
-                                .or_insert(cond > 0);
+                            quest.check1_infoex.entry(variable).or_insert(cond > 0);
                         }
                     }
                     _ => {}
@@ -555,7 +552,10 @@ mod tests {
         assert_eq!(quest.act1_reward.exp, 300);
         assert_eq!(quest.act1_reward.meso, 200);
         assert_eq!(quest.act1_reward.pop, 3);
-        assert_eq!(quest.act1_reward.attr_exps, vec![("charismaEXP".to_owned(), 10)]);
+        assert_eq!(
+            quest.act1_reward.attr_exps,
+            vec![("charismaEXP".to_owned(), 10)]
+        );
         assert_eq!(quest.act1_reward.total_prob(), 50);
         assert_eq!(quest.act1_reward.sps[0].sp, 2);
         assert_eq!(quest.act1_reward.sps[0].jobs, vec![100]);

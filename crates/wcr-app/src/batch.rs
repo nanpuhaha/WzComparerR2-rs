@@ -512,6 +512,16 @@ const fn kind_folder(kind: CharaSimKind) -> &'static str {
         CharaSimKind::Mob => "mob",
         CharaSimKind::Npc => "npc",
         CharaSimKind::SetItem => "setitem",
+        CharaSimKind::Achievement => "achievement",
+        CharaSimKind::Quest => "quest",
+        CharaSimKind::Map => "map",
+        CharaSimKind::Reactor => "reactor",
+        CharaSimKind::Morph => "morph",
+        CharaSimKind::Recipe => "recipe",
+        CharaSimKind::Familiar => "familiar",
+        CharaSimKind::CashPackage => "cashpackage",
+        CharaSimKind::DamageSkin => "damageskin",
+        CharaSimKind::ExclusiveEquip => "exclusive-equip",
     }
 }
 

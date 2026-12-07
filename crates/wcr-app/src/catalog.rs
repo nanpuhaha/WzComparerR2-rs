@@ -178,6 +178,16 @@ const fn preferred_folder(kind: CharaSimKind) -> Option<&'static str> {
         CharaSimKind::Mob => Some("Mob"),
         CharaSimKind::Npc => Some("Npc"),
         CharaSimKind::SetItem => Some("Etc"),
+        CharaSimKind::Achievement => Some("Etc"),
+        CharaSimKind::Quest => Some("QuestData"),
+        CharaSimKind::Map => Some("Map"),
+        CharaSimKind::Reactor => Some("Reactor"),
+        CharaSimKind::Morph => Some("Morph"),
+        CharaSimKind::Recipe => Some("Skill"),
+        CharaSimKind::Familiar => Some("Character"),
+        CharaSimKind::CashPackage => Some("Item"),
+        CharaSimKind::DamageSkin => Some("Etc"),
+        CharaSimKind::ExclusiveEquip => Some("Etc"),
     }
 }
 
@@ -223,6 +233,16 @@ pub fn locate(document: &Document, kind: CharaSimKind, id: i32) -> Option<NodePa
         CharaSimKind::Mob | CharaSimKind::Npc => names.push(format!("{id:07}.img")),
         // 스킬은 이미지가 모델이 아니다 — 이미지 안 `skill/<id>`가 모델이다(아래 분기).
         CharaSimKind::Skill | CharaSimKind::SetItem => {}
+        CharaSimKind::Achievement | CharaSimKind::Reactor | CharaSimKind::Familiar => {
+            names.push(format!("{id}.img"));
+        }
+        CharaSimKind::Quest => {
+            names.push(format!("{id}.img"));
+        }
+        CharaSimKind::Map => names.push(format!("{id:09}.img")),
+        CharaSimKind::Morph => names.push(format!("{id:04}.img")),
+        CharaSimKind::Recipe => names.push(format!("Recipe_{id}.img")),
+        _ => {}
     }
     for name in &names {
         if let Some(path) = find_candidate_image(&images, folder, name) {

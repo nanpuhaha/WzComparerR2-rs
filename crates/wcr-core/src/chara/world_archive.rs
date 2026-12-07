@@ -65,8 +65,14 @@ mod tests {
 
     #[test]
     fn lookups_fall_back_to_unknown() {
-        assert_eq!(WorldArchiveImageType::from_value(2), WorldArchiveImageType::Fly);
-        assert_eq!(WorldArchiveImageType::from_value(9), WorldArchiveImageType::Unknown);
+        assert_eq!(
+            WorldArchiveImageType::from_value(2),
+            WorldArchiveImageType::Fly
+        );
+        assert_eq!(
+            WorldArchiveImageType::from_value(9),
+            WorldArchiveImageType::Unknown
+        );
         assert_eq!(
             WorldArchiveImageType::from_name(" Illust "),
             WorldArchiveImageType::Illust

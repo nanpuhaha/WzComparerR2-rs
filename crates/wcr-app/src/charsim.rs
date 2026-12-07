@@ -39,7 +39,8 @@ pub mod compare;
 mod resources;
 
 pub use area::{
-    classify, classify_in_area, detect_area, find_model_root, model_name, resolve_model_root,
+    classify, classify_in_area, detect_area, detect_area_with_path, find_model_root, model_name,
+    resolve_model_root,
 };
 pub(crate) use build::build_card;
 pub use compare::{Snapshot, SnapshotModel, compare_kind, diff as compare_diff, snapshot};
@@ -53,9 +54,15 @@ pub fn area_of(document: &crate::Document, path: &crate::path::NodePath) -> Opti
     let image_name = document
         .image_ancestor(path)
         .and_then(|(image_path, _)| document.node(&image_path).map(|node| node.name.clone()));
-    detect_area(
+    let inner_path = path
+        .steps()
+        .map(|step| step.name.as_str())
+        .collect::<Vec<_>>()
+        .join("/");
+    detect_area_with_path(
         document.title(),
         root_name.as_deref(),
+        &inner_path,
         image_name.as_deref(),
     )
 }
@@ -89,6 +96,26 @@ pub enum CharaSimKind {
     Npc,
     /// 세트 아이템.
     SetItem,
+    /// 업적(`Etc/Achievement/AchievementData/<ID>.img`).
+    Achievement,
+    /// 퀘스트(`Quest/QuestData/<ID>.img`, `Quest/QuestInfo.img/<ID>`).
+    Quest,
+    /// 맵(`Map/Map/MapN/<9자리>.img`).
+    Map,
+    /// 리액터(`Reactor/<ID>.img`).
+    Reactor,
+    /// 모프(`Morph/<4자리>.img`).
+    Morph,
+    /// 레시피(`Skill/Recipe_<ID>.img/<레시피ID>`).
+    Recipe,
+    /// 패밀리어(`Character/Familiar/<ID>.img`).
+    Familiar,
+    /// 캐시 패키지(`Item/Cash/*.img/<ID>`의 `info` 없는 패키지 노드).
+    CashPackage,
+    /// 데미지 스킨(`Etc/DamageSkin.img/<ID>`, `Effect/DamageSkin.img/<ID>`).
+    DamageSkin,
+    /// 전용 장비(`Etc/ExclusiveEquip.img/<ID>`).
+    ExclusiveEquip,
 }
 
 impl CharaSimKind {
@@ -102,6 +129,16 @@ impl CharaSimKind {
             Self::Mob => "몹",
             Self::Npc => "NPC",
             Self::SetItem => "세트",
+            Self::Achievement => "업적",
+            Self::Quest => "퀘스트",
+            Self::Map => "맵",
+            Self::Reactor => "리액터",
+            Self::Morph => "모프",
+            Self::Recipe => "레시피",
+            Self::Familiar => "패밀리어",
+            Self::CashPackage => "캐시 패키지",
+            Self::DamageSkin => "데미지 스킨",
+            Self::ExclusiveEquip => "전용 장비",
         }
     }
 }

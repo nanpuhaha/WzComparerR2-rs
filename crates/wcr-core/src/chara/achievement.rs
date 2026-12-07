@@ -140,12 +140,11 @@ impl Achievement {
                     achievement.prior_condition = child_string(Some(prop), "condition");
                 }
                 "uiType" => {
-                    achievement.ui_form = child_string(Some(prop), "uiForm")
-                        .unwrap_or_else(|| "basic".to_owned());
+                    achievement.ui_form =
+                        child_string(Some(prop), "uiForm").unwrap_or_else(|| "basic".to_owned());
                 }
                 "block" => {
-                    achievement.block =
-                        read_string(prop).unwrap_or_else(|| "none".to_owned());
+                    achievement.block = read_string(prop).unwrap_or_else(|| "none".to_owned());
                 }
                 "period" => {
                     achievement.start = child_string(Some(prop), "start");
@@ -208,9 +207,8 @@ impl Achievement {
     /// `general`·`event`·`memory`는 원본처럼 소분류를 쓰지 않는다(`None`).
     #[must_use]
     pub fn sub_category_label(&self) -> Option<&str> {
-        match self.main_category.as_deref() {
-            Some("general" | "event" | "memory") => return None,
-            _ => {}
+        if let Some("general" | "event" | "memory") = self.main_category.as_deref() {
+            return None;
         }
         match self.sub_category.as_deref() {
             Some("level") => Some("레벨"),
@@ -320,10 +318,7 @@ mod tests {
         assert_eq!(achievement.difficulty, "normal");
         assert_eq!(achievement.ui_form, "all");
         assert_eq!(achievement.prior_ids, vec![1200]);
-        assert_eq!(
-            achievement.prior_condition.as_deref(),
-            Some("선행 업적")
-        );
+        assert_eq!(achievement.prior_condition.as_deref(), Some("선행 업적"));
         assert_eq!(achievement.start.as_deref(), Some("2026010100"));
         assert_eq!(achievement.end.as_deref(), Some("2026123123"));
         assert_eq!(achievement.missions, vec!["레벨 200 달성"]);

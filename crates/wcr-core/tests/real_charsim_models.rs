@@ -78,7 +78,11 @@ fn quest_models_parse_samples_without_errors() {
         return;
     };
     let names = image_names(&package.root);
-    assert!(names.len() > 100, "퀘스트 이미지가 너무 적다: {}", names.len());
+    assert!(
+        names.len() > 100,
+        "퀘스트 이미지가 너무 적다: {}",
+        names.len()
+    );
 
     for sample in ["1000.img", "10000.img", "100000.img"] {
         let image = image_of(&package, sample).unwrap_or_else(|| panic!("{sample} 없음"));
@@ -138,12 +142,17 @@ fn morph_models_parse_samples() {
         let Some(image) = image_of(&package, name) else {
             continue;
         };
-        let morph = Morph::from_node(&image.root)
-            .unwrap_or_else(|| panic!("{name}를 모프로 읽지 못했다"));
+        let morph =
+            Morph::from_node(&image.root).unwrap_or_else(|| panic!("{name}를 모프로 읽지 못했다"));
         println!(
             "{name}: id={} speed={} jump={} swim={} fs={} default={:?} size={:?}",
-            morph.id, morph.speed, morph.jump, morph.swim, morph.fs,
-            morph.default_action, morph.default_size
+            morph.id,
+            morph.speed,
+            morph.jump,
+            morph.swim,
+            morph.fs,
+            morph.default_action,
+            morph.default_size
         );
         assert!(morph.default_action.is_some(), "{name}: 기본 그림이 없다");
         parsed += 1;
@@ -218,8 +227,8 @@ fn gear_growth_and_max_star_on_real_gear() {
         let Some(id) = Gear::id_from_name(name) else {
             continue;
         };
-        let gear = Gear::from_node(id, &image.root)
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let gear =
+            Gear::from_node(id, &image.root).unwrap_or_else(|error| panic!("{name}: {error}"));
         let req = gear.value(wcr_core::chara::GearPropType::ReqLevel);
         let star = gear.max_star();
         // 원본 표: 138 이상은 30(슈페리어 15), 그 아래는 표의 값.
@@ -231,7 +240,15 @@ fn gear_growth_and_max_star_on_real_gear() {
             );
         }
         if req >= 138 && gear.has_tuc && !gear.is_cash() {
-            assert_eq!(star, if gear.flag(wcr_core::chara::GearPropType::SuperiorEqp) { 15 } else { 30 }, "{name}");
+            assert_eq!(
+                star,
+                if gear.flag(wcr_core::chara::GearPropType::SuperiorEqp) {
+                    15
+                } else {
+                    30
+                },
+                "{name}"
+            );
         }
         // 주문서 적용: 실제 장비에 합성 스크롤 1장(공격력 +2)을 적용해 속성이 늘고 tuc가 줄어드는지.
         if gear.has_tuc {

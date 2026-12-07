@@ -27,10 +27,63 @@ pub fn detect_area(
     if image_name.is_some_and(|name| name.eq_ignore_ascii_case("SetItemInfo.img")) {
         return Some(CharaSimKind::SetItem);
     }
+    if let Some(kind) = image_kind(image_name) {
+        return Some(kind);
+    }
     if let Some(kind) = root_name.and_then(kind_of_set_name) {
         return Some(kind);
     }
     kind_of_set_name(&stem)
+}
+
+/// 이미지 이름만으로 종류가 정해지는 경우(CHR-06).
+///
+/// `Recipe_<ID>.img`(레시피)·`DamageSkin.img`·`ExclusiveEquip.img`·`QuestInfo.img`는
+/// 폴더 이름이 어디에 있든 이 이름이 정본이다.
+fn image_kind(image_name: Option<&str>) -> Option<CharaSimKind> {
+    let name = image_name?;
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("recipe_") && lower.ends_with(".img") {
+        return Some(CharaSimKind::Recipe);
+    }
+    match lower.as_str() {
+        "damageskin.img" => Some(CharaSimKind::DamageSkin),
+        "exclusiveequip.img" => Some(CharaSimKind::ExclusiveEquip),
+        "questinfo.img" => Some(CharaSimKind::Quest),
+        "cashpackage.img" => Some(CharaSimKind::CashPackage),
+        _ => None,
+    }
+}
+
+/// 안쪽 경로까지 보는 종류 판별(CHR-06).
+///
+/// `Etc.wz`를 통째로 열면 `Achievement/AchievementData/<ID>.img`처럼 **폴더 이름이 경로
+/// 안쪽**에만 있다. 문서 이름과 첫 폴더만 보는 [`detect_area`] 앞에 이 검사를 둔다.
+#[must_use]
+pub fn detect_area_with_path(
+    document_title: &str,
+    root_name: Option<&str>,
+    inner_path: &str,
+    image_name: Option<&str>,
+) -> Option<CharaSimKind> {
+    let lower = inner_path.to_ascii_lowercase();
+    let marker = |needle: &str| lower.contains(needle);
+    if marker("achievementdata") || marker("achievement/") {
+        return Some(CharaSimKind::Achievement);
+    }
+    if marker("questdata/") || marker("questinfo.img") {
+        return Some(CharaSimKind::Quest);
+    }
+    if marker("familiar/") {
+        return Some(CharaSimKind::Familiar);
+    }
+    if marker("reactor/") {
+        return Some(CharaSimKind::Reactor);
+    }
+    if marker("morph/") {
+        return Some(CharaSimKind::Morph);
+    }
+    detect_area(document_title, root_name, image_name)
 }
 
 /// 문서 이름에서 확장자·꼬리표를 떼고 소문자로 만든다(`CAP.WZ` → `cap`, `Mob_00000.ms` → `mob`).
@@ -85,6 +138,32 @@ fn kind_of_set_name(name: &str) -> Option<CharaSimKind> {
     if lower.starts_with("etc") {
         // `Etc/Etc.wz`는 아이템 기타 분류다(세트는 이미지 이름으로 갈린다).
         return Some(CharaSimKind::Item);
+    }
+    // CHR-06 세트(폴더 이름이 종류인 경우).
+    if lower.starts_with("morph") {
+        return Some(CharaSimKind::Morph);
+    }
+    if lower.starts_with("reactor") {
+        return Some(CharaSimKind::Reactor);
+    }
+    if lower.starts_with("quest") {
+        return Some(CharaSimKind::Quest);
+    }
+    if lower.starts_with("achievement") {
+        return Some(CharaSimKind::Achievement);
+    }
+    if lower.starts_with("familiar") {
+        return Some(CharaSimKind::Familiar);
+    }
+    if lower.starts_with("map") {
+        return Some(CharaSimKind::Map);
+    }
+    if lower.starts_with("damageskin") || lower.starts_with("exclusiveequip") {
+        return Some(if lower.starts_with("damageskin") {
+            CharaSimKind::DamageSkin
+        } else {
+            CharaSimKind::ExclusiveEquip
+        });
     }
     None
 }
@@ -209,6 +288,16 @@ fn node_id(kind: CharaSimKind, name: &str) -> Option<i32> {
         CharaSimKind::Mob | CharaSimKind::Npc | CharaSimKind::Skill => digits.len() >= 7,
         // 세트 ID는 `-1`(음수)일 수도, 자릿수가 다를 수도 있다.
         CharaSimKind::SetItem => true,
+        CharaSimKind::Map => digits.len() == 9,
+        CharaSimKind::Morph => (1..=4).contains(&digits.len()),
+        CharaSimKind::CashPackage => (6..=8).contains(&digits.len()),
+        CharaSimKind::Achievement
+        | CharaSimKind::Quest
+        | CharaSimKind::Reactor
+        | CharaSimKind::Recipe
+        | CharaSimKind::Familiar
+        | CharaSimKind::DamageSkin
+        | CharaSimKind::ExclusiveEquip => (1..=9).contains(&digits.len()),
     };
     ok.then_some(id)
 }
@@ -237,6 +326,44 @@ pub(super) fn matches_node(kind: CharaSimKind, node: &WzNode) -> bool {
         // 숫자 이름인 하위 노드를 세트 루트로 받으면 세트 ID 2로 엉뚱한 카드를 만든다
         // (교차 리뷰 재현 — 실제 세트는 `1000`이다).
         CharaSimKind::SetItem => SET_FIELDS.iter().any(|field| node.find(field).is_some()),
+        // 업적: `info`(점수·분류) 또는 미션·보상.
+        CharaSimKind::Achievement => ["info", "mission", "reward"]
+            .iter()
+            .any(|field| node.find(field).is_some()),
+        // 퀘스트: `QuestData/<ID>.img`는 `QuestInfo`·`Check`·`Act`, `QuestInfo.img/<ID>`는
+        // 이름·요약 자식.
+        CharaSimKind::Quest => ["QuestInfo", "Check", "Act", "name", "summary"]
+            .iter()
+            .any(|field| node.find(field).is_some()),
+        // 맵: `info`와 (`life`·`portal`·`miniMap` 중 하나).
+        CharaSimKind::Map => {
+            node.find("info").is_some()
+                && ["life", "portal", "miniMap", "back"]
+                    .iter()
+                    .any(|field| node.find(field).is_some())
+        }
+        // 리액터: `info` 또는 클립(`0`).
+        CharaSimKind::Reactor => {
+            node.find("info").is_some() || node.find("0").is_some() || node.find("action").is_some()
+        }
+        CharaSimKind::Morph => ["info", "stand", "walk", "fly"]
+            .iter()
+            .any(|field| node.find(field).is_some()),
+        CharaSimKind::Recipe => ["target", "recipe", "reqSkillLevel"]
+            .iter()
+            .any(|field| node.find(field).is_some()),
+        CharaSimKind::Familiar => ["info", "stand", "portrait"]
+            .iter()
+            .any(|field| node.find(field).is_some()),
+        CharaSimKind::CashPackage => ["name", "desc", "onlyCash", "icon"]
+            .iter()
+            .any(|field| node.find(field).is_some()),
+        CharaSimKind::DamageSkin => ["desc", "extractID", "effect", "sample", "NoRed0"]
+            .iter()
+            .any(|field| node.find(field).is_some()),
+        CharaSimKind::ExclusiveEquip => ["info", "item", "msg"]
+            .iter()
+            .any(|field| node.find(field).is_some()),
     }
 }
 

@@ -229,7 +229,8 @@ impl Gear {
                     if let Some(info) = sub.find("info") {
                         let mut level = 1_i32;
                         while let Some(entry) = info.find(&level.to_string()) {
-                            gear.levels.push(GearLevelInfo::from_node_with_level(level, entry));
+                            gear.levels
+                                .push(GearLevelInfo::from_node_with_level(level, entry));
                             level += 1;
                         }
                     }
@@ -630,9 +631,7 @@ impl Gear {
     ///
     /// 이미 `abilityTimeLimited`가 켜져 있으면 아무것도 하지 않는다.
     pub fn make_time_limited_prop_available(&mut self) {
-        if self.ability_time_limited.is_empty()
-            || self.flag(GearPropType::AbilityTimeLimited)
-        {
+        if self.ability_time_limited.is_empty() || self.flag(GearPropType::AbilityTimeLimited) {
             return;
         }
         for (prop, value) in self.ability_time_limited.clone() {
@@ -806,8 +805,7 @@ fn combine_impl(
                     }
                 } else {
                     if combined.contains_key(&GearPropType::IncAllStatIncMhp25)
-                        || combined
-                            .contains_key(&GearPropType::IncAllStatIncMhp50IncMmp50)
+                        || combined.contains_key(&GearPropType::IncAllStatIncMhp50IncMmp50)
                     {
                         continue;
                     }
@@ -823,10 +821,7 @@ fn combine_impl(
                         && mhp == int_value() * 50
                         && mmp == int_value() * 50
                     {
-                        combined.insert(
-                            GearPropType::IncAllStatIncMhp50IncMmp50,
-                            value.clone(),
-                        );
+                        combined.insert(GearPropType::IncAllStatIncMhp50IncMmp50, value.clone());
                         continue;
                     }
                 }
@@ -1129,7 +1124,7 @@ fn read_skill_levels(node: &WzNode, name: &str, out: &mut BTreeMap<i32, i32>) {
 
 #[cfg(test)]
 mod tests {
-    use wcr_wz::{WzNode, WzValue};
+    use wcr_wz::WzNode;
 
     use super::{
         AstraSubWeapons, CombinedProp, DestinyWeapons, Gear, GearGrade, combine_properties,
@@ -1255,8 +1250,14 @@ mod tests {
         assert_eq!(gear.max_star(), 22);
         let mut destiny = DestinyWeapons::default();
         destiny.insert(2, vec![1_302_000]);
-        assert_eq!(gear.max_star_with(&destiny, &AstraSubWeapons::default()), 25);
-        assert_eq!(gear.genesis_skill_list(&destiny), vec![80_004_115, 80_004_116, 80_004_118]);
+        assert_eq!(
+            gear.max_star_with(&destiny, &AstraSubWeapons::default()),
+            25
+        );
+        assert_eq!(
+            gear.genesis_skill_list(&destiny),
+            vec![80_004_115, 80_004_116, 80_004_118]
+        );
 
         // 아스트라 보조무기: 표의 순서 0·1·2 → 15·20·30(요구 레벨·tuc보다 먼저).
         let mut astra_info = WzNode::directory("info");
@@ -1400,10 +1401,8 @@ mod tests {
         assert_eq!(combined, vec![(GearPropType::IncAllStatIncMhp25, 1)]);
 
         // 같은 값의 incPAD·incMAD → incPAD_incMAD.
-        let combined = combine_properties([
-            (GearPropType::IncPad, 5_i64),
-            (GearPropType::IncMad, 5),
-        ]);
+        let combined =
+            combine_properties([(GearPropType::IncPad, 5_i64), (GearPropType::IncMad, 5)]);
         assert_eq!(combined, vec![(GearPropType::IncPadIncMad, 5)]);
 
         // V2는 목록 값을 쓴다.

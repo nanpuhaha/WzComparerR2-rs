@@ -12,7 +12,7 @@
 //! * `{YYYY}`·`{YY}`·`{MM}`·`{M}`·`{DD}`·`{D}`·`{hh}`·`{h}`·`{mm}`·`{m}`만 바꾸고 나머지
 //!   글자는 그대로 둔다.
 
-use crate::chara::link::{NodeLookup, NoLookup, lookup};
+use crate::chara::link::{NoLookup, NodeLookup, lookup};
 use crate::chara::value::read_string;
 
 /// 날짜 토큰을 실제 날짜 문구로 바꾼다(원본 `StringTagConverter.ConvertDateWZ2`).
@@ -20,10 +20,7 @@ use crate::chara::value::read_string;
 /// `Etc/DateListWZ2.img`를 찾는 조회기가 필요하다([`NodeLookup`]).
 #[must_use]
 pub fn convert_date_wz2<L: NodeLookup + ?Sized>(info: &str, find: &L) -> String {
-    let parts: Vec<&str> = info
-        .split('|')
-        .filter(|part| !part.is_empty())
-        .collect();
+    let parts: Vec<&str> = info.split('|').filter(|part| !part.is_empty()).collect();
     if parts.len() < 2 {
         return info.to_owned();
     }
@@ -128,7 +125,7 @@ mod tests {
     use wcr_wz::WzNode;
 
     use super::convert_date_wz2;
-    use crate::chara::link::{NodeLookup, NoLookup};
+    use crate::chara::link::{NoLookup, NodeLookup};
 
     struct Bag<'a> {
         nodes: BTreeMap<String, &'a WzNode>,
@@ -159,10 +156,7 @@ mod tests {
         let mut nodes = BTreeMap::new();
         nodes.insert("Etc/DateListWZ2.img".to_owned(), &image);
         let bag = Bag { nodes };
-        assert_eq!(
-            convert_date_wz2("1|2", &bag),
-            "2026년 12월 31일 23시 59분"
-        );
+        assert_eq!(convert_date_wz2("1|2", &bag), "2026년 12월 31일 23시 59분");
     }
 
     #[test]
@@ -171,10 +165,7 @@ mod tests {
         let bag = Bag {
             nodes: BTreeMap::from([("Etc/DateListWZ2.img".to_owned(), &image)]),
         };
-        assert_eq!(
-            convert_date_wz2("1|2|A", &bag),
-            "2026-12-31 23:59"
-        );
+        assert_eq!(convert_date_wz2("1|2|A", &bag), "2026-12-31 23:59");
     }
 
     #[test]
