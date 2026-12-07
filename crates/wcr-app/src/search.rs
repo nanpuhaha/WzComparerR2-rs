@@ -1199,8 +1199,8 @@ mod tests {
         assert!(!stopped);
         // depth 0(root) + depth 1(lvl1)까지만 방문하고 lvl2·deep은 훑지 않는다.
         assert_eq!(nodes, 2);
-        assert_eq!(collector.results.len(), 1);
-        assert_eq!(collector.results[0].name_path, "lvl1");
+        assert_eq!(collector.count, 1);
+        assert_eq!(collector.pending[0].name_path, "lvl1");
     }
 
     #[test]

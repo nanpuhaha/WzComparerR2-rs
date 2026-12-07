@@ -485,7 +485,7 @@ impl AudioEngine {
         self.clip = None;
         self.clip_key = None;
         self.state = PlaybackState::Stopped;
-        self.position_ms = 0;
+        self.position = Duration::ZERO;
     }
 
     /// 볼륨(0.0~1.0, 밖의 값은 잘라 낸다).

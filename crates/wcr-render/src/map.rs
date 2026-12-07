@@ -335,6 +335,26 @@ impl MapCamera {
         } else {
             MIN_ZOOM
         };
+        let fallback = if world.is_empty() {
+            (0.0, 0.0)
+        } else {
+            (
+                ((f64::from(world.left) + f64::from(world.right)) / 2.0) as f32,
+                ((f64::from(world.top) + f64::from(world.bottom)) / 2.0) as f32,
+            )
+        };
+        let center = (
+            if center.0.is_finite() {
+                center.0
+            } else {
+                fallback.0
+            },
+            if center.1.is_finite() {
+                center.1
+            } else {
+                fallback.1
+            },
+        );
         Self {
             center,
             zoom,
@@ -2671,6 +2691,15 @@ mod tests {
             wcr_core::map::MapRect::new(-1000, -1000, 1000, 1000),
         );
         assert!((unclamped.zoom() - 0.005).abs() < 1e-6);
+
+        let unclamped_nan = super::MapCamera::new_unclamped(
+            (f32::NAN, f32::INFINITY),
+            0.005,
+            100,
+            100,
+            wcr_core::map::MapRect::new(-100, 0, 100, 200),
+        );
+        assert_eq!(unclamped_nan.center(), (0.0, 100.0));
     }
 
     #[test]
