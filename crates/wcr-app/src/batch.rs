@@ -449,7 +449,7 @@ fn join_inner(base: &NodePath, root: &WzNode, inner: &str) -> Option<NodePath> {
     Some(path)
 }
 
-/// 카드를 PNG로 저장한다(이름이 겹치면 `-2`).
+/// 카드를 PNG로 저장한다(이름이 겹치면 [`unique_export_path`]의 `-1`, `-2` … 규칙).
 fn save_card(
     output: &Path,
     card: &TooltipCard,
@@ -470,15 +470,7 @@ fn save_card(
     std::fs::create_dir_all(&folder)
         .map_err(|error| format!("저장 폴더를 만들지 못했다: {error}"))?;
     let stem = crate::export_path::sanitize_file_stem(name, "tooltip");
-    let mut target = folder.join(format!("{stem}.png"));
-    let mut suffix = 2;
-    while target.exists() {
-        target = folder.join(format!("{stem}-{suffix}.png"));
-        suffix += 1;
-        if suffix > 9_999 {
-            return Err("같은 이름의 파일이 너무 많다".to_owned());
-        }
-    }
+    let target = crate::export_path::unique_export_path(&folder, &format!("{stem}.png"));
     std::fs::write(&target, &bytes).map_err(|error| format!("PNG를 저장하지 못했다: {error}"))?;
     Ok(target)
 }
