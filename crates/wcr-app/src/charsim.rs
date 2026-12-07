@@ -680,6 +680,22 @@ pub fn find_string_wz(document_path: &Path) -> Option<PathBuf> {
 ///
 /// 패키지를 열지 못하면 메시지. 이미지 하나가 깨져도 나머지는 계속 넣는다(오류는 건너뛴다).
 pub fn load_string_wz(path: &Path, linker: &mut StringLinker) -> Result<usize, String> {
+    load_string_wz_cancellable(path, linker, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// `String.wz`를 로드하면서 중간에 취소 요청이 들어오면 즉시 멈춘다.
+///
+/// # Errors
+///
+/// 패키지 열기에 실패하면 메시지.
+pub fn load_string_wz_cancellable(
+    path: &Path,
+    linker: &mut StringLinker,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<usize, String> {
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(0);
+    }
     let package = WzPackage::open_with(
         path,
         LoadOptions {
@@ -692,6 +708,9 @@ pub fn load_string_wz(path: &Path, linker: &mut StringLinker) -> Result<usize, S
 
     let mut count = 0;
     for node in &package.root.children {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
         if !matches!(node.value, WzValue::Image(_)) {
             continue;
         }
