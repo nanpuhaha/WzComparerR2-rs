@@ -239,6 +239,13 @@ fn parse_dependencies(manifest: &str) -> Vec<String> {
                     if key.is_empty() || key.starts_with('#') || key == "package" {
                         continue;
                     }
+                    // 점 표기(`ui.package = "egui"`): 값이 별칭이 아니라 실제 패키지명이다.
+                    if key.ends_with(".package")
+                        && let Some(real) = first_quoted(value)
+                    {
+                        deps.push(real);
+                        continue;
+                    }
                     let name = key.split_once('.').map_or(key, |(head, _rest)| head);
                     match inline_package(value) {
                         Some(real) => deps.push(real),
@@ -327,11 +334,55 @@ fn split_table_path(section: &str) -> Vec<String> {
 }
 
 /// 인라인 표의 `package = "..."` 값을 뽑는다(`{ package = "egui", version = "0.37" }`).
+///
+/// 첫 `package` 등장을 찾으면 안 된다: `path = "../my-package"`처럼 **값**에 들어 있는
+/// `package`를 키로 오인해 실제 리네임을 놓친다. 따옴표 밖의 키 토큰만 본다.
 fn inline_package(value: &str) -> Option<String> {
-    let index = value.find("package")?;
-    let rest = value[index + "package".len()..].trim_start();
-    let rest = rest.strip_prefix('=')?;
-    first_quoted(rest)
+    for (start, end) in unquoted_tokens(value) {
+        if &value[start..end] != "package" {
+            continue;
+        }
+        let rest = value[end..].trim_start();
+        if let Some(rest) = rest.strip_prefix('=')
+            && let Some(real) = first_quoted(rest)
+        {
+            return Some(real);
+        }
+    }
+    None
+}
+
+/// 따옴표 **밖**의 식별자 토큰(`package`, `version` …)의 바이트 범위를 순서대로 돌려준다.
+fn unquoted_tokens(value: &str) -> Vec<(usize, usize)> {
+    let mut tokens = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut previous = '\0';
+    let mut start: Option<usize> = None;
+
+    for (index, ch) in value.char_indices() {
+        if let Some(open) = quote {
+            if ch == open && previous != '\\' {
+                quote = None;
+            }
+            previous = ch;
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            start.get_or_insert(index);
+        } else {
+            if let Some(token_start) = start.take() {
+                tokens.push((token_start, index));
+            }
+            if ch == '"' || ch == '\'' {
+                quote = Some(ch);
+            }
+        }
+        previous = ch;
+    }
+    if let Some(token_start) = start {
+        tokens.push((token_start, value.len()));
+    }
+    tokens
 }
 
 /// 값에서 첫 번째 따옴표 문자열을 뽑는다(`"wgpu"` → `wgpu`).
@@ -576,6 +627,33 @@ mod tests {
             Some("egui")
         );
         assert_eq!(inline_package(" \"0.37\""), None);
+    }
+
+    #[test]
+    fn ignores_package_inside_an_earlier_string_value() {
+        // `../my-package`의 "package"를 키로 오인하면 첫 `=`에서 None이 되고 별칭이 남는다.
+        let manifest = r#"
+            [dependencies]
+            ui = { path = "../my-package", package = "egui" }
+        "#;
+        assert_eq!(parse_dependencies(manifest), vec!["egui"]);
+        assert_eq!(
+            inline_package(" { path = \"../my-package\", package = \"egui\" }").as_deref(),
+            Some("egui")
+        );
+        // 값에만 있고 키가 없으면 리네임이 아니다.
+        assert_eq!(inline_package(" { path = \"../my-package\" }"), None);
+    }
+
+    #[test]
+    fn sees_through_dotted_package_keys() {
+        let manifest = r#"
+            [dependencies]
+            ui.package = 'egui'
+            gfx.package = "wgpu"
+            plain.version = "1"
+        "#;
+        assert_eq!(parse_dependencies(manifest), vec!["egui", "wgpu", "plain"]);
     }
 
     #[test]
