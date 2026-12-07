@@ -1196,7 +1196,7 @@ impl AppState {
 
         std::fs::create_dir_all(&self.export_dir)
             .map_err(|err| format!("저장 폴더를 만들지 못했다: {err}"))?;
-        let stem = sanitize_file_stem(&path.display(), "sound");
+        let stem = sanitize_file_stem(&path.display(), "canvas");
         let target = self.export_dir.join(format!("{stem}.png"));
         std::fs::write(&target, &bytes).map_err(|err| format!("PNG를 저장하지 못했다: {err}"))?;
 
