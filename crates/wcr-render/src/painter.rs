@@ -103,6 +103,12 @@ impl RasterImage {
         &self.pixels
     }
 
+    /// 소유권을 넘겨 픽셀 버퍼를 꺼낸다(불필요한 복사 방지).
+    #[must_use]
+    pub fn into_pixels(self) -> Vec<u8> {
+        self.pixels
+    }
+
     /// 픽셀 수가 0인가.
     #[must_use]
     pub fn is_empty(&self) -> bool {
