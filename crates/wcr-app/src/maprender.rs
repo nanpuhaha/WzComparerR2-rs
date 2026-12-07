@@ -2172,6 +2172,36 @@ impl crate::state::AppState {
     }
 }
 
+/// 전체 맵 캡처의 출력 치수 `(width, height, zoom)`을 픽셀 예산 안에서 고른다.
+fn full_capture_layout(world: wcr_core::map::MapRect) -> (u32, u32, f32) {
+    let world_w = world.width().max(1) as u64;
+    let world_h = world.height().max(1) as u64;
+    let total = world_w.saturating_mul(world_h);
+    let (mut out_w, mut out_h, mut zoom) = if total > CAPTURE_MAX_PIXELS {
+        let scale = (CAPTURE_MAX_PIXELS as f64 / (world_w as f64 * world_h as f64)).sqrt();
+        (
+            ((world_w as f64 * scale).floor() as u64).max(1),
+            ((world_h as f64 * scale).floor() as u64).max(1),
+            scale,
+        )
+    } else {
+        (world_w, world_h, 1.0_f64)
+    };
+    if out_w.saturating_mul(out_h) > CAPTURE_MAX_PIXELS {
+        if out_w >= out_h {
+            out_w = (CAPTURE_MAX_PIXELS / out_h).max(1);
+            zoom = out_w as f64 / world_w as f64;
+        } else {
+            out_h = (CAPTURE_MAX_PIXELS / out_w).max(1);
+            zoom = out_h as f64 / world_h as f64;
+        }
+    }
+    let out_w = u32::try_from(out_w.min(u64::from(u32::MAX))).unwrap_or(u32::MAX);
+    let out_h = u32::try_from(out_h.min(u64::from(u32::MAX))).unwrap_or(u32::MAX);
+    let zoom = (zoom as f32).max(f32::MIN_POSITIVE);
+    (out_w, out_h, zoom)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MapRenderState, describe_map, hint_for, key_candidates};
@@ -2390,34 +2420,4 @@ mod tests {
         assert_eq!(h as u64, super::CAPTURE_MAX_PIXELS);
         assert!(zoom > 0.0 && zoom < 0.02);
     }
-}
-
-/// 전체 맵 캡처의 출력 치수 `(width, height, zoom)`을 픽셀 예산 안에서 고른다.
-fn full_capture_layout(world: wcr_core::map::MapRect) -> (u32, u32, f32) {
-    let world_w = world.width().max(1) as u64;
-    let world_h = world.height().max(1) as u64;
-    let total = world_w.saturating_mul(world_h);
-    let (mut out_w, mut out_h, mut zoom) = if total > CAPTURE_MAX_PIXELS {
-        let scale = (CAPTURE_MAX_PIXELS as f64 / (world_w as f64 * world_h as f64)).sqrt();
-        (
-            ((world_w as f64 * scale).floor() as u64).max(1),
-            ((world_h as f64 * scale).floor() as u64).max(1),
-            scale,
-        )
-    } else {
-        (world_w, world_h, 1.0_f64)
-    };
-    if out_w.saturating_mul(out_h) > CAPTURE_MAX_PIXELS {
-        if out_w >= out_h {
-            out_w = (CAPTURE_MAX_PIXELS / out_h).max(1);
-            zoom = out_w as f64 / world_w as f64;
-        } else {
-            out_h = (CAPTURE_MAX_PIXELS / out_w).max(1);
-            zoom = out_h as f64 / world_h as f64;
-        }
-    }
-    let out_w = u32::try_from(out_w.min(u64::from(u32::MAX))).unwrap_or(u32::MAX);
-    let out_h = u32::try_from(out_h.min(u64::from(u32::MAX))).unwrap_or(u32::MAX);
-    let zoom = (zoom as f32).max(f32::MIN_POSITIVE);
-    (out_w, out_h, zoom)
 }
