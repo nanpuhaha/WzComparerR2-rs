@@ -28,12 +28,7 @@ pub(crate) fn run() -> ExitCode {
         );
     }
 
-    // 워크스페이스 명령에서 오디오를 끌 때: 각 패키지의 기본 기능을 끄고 GPU만 되살린다.
-    let workspace_flags: &[&str] = if audio {
-        &[]
-    } else {
-        &["--no-default-features", "--features", "wcr-render/gpu"]
-    };
+    let workspace_flags = headless_flags(audio);
 
     let steps: Vec<(&str, Vec<String>)> = vec![
         ("fmt", args(&["fmt", "--all", "--check"])),
@@ -119,22 +114,40 @@ pub(crate) fn run() -> ExitCode {
 /// `gate`의 `cargo test --workspace`가 어차피 전부 돌리지만, 위젯을 고칠 때 빠르게
 /// 화면 경로만 확인하려고 남긴다. 새 UI 테스트 파일을 만들면 [`UI_TESTS`]에 넣는다
 /// (빠뜨리면 이 명령이 그 파일만 조용히 건너뛴다).
+///
+/// 오디오 판정은 [`run`]과 **같은** 규칙을 쓴다: 헤드리스 Linux에는 ALSA가 없어 기본
+/// 기능(`audio-cpal`)으로 빌드하면 `alsa-sys`가 실패한다. UI 경로는 장치 출력을 쓰지 않으므로
+/// 같은 플래그로 오디오만 빼고 GPU는 유지한다.
 pub(crate) fn verify_ui() -> ExitCode {
+    let audio = audio_supported();
+    if !audio {
+        println!("  참고: ALSA를 찾지 못해 `audio-cpal` 없이 UI 테스트를 돈다(gate와 같은 규칙).");
+    }
+    let flags = headless_flags(audio);
+
     for test in UI_TESTS {
-        let ok = cargo(&args(&[
-            "test",
-            "-p",
-            "wcr-app",
-            "--test",
-            test,
-            "--",
-            "--nocapture",
-        ]));
+        let ok = cargo(&joined(
+            &["test", "-p", "wcr-app", "--test", test],
+            flags,
+            &["--", "--nocapture"],
+        ));
         if !ok {
             return fail(&format!("verify-ui ({test})"));
         }
     }
     ExitCode::SUCCESS
+}
+
+/// 오디오를 끌 때 워크스페이스 명령에 붙일 플래그.
+///
+/// 각 패키지의 기본 기능을 끄고(`audio-cpal` 제거) GPU만 되살린다. macOS·Windows는 시스템
+/// 프레임워크를 쓰므로 빈 목록이다.
+fn headless_flags(audio: bool) -> &'static [&'static str] {
+    if audio {
+        &[]
+    } else {
+        &["--no-default-features", "--features", "wcr-render/gpu"]
+    }
 }
 
 /// 화면(접근성 트리·클릭)을 실제로 검증하는 통합 테스트 대상.
