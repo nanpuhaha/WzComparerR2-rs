@@ -217,11 +217,16 @@ impl Before {
     }
 }
 
-/// 불변식 1: 고정된 이미지가 축출·해제되지 않았다.
+/// 불변식 1: 계속 고정된 이미지는 축출·해제되지 않는다.
 fn check_pin_promise(before: &Before, state: &AppState, sequence: &[Op]) -> Result<(), Failure> {
     let document = state.document().expect("문서");
     let open: BTreeSet<&str> = document.open_image_keys().collect();
-    for key in before.pins.iter().filter(|key| before.open.contains(*key)) {
+    let after_pins: BTreeSet<&str> = document.pinned_keys().collect();
+    for key in before
+        .pins
+        .iter()
+        .filter(|key| before.open.contains(*key) && after_pins.contains(key.as_str()))
+    {
         if !open.contains(key.as_str()) {
             return Err(Failure::new(
                 "pinned 이미지는 축출되지 않는다",
@@ -417,6 +422,29 @@ fn check_document_reset(state: &AppState, sequence: &[Op]) -> Result<(), Failure
     }
 }
 
+/// 불변식 3(매 단계): 열린 이미지 수는 `max(상한, 열린 고정 수)`를 넘을 수 없다.
+fn check_budget_bound(state: &AppState, sequence: &[Op]) -> Result<(), Failure> {
+    let document = state.document().expect("문서");
+    let max_images = document.image_budget().max_images;
+    let open: BTreeSet<&str> = document.open_image_keys().collect();
+    let pinned_open = open
+        .iter()
+        .filter(|key| document.pinned_keys().any(|pin| pin == **key))
+        .count();
+    let allowed = max_images.max(pinned_open);
+    if open.len() > allowed {
+        return Err(Failure::new(
+            "고정 해제 뒤에도 상한을 초과해 이미지가 남아 있다",
+            format!(
+                "상한 {max_images} · 고정 {pinned_open} 인데 {}개가 열려 있다: {open:?}",
+                open.len()
+            ),
+            sequence,
+        ));
+    }
+    Ok(())
+}
+
 /// 불변식 4: 점프는 대상을 보여 주거나, 못 찾았다고 남긴다.
 fn check_jump(state: &mut AppState, sequence: &[Op]) -> Result<(), Failure> {
     let mut located = None;
@@ -554,7 +582,9 @@ fn replay(path: &Path, sequence: &[Op]) -> Result<usize, Failure> {
             check_revisions(&before, &state, prefix)?;
         }
         check_budget(&state, budget, "명령 직후", prefix)?;
+        check_budget_bound(&state, prefix)?;
         frame_sync(&mut state);
+        check_budget_bound(&state, prefix)?;
         check_expanded_images_open(&state, prefix)?;
         check_tree_cache(&state, prefix)?;
         // 프레임 동기화가 이미지를 열어 상한을 넘길 수 있으므로 **뒤에도** 본다.

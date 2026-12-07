@@ -61,6 +61,51 @@ impl fmt::Debug for CanvasPreview {
     }
 }
 
+/// 선택된 캔버스 노드의 미리보기 상태.
+#[derive(Debug, Default)]
+pub enum PreviewState {
+    /// 선택된 캔버스가 없거나 비어 있다.
+    #[default]
+    Empty,
+    /// 디코드 완료.
+    Ready(CanvasPreview),
+    /// 디코드 실패(같은 키·문서 리비전에서는 매 프레임 재시도하지 않는다).
+    Failed {
+        /// 노드 경로 키.
+        key: String,
+        /// 실패 시점의 문서 리비전.
+        revision: u64,
+        /// 오류 메시지.
+        error: String,
+    },
+}
+
+impl PreviewState {
+    /// 준비된 미리보기 텍스처.
+    #[must_use]
+    pub fn ready(&self) -> Option<&CanvasPreview> {
+        match self {
+            Self::Ready(preview) => Some(preview),
+            Self::Empty | Self::Failed { .. } => None,
+        }
+    }
+
+    /// 미리보기 오류 메시지.
+    #[must_use]
+    pub fn error(&self) -> Option<&str> {
+        match self {
+            Self::Failed { error, .. } => Some(error.as_str()),
+            Self::Empty | Self::Ready(_) => None,
+        }
+    }
+
+    /// 미리보기 텍스처가 준비되었는가.
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready(_))
+    }
+}
+
 /// 선택 노드의 표시용 정보(프로퍼티·뷰어가 함께 쓴다).
 #[derive(Debug, Clone, Default)]
 pub struct SelectionInfo {
@@ -103,10 +148,10 @@ pub struct AppState {
     pub open_path_input: String,
     /// 상태 표시줄 문구.
     pub status: String,
-    /// 선택 노드가 캔버스일 때의 미리보기.
-    pub preview: Option<CanvasPreview>,
-    /// 미리보기 실패 메시지(그 노드만 실패한다).
-    pub preview_error: Option<String>,
+    /// 선택 노드가 캔버스일 때의 미리보기 상태.
+    pub preview: PreviewState,
+    /// `(선택 경로, 문서 리비전)` 단위 선택 정보 캐시.
+    selection_cache: Option<(Option<NodePath>, u64, SelectionInfo)>,
     /// 사운드 내보내기 폴더.
     pub export_dir: PathBuf,
     /// 마지막으로 저장한 파일.
@@ -169,8 +214,8 @@ impl AppState {
             open_path_input: String::new(),
             status: "문서를 열지 않았습니다 — 위 경로 칸에 .wz·.ms 파일이나 폴더를 넣고 '열기'를 누르세요."
                 .to_owned(),
-            preview: None,
-            preview_error: None,
+            preview: PreviewState::Empty,
+            selection_cache: None,
             export_dir: std::env::temp_dir().join("wcr-export"),
             last_export: None,
             base: fixture::demo_tree(),
@@ -255,8 +300,8 @@ impl AppState {
         self.tree = VisibleTree::default();
         self.pending_jump = None;
         self.expanded_rev = self.expanded_rev.wrapping_add(1);
-        self.preview = None;
-        self.preview_error = None;
+        self.preview = PreviewState::Empty;
+        self.selection_cache = None;
         self.last_export = None;
         // 다른 문서의 월드맵·맵 렌더가 남지 않게 비운다(같은 화면 경로가 이전 문서의 그림을
         // 계속 보여 주던 결함).
@@ -295,6 +340,19 @@ impl AppState {
             .map_or(&[], |document| document.warnings())
     }
 
+    /// 현재 펼침·선택 경로를 문서 LRU 고정 집합과 즉시 맞춘다.
+    fn sync_pins(&mut self) {
+        let mut pinned: Vec<String> = self.expanded.iter().map(NodePath::key).collect();
+        if let Some(selected) = self.selected.as_ref() {
+            for depth in 0..=selected.len() {
+                pinned.push(selected.prefix(depth).key());
+            }
+        }
+        if let Some(document) = self.document.as_mut() {
+            document.set_pinned(pinned);
+        }
+    }
+
     /// 노드를 선택한다(조상은 펼치고, 이미지 노드면 열어 둔다).
     pub fn select(&mut self, path: &NodePath) {
         // 재생 중인 소리가 다른 노드의 것이면 멈춘다(엉뚱한 소리가 계속 나지 않게).
@@ -308,6 +366,10 @@ impl AppState {
         for depth in 0..=path.len() {
             self.expanded.insert(path.prefix(depth));
         }
+        self.selected = Some(path.clone());
+        // 같은 프레임의 후속 `selection_info` → `resolve_uol`에서 새 선택 이미지가 축출되지 않게
+        // 열기 전에 핀을 먼저 동기화한다.
+        self.sync_pins();
         if let Some(document) = self.document.as_mut() {
             // 이미지 안쪽 노드는 그 이미지가 먼저 열려 있어야 찾을 수 있다
             // (검색 결과·UOL처럼 트리에 없던 경로로 바로 이동할 때).
@@ -321,7 +383,6 @@ impl AppState {
         } else {
             format!("선택: {}", path.display())
         };
-        self.selected = Some(path.clone());
         self.expanded_rev = self.expanded_rev.wrapping_add(1);
     }
 
@@ -409,16 +470,18 @@ impl AppState {
     /// 펼치기/접기. 이미지 노드를 펼칠 때는 이미지를 연다.
     pub fn toggle(&mut self, path: &NodePath) {
         if self.expanded.remove(path) {
-            // 접기도 펼침 집합을 바꾸므로 평탄화 캐시를 무효화해야 한다
+            // 접기도 펼침 집합을 바꾸므로 평탄화 캐시와 핀 집합을 즉시 동기화한다
             // (예전에는 펼칠 때만 올려서 접은 뒤에도 자식 행이 남았다).
             self.expanded_rev = self.expanded_rev.wrapping_add(1);
+            self.sync_pins();
             return;
-        }
-        if let Some(document) = self.document.as_mut() {
-            let _ = document.ensure_open(path);
         }
         self.expanded.insert(path.clone());
         self.expanded_rev = self.expanded_rev.wrapping_add(1);
+        self.sync_pins();
+        if let Some(document) = self.document.as_mut() {
+            let _ = document.ensure_open(path);
+        }
     }
 
     /// 지금 보이는 컨테이너(디렉터리)를 모두 펼친다.
@@ -446,6 +509,7 @@ impl AppState {
         self.expanded.clear();
         self.expanded.insert(NodePath::root());
         self.expanded_rev = self.expanded_rev.wrapping_add(1);
+        self.sync_pins();
         self.status = "트리를 모두 접었다".to_owned();
     }
 
@@ -458,18 +522,12 @@ impl AppState {
         if self.images_synced_rev == self.expanded_rev {
             return false;
         }
+        // 펼쳐 둔 이미지·선택 경로는 LRU 축출에서 지킨다(화면이 접히지 않게).
+        self.sync_pins();
         let paths: Vec<NodePath> = self.expanded.iter().cloned().collect();
         let Some(document) = self.document.as_mut() else {
             return false;
         };
-        // 펼쳐 둔 이미지·선택 경로는 LRU 축출에서 지킨다(화면이 접히지 않게).
-        let mut pinned: Vec<String> = paths.iter().map(NodePath::key).collect();
-        if let Some(selected) = self.selected.as_ref() {
-            for depth in 0..=selected.len() {
-                pinned.push(selected.prefix(depth).key());
-            }
-        }
-        document.set_pinned(pinned);
 
         let mut opened = 0usize;
         let mut remaining = false;
@@ -503,6 +561,14 @@ impl AppState {
     /// 선택 노드의 표시용 정보를 만든다(이미지·UOL이면 필요할 때 연다).
     pub fn selection_info(&mut self) -> Option<SelectionInfo> {
         let path = self.selected.clone()?;
+        let revision = self.document.as_ref()?.revision();
+        if let Some((cached_path, cached_rev, cached_info)) = self.selection_cache.as_ref()
+            && cached_path.as_ref() == Some(&path)
+            && *cached_rev == revision
+        {
+            return Some(cached_info.clone());
+        }
+
         let (name, value, children) = {
             let document = self.document.as_ref()?;
             let node = document.node(&path)?;
@@ -655,6 +721,8 @@ impl AppState {
             .as_ref()
             .and_then(|document| document.image_error(&path))
             .map(str::to_owned);
+        let final_revision = self.document.as_ref().map_or(revision, Document::revision);
+        self.selection_cache = Some((Some(path), final_revision, info.clone()));
         Some(info)
     }
 
@@ -690,22 +758,24 @@ impl AppState {
             self.clear_preview();
             return;
         };
-        let Some(canvas) = self
-            .document
-            .as_ref()
-            .and_then(|document| document.canvas_at(&path))
-        else {
+        let Some((canvas, revision)) = self.document.as_ref().and_then(|document| {
+            document
+                .canvas_at(&path)
+                .map(|canvas| (canvas, document.revision()))
+        }) else {
             self.clear_preview();
             return;
         };
 
         let key = path.key();
-        if self
-            .preview
-            .as_ref()
-            .is_some_and(|preview| preview.key == key)
-        {
-            return;
+        match &self.preview {
+            PreviewState::Ready(preview) if preview.key == key => return,
+            PreviewState::Failed {
+                key: failed_key,
+                revision: failed_rev,
+                ..
+            } if failed_key == &key && *failed_rev == revision => return,
+            _ => {}
         }
 
         match self.decode_canvas(&path, &canvas) {
@@ -717,24 +787,26 @@ impl AppState {
                     image,
                     egui::TextureOptions::NEAREST,
                 );
-                self.preview = Some(CanvasPreview {
+                self.preview = PreviewState::Ready(CanvasPreview {
                     key,
                     handle,
                     width: pixels.width,
                     height: pixels.height,
                 });
-                self.preview_error = None;
             }
-            Err(message) => {
-                self.preview = None;
-                self.preview_error = Some(message);
+            Err(error) => {
+                let after_revision = self.document.as_ref().map_or(revision, Document::revision);
+                self.preview = PreviewState::Failed {
+                    key,
+                    revision: after_revision,
+                    error,
+                };
             }
         }
     }
 
     fn clear_preview(&mut self) {
-        self.preview = None;
-        self.preview_error = None;
+        self.preview = PreviewState::Empty;
     }
 
     fn decode_canvas(
@@ -773,6 +845,7 @@ impl AppState {
             .unwrap_or_default();
         self.expanded.insert(path.clone());
         self.expanded_rev = self.expanded_rev.wrapping_add(1);
+        self.sync_pins();
         self.status = format!("이미지를 열었다: {} (내부 노드 {count}개)", path.display());
         Ok(count)
     }
@@ -1469,9 +1542,9 @@ mod tests {
 
         let ctx = egui::Context::default();
         state.sync_preview(&ctx);
-        let preview = state.preview.as_ref().expect("미리보기 텍스처");
+        let preview = state.preview.ready().expect("미리보기 텍스처");
         assert_eq!((preview.width, preview.height), (8, 8));
-        assert!(state.preview_error.is_none());
+        assert!(state.preview.error().is_none());
 
         std::fs::remove_dir_all(path.parent().expect("parent")).ok();
     }
@@ -1533,5 +1606,64 @@ mod tests {
         assert_eq!(sanitize_file_stem("Mob.img/sfx", "sound"), "Mob.img_sfx");
         assert_eq!(sanitize_file_stem("사운드 1", "sound"), "사운드_1");
         assert_eq!(sanitize_file_stem("///", "sound"), "___");
+    }
+
+    #[test]
+    fn failed_canvas_preview_caches_by_key_and_revision() {
+        let path = temp_file(testkit::WZ_FILE_NAME, &testkit::sample_wz_bytes());
+        let mut state = AppState::empty();
+        state.open_path(&path).expect("open");
+        let mob = child_path(&state, &NodePath::root(), "Mob.img");
+        state.select(&mob);
+        let icon = child_path(&state, &mob, testkit::WZ_CANVAS_NODE);
+        state.select(&icon);
+
+        let rev = state.document().expect("doc").revision();
+        state.preview = super::PreviewState::Failed {
+            key: icon.key(),
+            revision: rev,
+            error: "cached decode error".to_owned(),
+        };
+        let ctx = egui::Context::default();
+        state.sync_preview(&ctx);
+        assert_eq!(
+            state.preview.error(),
+            Some("cached decode error"),
+            "같은 키·리비전에서는 실패 캐시를 재사용해야 한다"
+        );
+
+        // 문서 리비전이 바뀌면 다시 시도해 실제 텍스처를 만든다.
+        state.bump_document_revision();
+        state.sync_preview(&ctx);
+        assert!(state.preview.is_ready());
+        assert!(state.preview.error().is_none());
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
+    }
+
+    #[test]
+    fn selection_info_caches_until_revision_or_selection_changes() {
+        let path = temp_file(testkit::WZ_FILE_NAME, &testkit::sample_wz_bytes());
+        let mut state = AppState::empty();
+        state.open_path(&path).expect("open");
+        let mob = child_path(&state, &NodePath::root(), "Mob.img");
+        state.select(&mob);
+
+        let first = state.selection_info().expect("first");
+        assert_eq!(first.name, "Mob.img");
+        if let Some((_, _, cached)) = state.selection_cache.as_mut() {
+            cached.summary = "cached-marker".to_owned();
+        }
+        let second = state.selection_info().expect("second hit");
+        assert_eq!(
+            second.summary, "cached-marker",
+            "같은 (선택, 리비전)에서는 재계산 없이 캐시를 돌려줘야 한다"
+        );
+
+        state.bump_document_revision();
+        let third = state.selection_info().expect("recomputed");
+        assert_ne!(third.summary, "cached-marker");
+
+        std::fs::remove_dir_all(path.parent().expect("parent")).ok();
     }
 }
