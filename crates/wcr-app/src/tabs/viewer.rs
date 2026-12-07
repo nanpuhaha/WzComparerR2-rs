@@ -28,96 +28,101 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         return;
     };
 
-    ui.label(format!("경로: {}", info.path));
-    ui.label(format!("값: {}", info.summary));
-    if let Some(count) = info.children {
-        ui.label(format!("자식: {count}개"));
-    }
-    ui.separator();
-
-    if state.preview.is_ready() {
-        canvas_preview(ui, state);
-    } else if let Some(error) = state.preview.error().map(str::to_owned) {
-        ui.colored_label(
-            Color32::RED,
-            format!("이 캔버스만 미리보기에 실패했다: {error}"),
-        );
-    }
-
-    if info.canvas.is_some() {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if ui.button("PNG로 저장").clicked()
-                && let Err(error) = state.export_selected_canvas_png()
-            {
-                state.status = format!("PNG 저장 실패: {error}");
+    egui::ScrollArea::vertical()
+        .id_salt("wcr-viewer-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.label(format!("경로: {}", info.path));
+            ui.label(format!("값: {}", info.summary));
+            if let Some(count) = info.children {
+                ui.label(format!("자식: {count}개"));
             }
-            ui.weak(format!("저장 폴더: {}", state.export_dir.display()));
-            if let Some(last) = &state.last_export {
-                ui.weak(format!("마지막 저장: {}", last.display()));
+            ui.separator();
+
+            if state.preview.is_ready() {
+                canvas_preview(ui, state);
+            } else if let Some(error) = state.preview.error().map(str::to_owned) {
+                ui.colored_label(
+                    Color32::RED,
+                    format!("이 캔버스만 미리보기에 실패했다: {error}"),
+                );
             }
+
+            if info.canvas.is_some() {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("PNG로 저장").clicked()
+                        && let Err(error) = state.export_selected_canvas_png()
+                    {
+                        state.status = format!("PNG 저장 실패: {error}");
+                    }
+                    ui.weak(format!("저장 폴더: {}", state.export_dir.display()));
+                    if let Some(last) = &state.last_export {
+                        ui.weak(format!("마지막 저장: {}", last.display()));
+                    }
+                });
+            }
+
+            if let Some(sound) = &info.sound {
+                ui.add_space(6.0);
+                ui.label(format!(
+                    "사운드: {} · {}바이트 · {}ms",
+                    sound_type_label(sound.sound_type()),
+                    sound.data_length,
+                    sound.duration_ms
+                ));
+                if let Some(format) = sound.wave_format {
+                    ui.weak(format!(
+                        "{}ch · {}Hz · {}bit",
+                        format.channels, format.samples_per_sec, format.bits_per_sample
+                    ));
+                }
+                sound_controls(ui, state);
+                ui.horizontal(|ui| {
+                    if ui.button("사운드 내보내기").clicked()
+                        && let Err(error) = state.export_selected_sound()
+                    {
+                        state.status = format!("사운드 내보내기 실패: {error}");
+                    }
+                    ui.weak(format!("저장 폴더: {}", state.export_dir.display()));
+                });
+            }
+
+            if let Some(uol) = &info.uol {
+                ui.add_space(6.0);
+                ui.label(format!("UOL: \"{}\"", uol.source));
+                if uol.escaped {
+                    ui.colored_label(
+                        Color32::from_rgb(200, 170, 60),
+                        "트리 밖 참조 — 이미지·패키지 경계를 벗어나 이 문서에서는 더 따라가지 않는다",
+                    );
+                } else {
+                    ui.label(format!("해석: {}", uol.status));
+                    if let Some(target) = &uol.target {
+                        ui.label(format!("대상: {target}"));
+                    }
+                    if let Some(summary) = &uol.target_summary {
+                        ui.label(format!("대상 값: {summary}"));
+                    }
+                }
+            }
+
+            if let Some(error) = &info.image_error {
+                ui.add_space(6.0);
+                ui.colored_label(Color32::RED, format!("이미지 오류: {error}"));
+            }
+
+            ui.add_space(8.0);
+            // 렌더 계층(`wcr-render`)의 씬 그래프를 그대로 읽어 표시한다. 실제 wgpu 텍스처
+            // (툴팁·아바타·맵)는 MAP-03에서 이 자리에 들어온다.
+            let layers: Vec<&str> = state
+                .scene
+                .draw_order()
+                .iter()
+                .map(|layer| layer.name.as_str())
+                .collect();
+            ui.weak(format!("씬 레이어: {}", layers.join(" → ")));
         });
-    }
-
-    if let Some(sound) = &info.sound {
-        ui.add_space(6.0);
-        ui.label(format!(
-            "사운드: {} · {}바이트 · {}ms",
-            sound_type_label(sound.sound_type()),
-            sound.data_length,
-            sound.duration_ms
-        ));
-        if let Some(format) = sound.wave_format {
-            ui.weak(format!(
-                "{}ch · {}Hz · {}bit",
-                format.channels, format.samples_per_sec, format.bits_per_sample
-            ));
-        }
-        sound_controls(ui, state);
-        ui.horizontal(|ui| {
-            if ui.button("사운드 내보내기").clicked()
-                && let Err(error) = state.export_selected_sound()
-            {
-                state.status = format!("사운드 내보내기 실패: {error}");
-            }
-            ui.weak(format!("저장 폴더: {}", state.export_dir.display()));
-        });
-    }
-
-    if let Some(uol) = &info.uol {
-        ui.add_space(6.0);
-        ui.label(format!("UOL: \"{}\"", uol.source));
-        if uol.escaped {
-            ui.colored_label(
-                Color32::from_rgb(200, 170, 60),
-                "트리 밖 참조 — 이미지·패키지 경계를 벗어나 이 문서에서는 더 따라가지 않는다",
-            );
-        } else {
-            ui.label(format!("해석: {}", uol.status));
-            if let Some(target) = &uol.target {
-                ui.label(format!("대상: {target}"));
-            }
-            if let Some(summary) = &uol.target_summary {
-                ui.label(format!("대상 값: {summary}"));
-            }
-        }
-    }
-
-    if let Some(error) = &info.image_error {
-        ui.add_space(6.0);
-        ui.colored_label(Color32::RED, format!("이미지 오류: {error}"));
-    }
-
-    ui.add_space(8.0);
-    // 렌더 계층(`wcr-render`)의 씬 그래프를 그대로 읽어 표시한다. 실제 wgpu 텍스처
-    // (툴팁·아바타·맵)는 MAP-03에서 이 자리에 들어온다.
-    let layers: Vec<&str> = state
-        .scene
-        .draw_order()
-        .iter()
-        .map(|layer| layer.name.as_str())
-        .collect();
-    ui.weak(format!("씬 레이어: {}", layers.join(" → ")));
 }
 
 /// 사운드 재생 컨트롤(MAP-11): 재생·일시정지·정지 + 볼륨 + 상태.
@@ -141,9 +146,12 @@ fn sound_controls(ui: &mut Ui, state: &mut AppState) {
                 .show_value(false)
                 .clamping(egui::SliderClamping::Always),
         );
-        let _ = access::label_a11y(response, egui::Role::Slider, "볼륨");
+        let response = access::label_a11y(response, egui::Role::Slider, "볼륨");
         if (volume - state.audio.volume()).abs() > f32::EPSILON {
             state.set_volume(volume);
+        }
+        if response.drag_stopped() || (response.changed() && !response.dragged()) {
+            state.save_settings();
         }
         ui.weak(format!("{:.0}%", state.audio.volume() * 100.0));
     });
@@ -159,23 +167,29 @@ fn sound_controls(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
-/// 캔버스 미리보기(체커 배경 위에 정수 배율로 그린다).
+/// 캔버스 미리보기(큰 그림은 축소, 작은 그림은 정수 배율로 그린다).
 fn canvas_preview(ui: &mut Ui, state: &AppState) {
     let Some(preview) = state.preview.ready() else {
         return;
     };
-    let width = preview.width as f32;
-    let height = preview.height as f32;
+    let width = (preview.width as f32).max(1.0);
+    let height = (preview.height as f32).max(1.0);
     let max_width = (ui.available_width() - 8.0).max(16.0);
-    let zoom = (max_width / width)
-        .min(MAX_PREVIEW_HEIGHT / height)
-        .clamp(1.0, MAX_ZOOM)
-        .floor()
-        .max(1.0);
+    let fit = (max_width / width).min(MAX_PREVIEW_HEIGHT / height);
+    let zoom = if fit < 1.0 {
+        fit.max(0.05)
+    } else {
+        fit.min(MAX_ZOOM).floor().max(1.0)
+    };
     let size = egui::vec2((width * zoom).max(1.0), (height * zoom).max(1.0));
+    let zoom_label = if zoom < 1.0 {
+        format!("×{zoom:.2}")
+    } else {
+        format!("×{zoom:.0}")
+    };
 
     ui.label(format!(
-        "캔버스 {} × {} · 표시 ×{zoom:.0}",
+        "캔버스 {} × {} · 표시 {zoom_label}",
         preview.width, preview.height
     ));
 
