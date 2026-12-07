@@ -99,7 +99,6 @@ impl Addition {
                         _ => None,
                     };
                     let Some(condition) = condition else {
-                        addition.con_type = None;
                         continue;
                     };
                     // 조건 종류가 바뀌면 값을 비운다. `job = 110` + `level = 120`이 섞이면
@@ -140,6 +139,9 @@ impl Addition {
     pub fn con_string(&self) -> Option<String> {
         match self.con_type {
             Some(GearPropType::ReqJob) => {
+                if self.con_values.is_empty() {
+                    return None;
+                }
                 let names: Vec<String> = self
                     .con_values
                     .iter()
@@ -156,6 +158,9 @@ impl Addition {
                 .map(|level| format!("레벨 {level} 이상일 때")),
             Some(GearPropType::ReqCraft) => Some(String::new()),
             Some(GearPropType::ReqWeekDay) => {
+                if self.con_values.is_empty() {
+                    return None;
+                }
                 let names: Vec<&str> = self
                     .con_values
                     .iter()
@@ -201,10 +206,16 @@ impl Addition {
                 };
                 Some(format!("{element}속성 효과 {}% 강화", chars.as_str()))
             }
-            AdditionType::HpMpChange => self
-                .props
-                .get("hpChangePerTime")
-                .map(|value| format!("10초마다 HP {value} 회복")),
+            AdditionType::HpMpChange => {
+                let mut lines = Vec::new();
+                if let Some(value) = self.props.get("hpChangePerTime") {
+                    lines.push(format!("10초마다 HP {value} 회복"));
+                }
+                if let Some(value) = self.props.get("mpChangePerTime") {
+                    lines.push(format!("10초마다 MP {value} 회복"));
+                }
+                (!lines.is_empty()).then(|| lines.join("\r\n"))
+            }
             AdditionType::MobCategory => {
                 let category = self.props.get("category")?.parse::<i32>().ok()?;
                 let damage = self.props.get("damage")?;
@@ -255,17 +266,18 @@ impl Addition {
                 Some(text.to_owned())
             }
             AdditionType::StatInc => {
-                let mut props: Vec<GearPropType> = self
+                let mut props: Vec<(GearPropType, &str)> = self
                     .props
-                    .keys()
-                    .filter_map(|name| GearPropType::from_name(name))
+                    .iter()
+                    .filter_map(|(name, raw)| {
+                        GearPropType::from_name(name).map(|prop| (prop, raw.as_str()))
+                    })
                     .collect();
-                props.sort();
+                props.sort_by_key(|(prop, _)| *prop);
                 let lines: Vec<String> = props
                     .into_iter()
-                    .filter_map(|prop| {
-                        let raw = self.props.get(prop.original_name())?;
-                        let value = raw.parse::<i64>().ok()?;
+                    .filter_map(|(prop, raw)| {
+                        let value = raw.trim().parse::<i64>().ok()?;
                         gear_prop_string(prop, value, SignFlag::Auto)
                     })
                     .collect();
@@ -390,5 +402,55 @@ mod tests {
     fn unknown_kind_is_none() {
         let node = WzNode::directory("mystery");
         assert!(Addition::from_node(&node).is_none());
+    }
+
+    #[test]
+    fn statinc_matches_case_and_whitespace_insensitive_keys() {
+        let mut node = WzNode::directory("statinc");
+        node.push(WzNode::int("incStr", 7));
+        node.push(WzNode::int(" incPAD ", 4));
+        let addition = Addition::from_node(&node).expect("addition");
+        let text = addition.prop_string().expect("text");
+        assert!(text.contains("STR : +7"), "{text}");
+        assert!(text.contains("공격력 : +4"), "{text}");
+    }
+
+    #[test]
+    fn con_keeps_valid_sibling_and_skips_empty_con_values() {
+        let mut node = WzNode::directory("boss");
+        let mut con = WzNode::directory("con");
+        con.push(WzNode::int("job", 110));
+        con.push(WzNode::int("unknownCond", 1));
+        node.push(con);
+        let addition = Addition::from_node(&node).expect("addition");
+        assert_eq!(addition.con_type, Some(GearPropType::ReqJob));
+        assert_eq!(addition.con_string().as_deref(), Some("직업이 파이터일 때"));
+
+        let empty_job = Addition {
+            kind: Some(AdditionType::Boss),
+            con_type: Some(GearPropType::ReqJob),
+            con_values: Vec::new(),
+            ..Addition::default()
+        };
+        assert_eq!(empty_job.con_string(), None);
+
+        let empty_day = Addition {
+            kind: Some(AdditionType::Boss),
+            con_type: Some(GearPropType::ReqWeekDay),
+            con_values: Vec::new(),
+            ..Addition::default()
+        };
+        assert_eq!(empty_day.con_string(), None);
+    }
+
+    #[test]
+    fn hpmpchange_formats_both_hp_and_mp() {
+        let mut node = WzNode::directory("hpmpchange");
+        node.push(WzNode::int("hpChangePerTime", 50));
+        node.push(WzNode::int("mpChangePerTime", 25));
+        let addition = Addition::from_node(&node).expect("addition");
+        let text = addition.prop_string().expect("text");
+        assert!(text.contains("10초마다 HP 50 회복"), "{text}");
+        assert!(text.contains("10초마다 MP 25 회복"), "{text}");
     }
 }

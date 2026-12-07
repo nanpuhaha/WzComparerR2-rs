@@ -108,16 +108,12 @@ fn skill_node(damage: &str, attack_count: &str) -> WzNode {
     common.push(WzNode::string("maxLevel", "10"));
     common.push(WzNode::string("damage", damage));
     common.push(WzNode::string("attackCount", attack_count));
+    common.push(WzNode::new("lt0", WzValue::Vector { x: -100, y: -100 }));
+    common.push(WzNode::new("rb0", WzValue::Vector { x: 100, y: 100 }));
     node.push(common);
     let mut action = WzNode::directory("action");
     action.push(WzNode::string("0", "swingO1"));
     node.push(action);
-    let mut lt = WzNode::directory("lt");
-    lt.push(WzNode::new("1", WzValue::Vector { x: -100, y: -100 }));
-    node.push(lt);
-    let mut rb = WzNode::directory("rb");
-    rb.push(WzNode::new("1", WzValue::Vector { x: 100, y: 100 }));
-    node.push(rb);
     node
 }
 
@@ -131,6 +127,32 @@ fn skill_diff_matches_golden() {
             "{}\n",
             diff_skill(&old, &new, 5, "테스트 스킬").plain_text()
         ),
+    );
+}
+
+#[test]
+fn skill_diff_detects_lt_rb_area_changes() {
+    let old = Skill::from_node(1_001_002, &skill_node("x * 10", "2"));
+    let mut new_node = skill_node("x * 10", "2");
+    if let Some(common) = new_node.find_mut("common") {
+        if let Some(lt) = common.find_mut("lt0") {
+            lt.value = WzValue::Vector { x: -150, y: -100 };
+        }
+        if let Some(rb) = common.find_mut("rb0") {
+            rb.value = WzValue::Vector { x: 150, y: 120 };
+        }
+    }
+    let new = Skill::from_node(1_001_002, &new_node);
+    let diff = diff_skill(&old, &new, 5, "테스트 스킬");
+    let area = diff.find("area0").expect("area0 diff");
+    assert_eq!(area.label, "범위0");
+    assert_eq!(
+        area.old.as_deref(),
+        Some("좌 -100, 우 100, 상 -100, 하 100")
+    );
+    assert_eq!(
+        area.new.as_deref(),
+        Some("좌 -150, 우 150, 상 -100, 하 120")
     );
 }
 

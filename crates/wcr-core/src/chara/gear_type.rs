@@ -697,6 +697,9 @@ impl GearType {
         }
         // 아스트라 보조무기(원본 `AstraSubweaponTable`)는 Slice 2에서 표를 옮긴다.
         if code / 10000 == 172 {
+            if code / 100 == 17237 {
+                return Self::HOUR_GLASS;
+            }
             return Self::SUB_WEAPON;
         }
         Self(code / 10000)
@@ -789,6 +792,8 @@ mod tests {
         assert_eq!(GearType::from_code(1_099_000), GearType(1_099));
         assert_eq!(GearType::from_code(1_352_200), GearType(135_220));
         assert_eq!(GearType::from_code(1_350_200), GearType(135_020));
+        assert_eq!(GearType::from_code(1_723_700), GearType::HOUR_GLASS);
+        assert_eq!(GearType::from_code(1_726_000), GearType::MAGIC_QUILL);
         assert_eq!(GearType::from_code(1_720_000), GearType::SUB_WEAPON);
         assert_eq!(GearType::from_code(999), GearType(0));
     }

@@ -17,7 +17,7 @@
 
 use wcr_wz::WzNode;
 
-use crate::chara::value::read_int;
+use crate::chara::value::{read_int, read_link_id};
 
 /// NPC 하나(원본 `Npc`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +76,7 @@ impl Npc {
         for prop in &info.children {
             match prop.name.as_str() {
                 "shop" => npc.shop = read_int(prop).unwrap_or(0) != 0,
-                "link" => npc.link = read_int(prop),
+                "link" => npc.link = read_link_id(prop),
                 "component" => npc.has_component = true,
                 "default" => npc.has_default_canvas = true,
                 "illustration2" => {
@@ -121,5 +121,20 @@ mod tests {
     fn id_from_name_needs_seven_digits() {
         assert_eq!(Npc::id_from_name("0200001.img"), Some(200_001));
         assert_eq!(Npc::id_from_name("200001.img"), None);
+    }
+
+    #[test]
+    fn link_accepts_numeric_strings_and_ignores_non_numeric() {
+        let mut node = WzNode::directory("0200000.img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::string("link", "0200001"));
+        node.push(info);
+        assert_eq!(Npc::from_node(200_000, &node).link, Some(200_001));
+
+        let mut bad = WzNode::directory("0200000.img");
+        let mut bad_info = WzNode::directory("info");
+        bad_info.push(WzNode::string("link", "bad_id"));
+        bad.push(bad_info);
+        assert_eq!(Npc::from_node(200_000, &bad).link, None);
     }
 }

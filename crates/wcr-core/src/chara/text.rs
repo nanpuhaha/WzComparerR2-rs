@@ -133,11 +133,14 @@ pub fn gear_prop_string(prop: GearPropType, value: i64, sign_flag: SignFlag) -> 
         GearPropType::NoLookChange => non_zero(value, "훈장 신비의 모루 사용 불가")?,
         GearPropType::ReissueBan => non_zero(value, "재발급 불가")?,
         GearPropType::IncAllStatIncMhp25 => {
-            format!("올스탯: {sign}{value}, 최대 HP : {sign}{}", value * 25)
+            format!(
+                "올스탯: {sign}{value}, 최대 HP : {sign}{}",
+                i128::from(value) * 25
+            )
         }
         GearPropType::IncAllStatIncMhp50IncMmp50 => format!(
             "올스탯: {sign}{value}, 최대 HP / 최대 MP : {sign}{}",
-            value * 50
+            i128::from(value) * 50
         ),
         GearPropType::IncMhpIncMmp => format!("최대 HP / 최대 MP : {sign}{value}"),
         GearPropType::IncMhPrIncMmPr => format!("최대 HP / 최대 MP : {sign}{value}%"),
@@ -349,6 +352,26 @@ mod tests {
         assert_eq!(
             gear_type_text(GearType::TH_SWORD, false).as_deref(),
             Some("무기분류 : 두손검 (두손무기)")
+        );
+    }
+
+    #[test]
+    fn composite_stat_multiplication_does_not_overflow_i64() {
+        let hp25 = gear_prop_string(GearPropType::IncAllStatIncMhp25, i64::MAX, SignFlag::Auto)
+            .expect("text");
+        assert!(
+            hp25.ends_with(&(i128::from(i64::MAX) * 25).to_string()),
+            "{hp25}"
+        );
+        let hp50 = gear_prop_string(
+            GearPropType::IncAllStatIncMhp50IncMmp50,
+            i64::MIN,
+            SignFlag::Auto,
+        )
+        .expect("text");
+        assert!(
+            hp50.ends_with(&(i128::from(i64::MIN) * 50).to_string()),
+            "{hp50}"
         );
     }
 }

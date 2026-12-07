@@ -144,12 +144,15 @@ impl TextPattern {
                 })?,
             ),
             TextMatchMode::Wildcard => TextMatcher::Regex(
-                Regex::with_options(&wildcard_to_regex(&self.text), !self.case_sensitive).map_err(
-                    |error| QueryError::Pattern {
-                        field: "와일드카드",
-                        error,
-                    },
-                )?,
+                Regex::with_flags(
+                    &regex::wildcard_pattern_for_dotall(&self.text),
+                    !self.case_sensitive,
+                    true,
+                )
+                .map_err(|error| QueryError::Pattern {
+                    field: "와일드카드",
+                    error,
+                })?,
             ),
             mode => {
                 // 대소문자 무시일 때만 바늘을 소문자로 접는다. 구분일 때는 원문 그대로 비교한다
@@ -596,10 +599,19 @@ impl CompiledQuery {
             let Some(number) = numeric_value(&node.value) else {
                 return false;
             };
-            if self.number_min.is_some_and(|min| number < min) {
+            if !number.is_finite() {
                 return false;
             }
-            if self.number_max.is_some_and(|max| number > max) {
+            if self
+                .number_min
+                .is_some_and(|min| !min.is_finite() || number < min)
+            {
+                return false;
+            }
+            if self
+                .number_max
+                .is_some_and(|max| !max.is_finite() || number > max)
+            {
                 return false;
             }
         }
@@ -721,11 +733,7 @@ fn pattern_fields(pattern: Option<&TextPattern>) -> (&'static str, String, bool)
 }
 
 fn number_text(value: Option<f64>) -> String {
-    match value {
-        Some(value) if value.fract() == 0.0 => format!("{}", value as i64),
-        Some(value) => format!("{value}"),
-        None => String::new(),
-    }
+    value.map_or_else(String::new, crate::chara::value::format_float)
 }
 
 fn parse_bool(value: &str, line: usize) -> Result<bool, QueryError> {
@@ -744,13 +752,17 @@ fn parse_number(value: &str, line: usize) -> Result<Option<f64>, QueryError> {
     if trimmed.is_empty() {
         return Ok(None);
     }
-    trimmed
-        .parse::<f64>()
-        .map(Some)
-        .map_err(|_| QueryError::Text {
+    let parsed = trimmed.parse::<f64>().map_err(|_| QueryError::Text {
+        line,
+        message: format!("숫자가 아니다: {trimmed}"),
+    })?;
+    if !parsed.is_finite() {
+        return Err(QueryError::Text {
             line,
-            message: format!("숫자가 아니다: {trimmed}"),
-        })
+            message: format!("유한한 숫자가 아니다: {trimmed}"),
+        });
+    }
+    Ok(Some(parsed))
 }
 
 fn escape(text: &str) -> String {
@@ -867,12 +879,18 @@ impl NodeQuery {
         depth: usize,
         hits: &mut Vec<(&'a WzNode, String)>,
     ) {
+        if self.max_depth.is_some_and(|max| depth > max) {
+            return;
+        }
         let node_path = node.path(path);
 
-        if self.matches(node) && self.max_depth.is_none_or(|max| depth <= max) {
+        if self.matches(node) {
             hits.push((node, node_path.clone()));
         }
 
+        if self.max_depth.is_some_and(|max| depth == max) {
+            return;
+        }
         for child in &node.children {
             self.run_inner(child, &node_path, depth + 1, hits);
         }
@@ -1178,5 +1196,78 @@ mod tests {
         assert!(!spec.is_unconditional());
         let compiled: CompiledQuery = spec.compile().expect("compile");
         assert!(!compiled.is_match_all());
+    }
+
+    #[test]
+    fn wildcard_mode_matches_multiline_descriptions() {
+        let matcher = TextPattern {
+            text: "*피해*".to_owned(),
+            mode: TextMatchMode::Wildcard,
+            case_sensitive: false,
+        }
+        .compile()
+        .expect("compile");
+        assert!(matcher.is_match("첫줄\n피해 증가\n셋째줄"));
+
+        let q_matcher = TextPattern {
+            text: "a?b".to_owned(),
+            mode: TextMatchMode::Wildcard,
+            case_sensitive: true,
+        }
+        .compile()
+        .expect("compile");
+        assert!(q_matcher.is_match("a\nb"));
+
+        let regex_matcher = TextPattern::regex("^a.b$").compile().expect("compile");
+        assert!(!regex_matcher.is_match("a\nb"));
+    }
+
+    #[test]
+    fn non_finite_numbers_are_rejected_in_matches_and_text_parsing() {
+        let query = QuerySpec {
+            number_min: Some(0.0),
+            number_max: Some(100.0),
+            ..QuerySpec::default()
+        }
+        .compile()
+        .expect("compile");
+        let nan_f = WzNode::new("f", wcr_wz::WzValue::Float(f32::NAN));
+        let nan_d = WzNode::new("d", wcr_wz::WzValue::Double(f64::NAN));
+        let inf_f = WzNode::new("i", wcr_wz::WzValue::Float(f32::INFINITY));
+        assert!(!query.matches(&nan_f, 0));
+        assert!(!query.matches(&nan_d, 0));
+        assert!(!query.matches(&inf_f, 0));
+
+        // 직접 구성한 NaN 범위도 통과시키지 않는다.
+        let nan_bound = QuerySpec {
+            number_min: Some(f64::NAN),
+            ..QuerySpec::default()
+        }
+        .compile()
+        .expect("compile");
+        assert!(!nan_bound.matches(&WzNode::int("ok", 10), 0));
+
+        // `.wq` 텍스트에서도 NaN/inf 를 거부한다.
+        for line in ["number_min=NaN", "number_max=inf", "number_min=-infinity"] {
+            assert!(
+                QuerySpec::from_text(line).is_err(),
+                "{line}은 오류여야 한다"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_to_text_formats_large_floats_without_i64_saturation() {
+        let spec = QuerySpec {
+            number_min: Some(1e20),
+            number_max: Some(2.0_f64.powi(63)),
+            ..QuerySpec::default()
+        };
+        let text = spec.to_text();
+        assert!(!text.contains("9223372036854775807"), "{text}");
+        assert!(
+            text.contains("number_min=100000000000000000000\n"),
+            "{text}"
+        );
     }
 }

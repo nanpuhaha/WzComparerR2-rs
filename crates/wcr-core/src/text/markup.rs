@@ -134,16 +134,14 @@ pub fn parse_with(input: &str, default_color: Color, names: &dyn NameResolver) -
     let mut colors = vec![default_color];
     let mut buffer = String::new();
 
-    let chars: Vec<char> = input.chars().collect();
-    let mut index = 0_usize;
-    while index < chars.len() {
-        let ch = chars[index];
-        index += 1;
+    let mut cursor = 0_usize;
+    while let Some(ch) = input[cursor..].chars().next() {
+        let tag_start = cursor;
+        cursor += ch.len_utf8();
         match ch {
             '\\' => {
-                if index < chars.len() {
-                    let escaped = chars[index];
-                    index += 1;
+                if let Some(escaped) = input[cursor..].chars().next() {
+                    cursor += escaped.len_utf8();
                     match escaped {
                         'r' => {}
                         'n' => {
@@ -156,97 +154,49 @@ pub fn parse_with(input: &str, default_color: Color, names: &dyn NameResolver) -
                 }
             }
             '#' => {
-                let rest: String = chars[index..].iter().collect();
+                let rest = &input[cursor..];
                 if rest.starts_with('c') {
                     flush(&mut buffer, &colors, &mut line);
                     colors.push(SKILL_ORANGE);
-                    index += 1;
-                } else if rest.starts_with("fc") {
+                    cursor += 1;
+                } else if let Some((consumed, maybe_color)) = parse_fixed_color_tag(rest) {
                     flush(&mut buffer, &colors, &mut line);
-                    let mut offset = 2;
-                    let mut tail = &rest[offset..];
-                    if tail.starts_with("0x") {
-                        offset += 2;
-                        tail = &rest[offset..];
-                    }
-                    // `#fc<AARRGGBB>#` — 8자리가 모두 16진수이고 뒤에 `#`이 있어야 태그다.
-                    // 잘못된 hex(`#fcZZZZZZZZ#`)를 태그로 보면 9글자가 소리 없이 사라진다.
-                    let hex: String = tail.chars().take(8).collect();
-                    let closed = tail.chars().nth(8) == Some('#');
-                    match parse_argb(&hex) {
-                        Some(color) if closed => {
-                            colors.push(color);
-                            index += offset + 9;
-                        }
-                        // 형식이 아니면 글자로 남긴다. 닫는 `#`까지 **같이** 글로 써야 그 `#`이
+                    if let Some(color) = maybe_color {
+                        colors.push(color);
+                    } else {
+                        // 형식이 아니면 닫는 `#`까지 **같이** 글로 써야 그 `#`이
                         // 다음 반복에서 색을 열지 않는다(`#fcZZZZZZZZ#hi`의 `hi`가 물들었다).
-                        _ if closed => {
-                            // `#` + `fc`(+`0x`) + 8자 + 닫는 `#` — 닫는 `#`까지 글자로 남긴다.
-                            let literal: String =
-                                chars[index - 1..index + offset + 9].iter().collect();
-                            buffer.push_str(&literal);
-                            index += offset + 9;
-                        }
-                        // 닫는 `#`이 없으면 `#`만 소비한다(원본 `break`).
-                        _ => {}
+                        buffer.push_str(&input[tag_start..cursor + consumed]);
                     }
+                    cursor += consumed;
                 } else if rest.starts_with('k') {
                     flush(&mut buffer, &colors, &mut line);
                     if colors.len() > 1 {
                         colors.pop();
                     }
-                    index += 1;
-                } else if rest.starts_with('$') && rest.chars().nth(1).is_some() {
-                    let key: String = rest.chars().take(2).collect();
-                    if key == "$^" && rest.chars().nth(2).is_some() {
-                        // 폰트 `#$^<key>` — 키 글자까지 소비한다(예전에는 `b`가 글자로 남았다).
-                        index += 3;
-                    } else if key == "$$" {
-                        index += 2;
+                    cursor += 1;
+                } else if let Some((consumed, key)) = parse_dollar_tag(rest) {
+                    if key == "$^" || key == "$$" {
+                        cursor += consumed;
                     } else {
                         flush(&mut buffer, &colors, &mut line);
-                        colors.push(color_for_key(&key, default_color));
-                        index += 2;
+                        colors.push(color_for_key(key, default_color));
+                        cursor += consumed;
                     }
-                } else if rest.starts_with('@') {
-                    // `#@id/width/height@` — 닫는 `@`가 없으면 태그가 아니다(글자로 남긴다).
-                    let mut spec = String::new();
-                    let mut closed = false;
-                    for next in &chars[index + 1..] {
-                        if *next == '@' {
-                            closed = true;
-                            break;
-                        }
-                        spec.push(*next);
+                } else if let Some((consumed, spec)) = parse_inline_image_tag(rest) {
+                    flush(&mut buffer, &colors, &mut line);
+                    if let Some(image) = parse_image_spec(spec) {
+                        rich.images.push(image);
                     }
-                    if closed {
-                        flush(&mut buffer, &colors, &mut line);
-                        if let Some(image) = parse_image_spec(&spec) {
-                            rich.images.push(image);
-                        }
-                        index += spec.chars().count() + 2;
-                    }
-                } else if rest.starts_with('t') {
-                    // `#t<id>...#` — 1~9자리 ID.
-                    let digits: String = rest
-                        .chars()
-                        .skip(1)
-                        .take_while(char::is_ascii_digit)
-                        .collect();
-                    if !digits.is_empty()
-                        && rest.chars().nth(1 + digits.len()) == Some('#')
-                        && let Ok(id) = digits.parse::<i32>()
-                    {
-                        flush(&mut buffer, &colors, &mut line);
-                        if let Some(name) = names.item_name(id) {
-                            buffer.push_str(&name);
-                        } else {
-                            buffer.push_str(&id.to_string());
-                        }
-                        index += 1 + digits.len() + 1;
+                    cursor += consumed;
+                } else if let Some((consumed, id)) = parse_item_name_tag(rest) {
+                    flush(&mut buffer, &colors, &mut line);
+                    if let Some(name) = names.item_name(id) {
+                        buffer.push_str(&name);
                     } else {
-                        buffer.push('#');
+                        buffer.push_str(&id.to_string());
                     }
+                    cursor += consumed;
                 } else if colors.len() == 1 {
                     flush(&mut buffer, &colors, &mut line);
                     colors.push(SKILL_ORANGE);
@@ -270,6 +220,57 @@ pub fn parse_with(input: &str, default_color: Color, names: &dyn NameResolver) -
     rich
 }
 
+fn parse_fixed_color_tag(rest: &str) -> Option<(usize, Option<Color>)> {
+    let after_fc = rest.strip_prefix("fc")?;
+    let (offset, tail) = if let Some(after_0x) = after_fc.strip_prefix("0x") {
+        (4, after_0x)
+    } else {
+        (2, after_fc)
+    };
+    let mut chars = tail.char_indices();
+    for _ in 0..8 {
+        chars.next()?;
+    }
+    let (after_eight_byte, ninth) = chars.next()?;
+    if ninth != '#' {
+        return None;
+    }
+    let hex = &tail[..after_eight_byte];
+    let consumed = offset + after_eight_byte + 1;
+    Some((consumed, parse_argb(hex)))
+}
+
+fn parse_dollar_tag(rest: &str) -> Option<(usize, &str)> {
+    let after_dollar = rest.strip_prefix('$')?;
+    let second = after_dollar.chars().next()?;
+    if second == '^' {
+        let third = after_dollar[1..].chars().next()?;
+        Some((2 + third.len_utf8(), "$^"))
+    } else {
+        let len = 1 + second.len_utf8();
+        Some((len, &rest[..len]))
+    }
+}
+
+fn parse_inline_image_tag(rest: &str) -> Option<(usize, &str)> {
+    let after_at = rest.strip_prefix('@')?;
+    let end = after_at.find('@')?;
+    Some((1 + end + 1, &after_at[..end]))
+}
+
+fn parse_item_name_tag(rest: &str) -> Option<(usize, i32)> {
+    let after_t = rest.strip_prefix('t')?;
+    let digit_len = after_t.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_len == 0 {
+        return None;
+    }
+    if after_t.as_bytes().get(digit_len) != Some(&b'#') {
+        return None;
+    }
+    let id = after_t[..digit_len].parse::<i32>().ok()?;
+    Some((1 + digit_len + 1, id))
+}
+
 fn flush(buffer: &mut String, colors: &[Color], line: &mut Vec<RichSpan>) {
     if buffer.is_empty() {
         return;
@@ -283,7 +284,7 @@ fn flush(buffer: &mut String, colors: &[Color], line: &mut Vec<RichSpan>) {
 }
 
 fn parse_argb(hex: &str) -> Option<Color> {
-    if hex.len() != 8 {
+    if hex.len() != 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let value = u32::from_str_radix(hex, 16).ok()?;
@@ -414,5 +415,48 @@ mod tests {
             rich.images
         );
         assert_eq!(rich.plain_text(), "가격 @100원");
+    }
+
+    #[test]
+    fn closing_hash_pops_color_before_partial_tag_prefixes() {
+        for (input, expected_plain, expected_tail) in [
+            ("#c10%#times", "10%times", "times"),
+            ("#c주황#@foo", "주황@foo", "@foo"),
+            ("#c주황#fcat", "주황fcat", "fcat"),
+            ("#c10%#t1234", "10%t1234", "t1234"),
+            (
+                "#c10%#t99999999999#tail",
+                "10%t99999999999tail",
+                "t99999999999",
+            ),
+        ] {
+            let rich = parse_with(input, Color::WHITE, &NoNames);
+            assert_eq!(rich.plain_text(), expected_plain, "input={input}");
+            let spans = &rich.lines[0];
+            assert_eq!(spans[0].color, SKILL_ORANGE, "input={input}: {spans:?}");
+            let tail = spans
+                .iter()
+                .find(|span| span.text.contains(expected_tail))
+                .expect("tail span");
+            assert_eq!(
+                tail.color,
+                Color::WHITE,
+                "닫는 '#' 뒤가 물들었다({input}): {spans:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_color_rejects_plus_sign_in_hex() {
+        let rich = parse_with("#fc+1234567#hi", Color::WHITE, &NoNames);
+        assert!(rich.lines[0].iter().all(|span| span.color == Color::WHITE));
+        assert!(rich.plain_text().contains("+1234567"));
+    }
+
+    #[test]
+    fn repeated_hashes_stay_linear_without_quadratic_oom() {
+        let input = "#".repeat(100_000);
+        let rich = parse_with(&input, Color::WHITE, &NoNames);
+        assert_eq!(rich.plain_text(), "");
     }
 }

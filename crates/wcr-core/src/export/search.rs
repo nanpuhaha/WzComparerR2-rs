@@ -44,18 +44,22 @@ impl SearchExport {
 #[must_use]
 pub fn to_txt(export: &SearchExport) -> String {
     let mut out = String::new();
-    out.push_str(&format!("출처\t{}\n", export.source));
-    out.push_str(&format!("질의\t{}\n", export.query));
+    out.push_str(&format!("출처\t{}\n", sanitize_tsv(&export.source)));
+    out.push_str(&format!("질의\t{}\n", sanitize_tsv(&export.query)));
     out.push_str(&format!("결과\t{}건\n", export.hits.len()));
     for hit in &export.hits {
         out.push_str(&format!(
             "{}\t{}\t{}\n",
-            hit.name_path,
-            hit.type_name,
-            hit.value.replace(['\n', '\r', '\t'], " ")
+            sanitize_tsv(&hit.name_path),
+            sanitize_tsv(&hit.type_name),
+            sanitize_tsv(&hit.value)
         ));
     }
     out
+}
+
+fn sanitize_tsv(text: &str) -> String {
+    text.replace(['\n', '\r', '\t'], " ")
 }
 
 /// JSON 표현.
@@ -95,20 +99,20 @@ pub fn to_xml(export: &SearchExport) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
     out.push_str(&format!(
         "<wcr-search source=\"{}\" query=\"{}\" count=\"{}\">\n",
-        xml_escape(&export.source),
-        xml_escape(&export.query),
+        xml_escape_attr(&export.source),
+        xml_escape_attr(&export.query),
         export.hits.len()
     ));
     for hit in &export.hits {
         out.push_str(&format!(
             "  <hit path=\"{}\" indices=\"{}\" type=\"{}\">{}</hit>\n",
-            xml_escape(&hit.name_path),
+            xml_escape_attr(&hit.name_path),
             hit.indices
                 .iter()
                 .map(usize::to_string)
                 .collect::<Vec<_>>()
                 .join(","),
-            xml_escape(&hit.type_name),
+            xml_escape_attr(&hit.type_name),
             xml_escape(&hit.value)
         ));
     }
@@ -139,6 +143,14 @@ fn json_string(text: &str) -> String {
 }
 
 fn xml_escape(text: &str) -> String {
+    xml_escape_inner(text, false)
+}
+
+fn xml_escape_attr(text: &str) -> String {
+    xml_escape_inner(text, true)
+}
+
+fn xml_escape_inner(text: &str, escape_whitespace: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
         match character {
@@ -147,6 +159,9 @@ fn xml_escape(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            '\t' if escape_whitespace => out.push_str("&#x9;"),
+            '\n' if escape_whitespace => out.push_str("&#xA;"),
+            '\r' if escape_whitespace => out.push_str("&#xD;"),
             // XML 1.0의 Char 프로덕션 밖(제어 문자·U+FFFE·U+FFFF)은 표현할 수 없다.
             character if is_xml_forbidden(character) => out.push('\u{FFFD}'),
             other => out.push(other),
@@ -193,8 +208,26 @@ mod tests {
         assert_eq!(lines[0], "출처\tString.wz");
         assert_eq!(lines[2], "결과\t2건");
         assert_eq!(lines[3], "Mob.img/100100\tstring\t달팽이");
-        // 탭·줄바꿈은 값 안에서 공백으로 바뀐다(열이 깨지지 않게).
-        assert!(lines[4].ends_with("string\ta<b & c"));
+        // 탭·줄바꿈은 경로/타입/값 전부에서 공백으로 바뀐다(TSV 열 수가 유지된다).
+        assert_eq!(lines[4], "Mob.img/quote\"tab here\tstring\ta<b & c");
+        assert_eq!(lines[4].split('\t').count(), 3);
+
+        let dirty = SearchExport::new(
+            "A\tB\nC.wz",
+            "이름\t질의\r\n줄",
+            vec![SearchHit {
+                name_path: "p\t1\n2".to_owned(),
+                indices: vec![0],
+                type_name: "str\ting".to_owned(),
+                value: "v\r\n1".to_owned(),
+            }],
+        );
+        let dirty_txt = to_txt(&dirty);
+        let dirty_lines: Vec<&str> = dirty_txt.lines().collect();
+        assert_eq!(dirty_lines.len(), 4, "{dirty_txt}");
+        assert_eq!(dirty_lines[0].split('\t').count(), 2);
+        assert_eq!(dirty_lines[1].split('\t').count(), 2);
+        assert_eq!(dirty_lines[3].split('\t').count(), 3);
     }
 
     #[test]
@@ -234,10 +267,21 @@ mod tests {
         assert!(!xml.contains('\u{07}'), "XML에 제어 문자가 그대로 들어갔다");
         assert!(!xml.contains('\u{0B}'));
         assert!(xml.contains("bell\u{FFFD}char\u{FFFD}"), "{xml}");
-        // 탭·줄바꿈·복귀는 정상 문자다.
-        let export = SearchExport::new("X.wz", "a\tb\nc\rd", Vec::new());
+        // 속성 안의 탭·줄바꿈·복귀는 XML 1.0 정규화를 피하도록 문자 참조로 이스케이프하고, 본문은 그대로 유지한다.
+        let export = SearchExport::new(
+            "X.wz",
+            "a\tb\nc\rd",
+            vec![SearchHit {
+                name_path: "p\tq".to_owned(),
+                indices: vec![0],
+                type_name: "string".to_owned(),
+                value: "a\tb\nc\rd".to_owned(),
+            }],
+        );
         let xml = to_xml(&export);
-        assert!(xml.contains("a\tb\nc\rd"), "{xml}");
+        assert!(xml.contains("query=\"a&#x9;b&#xA;c&#xD;d\""), "{xml}");
+        assert!(xml.contains("path=\"p&#x9;q\""), "{xml}");
+        assert!(xml.contains(">a\tb\nc\rd</hit>"), "{xml}");
     }
 
     #[test]

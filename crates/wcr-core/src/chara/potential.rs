@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use wcr_wz::WzNode;
 
 use crate::chara::gear_prop::GearPropType;
-use crate::chara::value::{format_float, read_f64, read_int, value_text};
+use crate::chara::value::{format_float, read_f64, read_i64, read_int, value_text};
 
 /// 잠재 옵션 값(정수 또는 실수).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -116,10 +116,10 @@ impl Potential {
                         };
                         if prop_type == GearPropType::Face {
                             potential.props.insert(prop_type, PotentialValue::Int(0));
-                        } else if let Some(value) = read_int(prop) {
+                        } else if let Some(value) = read_i64(prop) {
                             potential
                                 .props
-                                .insert(prop_type, PotentialValue::Int(i64::from(value)));
+                                .insert(prop_type, PotentialValue::Int(value));
                         } else if let Some(value) = read_f64(prop) {
                             potential
                                 .props
@@ -283,5 +283,24 @@ mod tests {
         assert!(cap.applies_to(GearType::CAP));
         assert_eq!(Potential::level_for_req_level(120), 12);
         assert_eq!(Potential::level_for_req_level(0), 1);
+    }
+
+    #[test]
+    fn preserves_i64_values_exceeding_i32_max() {
+        let mut node = WzNode::directory("4030000");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::string("string", "HP : +#incMHP"));
+        node.push(info);
+        let mut level = WzNode::directory("level");
+        let mut first = WzNode::directory("1");
+        first.push(WzNode::new("incMHP", wcr_wz::WzValue::Long(5_000_000_000)));
+        level.push(first);
+        node.push(level);
+        let option = Potential::from_node(4_030_000, &node, 1).expect("option");
+        assert_eq!(
+            option.props.get(&GearPropType::IncMhp),
+            Some(&PotentialValue::Int(5_000_000_000))
+        );
+        assert_eq!(option.summary().as_deref(), Some("HP : +5000000000"));
     }
 }
