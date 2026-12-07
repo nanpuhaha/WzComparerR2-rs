@@ -90,14 +90,17 @@ impl QuestReward {
         self.count() > 0
     }
 
-    /// 확률 합(원본 `TotalProb` — 절댓값의 합).
+    /// 확률 합의 절댓값(원본 `TotalProb` — `Math.Abs(Items.Sum(i => i.Prob ?? 0))`).
+    ///
+    /// 항목별 절댓값이 아니라 **합의 절댓값**이다(원본 그대로). 확률이 음수인 항목이 섞이면
+    /// 두 값이 달라진다(`-30`·`+20` → 10).
     #[must_use]
     pub fn total_prob(&self) -> i32 {
         self.items
             .iter()
             .filter_map(|item| item.prob)
-            .map(i32::abs)
-            .sum()
+            .sum::<i32>()
+            .abs()
     }
 
     /// `reward` 노드에서 만든다(원본 `CreateFromNode` — exp·meso·item).
@@ -584,6 +587,21 @@ mod tests {
         assert_eq!(quest.lv_min, 30);
         assert_eq!(quest.check1_npc_id, 1_000_002);
         assert_eq!(quest.act1_reward.meso, 900);
+    }
+
+    #[test]
+    fn total_prob_is_abs_of_sum_like_upstream() {
+        let mut reward = QuestReward::default();
+        reward.items.push(super::QuestItem {
+            prob: Some(-30),
+            ..super::QuestItem::default()
+        });
+        reward.items.push(super::QuestItem {
+            prob: Some(20),
+            ..super::QuestItem::default()
+        });
+        // 원본은 합(-10)의 절댓값 10이다(항목별 절댓값의 합 50이 아니다).
+        assert_eq!(reward.total_prob(), 10);
     }
 
     #[test]

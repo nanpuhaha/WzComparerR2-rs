@@ -11,6 +11,7 @@
 //!
 //! # 원본과 다른 점(의도)
 //!
+//! * `#es`는 `items`처럼 `es`로 접힌다 — 원본은 피신시킬 때 `#`를 남겨 `#es`가 그대로 노출된다.
 //! * `SpecialQuote`(`Npc.img/<ID>/dialogue` 노드)와 `bubble`(퀘스트별 대사)은 `StringLinker`가
 //!   노드를 빌려 주지 않으므로(`find_node_from_source` 미이식) 비어 있다 — 앱이 원본 노드를
 //!   들고 있을 때 [`NpcQuote::push_special`]로 채운다.
@@ -146,6 +147,10 @@ pub fn parse_string(text: &str, linker: &StringLinker) -> String {
         index = cursor + end + 1;
     }
     // 미사용 태그 제거(원본 `stringParse` 뒷부분).
+    //
+    // 원본은 `#es`를 `#ＥＳ`로 피신시킨 뒤 `#e`를 지우고 `ＥＳ`를 `es`로 되돌리는데, 피신시킬 때
+    // `#`를 남기므로 결과가 `#es`(샵 포함)로 되돌아온다 — 영어 복수 접미사가 그대로 노출된다.
+    // 여기서는 `#e`를 먼저 지워 `item#es` → `items`가 되게 한다(태그의 의도대로, 원본보다 낫다).
     for tag in [
         "#b", "#k", "#kk", "#K", "#r", "#g", "#l", "#eqp#", "#e", "#E",
     ] {
@@ -256,6 +261,15 @@ mod tests {
         assert_eq!(parse_string("#t1234567#", &linker), "1234567");
         assert_eq!(parse_string("#b파랑#k 기본", &linker), "파랑 기본");
         assert_eq!(parse_string("줄#n바꿈", &linker), "줄 바꿈");
+    }
+
+    #[test]
+    fn plural_suffix_becomes_es_without_the_hash() {
+        // 원본은 `#es`를 피신시킬 때 `#`를 남겨 `#es`가 그대로 나온다(영어 복수 접미사가 노출된다).
+        // 여기서는 `#e`를 먼저 지워 `items`가 된다 — 태그의 의도대로다(의도적 차이).
+        let linker = linker();
+        assert_eq!(parse_string("item#es", &linker), "items");
+        assert_eq!(parse_string("#E아이템", &linker), "아이템");
     }
 
     #[test]
