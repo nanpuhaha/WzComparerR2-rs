@@ -23,7 +23,7 @@
 //!
 //! # Slice 2에서 더한 것
 //!
-//! * **애니메이션**: 키 하나를 [`SpriteSequence`](wcr_render::map::SpriteSequence)로 풀어 캐시하고,
+//! * **애니메이션**: 키 하나를 [`SpriteSequence`]로 풀어 캐시하고,
 //!   `SpriteSource::frame(key, time_ms)`가 그 시각의 프레임(알파 보간 포함)을 준다. `ani`/`spine`
 //!   이외의 프레임 목록(`0`,`1`,…)과 프레임별 `delay`를 읽는다.
 //! * **생명체·반응기**: `Mob|Npc/<id>.img/stand/0`(없으면 `move` → `fly`), `Reactor/<id>.img/0/0`.
@@ -1912,7 +1912,7 @@ impl crate::state::AppState {
         let name = self.map_png_name();
         std::fs::create_dir_all(&self.export_dir)
             .map_err(|error| format!("저장 폴더를 만들지 못했다: {error}"))?;
-        let target = crate::state::unique_export_path(&self.export_dir, &name);
+        let target = crate::export_path::unique_export_path(&self.export_dir, &name);
         std::fs::write(&target, &bytes)
             .map_err(|error| format!("PNG를 저장하지 못했다: {error}"))?;
         self.maprender.last_png = Some(target.clone());
@@ -2036,7 +2036,7 @@ impl crate::state::AppState {
     /// 지도 전체를 PNG로 저장한다(MAP-14).
     ///
     /// 원본 `FrmMapRender2.Capture`는 화면 크기(4096) 블록으로 나누어 1:1로 그린 뒤 이어 붙인다.
-    /// 여기도 같은 방식이고, 픽셀 수가 [`CAPTURE_MAX_PIXELS`]를 넘으면 전체를 같은 비율로 줄여
+    /// 여기도 같은 방식이고, 픽셀 수가 `CAPTURE_MAX_PIXELS`를 넘으면 전체를 같은 비율로 줄여
     /// 한 장으로 그린다(메모리 보호). 배경은 원본 기본값과 같이 불투명 검정이다.
     ///
     /// # Errors
@@ -2049,7 +2049,7 @@ impl crate::state::AppState {
         let name = self.map_full_png_name();
         std::fs::create_dir_all(&self.export_dir)
             .map_err(|error| format!("저장 폴더를 만들지 못했다: {error}"))?;
-        let target = crate::state::unique_export_path(&self.export_dir, &name);
+        let target = crate::export_path::unique_export_path(&self.export_dir, &name);
         std::fs::write(&target, &bytes)
             .map_err(|error| format!("PNG를 저장하지 못했다: {error}"))?;
         self.maprender.last_full_png = Some(target.clone());

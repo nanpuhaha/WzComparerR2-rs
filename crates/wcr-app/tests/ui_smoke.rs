@@ -1123,3 +1123,85 @@ fn charsim_tab_ignores_non_gear_nodes() {
     assert!(harness.state().charsim.preview.is_none());
     assert!(harness.unnamed_widgets().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// 메뉴 · 도구 모음 · 일괄 내보내기의 접근성(독립 하네스)
+//
+// 앱 전체 하네스는 egui_dock 내부 위젯 때문에 접근성 검사를 끈다. 그래서 우리 위젯이
+// 이름을 잃어도 그 테스트로는 드러나지 않는다. 여기서는 각 영역만 띄워 검사를 켠 채로 본다.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn menu_bar_has_no_unnamed_inputs() {
+    let app = WcrApp::demo();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 200.0))
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, app: &mut WcrApp| app.menu_bar(ui), app);
+    harness.run();
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "{:?}",
+        harness.unnamed_widgets()
+    );
+}
+
+#[test]
+fn toolbar_has_no_unnamed_inputs() {
+    let (_fixture, path) = Fixture::wz();
+    let mut app = WcrApp::demo();
+    app.open_path(&path).expect("픽스처 열기");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1200.0, 200.0))
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, app: &mut WcrApp| app.toolbar(ui), app);
+    harness.run();
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "{:?}",
+        harness.unnamed_widgets()
+    );
+}
+
+/// 실행이 끝난 뒤의 오류 상태(오류 목록·요약·상태 문구)도 이름 있는 위젯만 그린다.
+#[test]
+fn batch_tab_renders_error_state_without_unnamed_inputs() {
+    let (_fixture, path) = Fixture::wz();
+    let mut state = state_with(Some(&path));
+    state.export_dir = std::env::temp_dir().join("wcr-batch-a11y");
+    state.batch.progress = (7, 10, 5, 2);
+    state.batch.error_count = 2;
+    state.batch.errors = vec![
+        "abc.img: 카드 데이터가 없다".to_owned(),
+        "def.img: PNG 저장 실패".to_owned(),
+    ];
+    state.batch.last = Some("완료: 카드 5장 저장, 오류 2건".to_owned());
+    state.batch.status = "일부 카드를 저장하지 못했다".to_owned();
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::batch::show(ui, state),
+            state,
+        );
+    harness.run();
+
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "{:?}",
+        harness.unnamed_widgets()
+    );
+    // 화면에 실제로 오류가 보이는지(상태만 바뀌고 렌더되지 않는 회귀를 막는다).
+    for expected in [
+        "오류 2건",
+        "완료: 카드 5장 저장",
+        "일부 카드를 저장하지 못했다",
+        "abc.img: 카드 데이터가 없다",
+    ] {
+        assert!(
+            harness.query_all_by_label_contains(expected).count() > 0,
+            "화면에 `{expected}`가 없다"
+        );
+    }
+}

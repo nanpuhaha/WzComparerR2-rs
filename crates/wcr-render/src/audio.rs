@@ -7,7 +7,7 @@
 //!   선형 보간으로 맞춘다. 맞추지 않으면 효과음이 몇 배 빠르게 지나간다.
 //! * **재생 상태** — 여기서 한다: 재생/일시정지/정지, 볼륨, 재생 위치([`AudioEngine`]).
 //!   UI는 이 상태만 그리므로 `egui_kittest`로 클릭→상태 전환을 검증할 수 있다.
-//! * **장치 출력** — [`AudioBackend`] 뒤로 숨긴다. 실제 출력은 [`CpalBackend`](cpal_backend::CpalBackend)
+//! * **장치 출력** — [`AudioBackend`] 뒤로 숨긴다. 실제 출력은 `cpal_backend::CpalBackend`
 //!   (`audio-cpal` 기능)이고, 장치가 없는 환경은 [`NullBackend`]로 폴백한다.
 //!
 //! # 실제로 소리가 나는 경로
@@ -31,12 +31,6 @@
 //! 헤드리스(CI·`egui_kittest`)에는 오디오 장치가 없다. 그래도 재생/일시정지/정지·볼륨·
 //! 위치는 **실제 시간으로** 진행시킨다. 그래야 UI 테스트가 상태 전환을 검증할 수 있고,
 //! 사용자 화면에서도 "장치 없음"이 명확히 보인다(패닉도, 조용한 실패도 없다).
-//!
-//! # 무음 백엔드에서도 상태가 흐르는 이유
-//!
-//! 헤드리스(CI·`egui_kittest`)에는 오디오 장치가 없다. 그래도 재생/일시정지/정지·볼륨·
-//! 위치는 **실제 시간으로** 진행시킨다. 그래야 UI 테스트가 상태 전환을 검증할 수 있고,
-//! 사용자 화면에서도 \"장치 없음\"이 명확히 보인다(패닉도, 조용한 실패도 없다).
 
 use std::fmt;
 use std::time::Duration;
@@ -249,21 +243,21 @@ pub trait AudioBackend: fmt::Debug + Send {
     ///
     /// # Errors
     ///
-    /// 장치가 거부하면 [`AudioError].
+    /// 장치가 거부하면 [`AudioError`].
     fn pause(&mut self) -> Result<(), AudioError>;
 
     /// 정지(위치 0).
     ///
     /// # Errors
     ///
-    /// 장치가 거부하면 [`AudioError].
+    /// 장치가 거부하면 [`AudioError`].
     fn stop(&mut self) -> Result<(), AudioError>;
 
     /// 볼륨(0.0~1.0).
     ///
     /// # Errors
     ///
-    /// 장치가 거부하면 [`AudioError].
+    /// 장치가 거부하면 [`AudioError`].
     fn set_volume(&mut self, volume: f32) -> Result<(), AudioError>;
 }
 

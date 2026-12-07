@@ -16,7 +16,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 authors = ["WzComparerR2 Rust 포팅 기여자"]
-repository = "https://github.com/<owner>/wzcomparerr2-rs"
+repository = "https://github.com/nanpuhaha/WzComparerR2-rs"
 
 [workspace.dependencies]
 # 내부 크레이트(경계는 `cargo xtask verify-arch`가 검사한다)
@@ -31,6 +31,8 @@ egui = "0.37"
 eframe = "0.37"
 egui_dock = "0.22"
 egui_kittest = "0.37"
+# egui_kittest가 내부적으로 쓰는 접근성 질의 API(직접 의존하는 통합 테스트가 있다).
+kittest = "0.5"
 wgpu = "30"
 pollster = "0.4"
 

@@ -6,6 +6,16 @@
 //! 그래서 (a) 매니페스트의 의존성과 (b) 소스의 `use` 경로를 **둘 다** 스캔해
 //! 위반을 사람이 아니라 CI가 잡게 한다. (`encode lessons in structure`)
 //!
+//! # 우회 지점을 남기지 않는다
+//!
+//! `parse_dependencies`는 다음 형태를 모두 읽는다.
+//!
+//! * `[dependencies]` / `[dev-dependencies]` / `[build-dependencies]`
+//! * `[target.'cfg(...)'.dependencies]` 같은 타깃별 표
+//! * `[dependencies.<name>]` 표 형식과 인라인 표(`{ package = "..." }`)의 **리네임**
+//! * 표 머리 뒤 인라인 주석(`[dependencies] # 설명`)
+//!
+//! 소스는 `src/`·`tests/`·`examples/`·`benches/`와 크레이트 루트의 `build.rs`를 본다.
 //! 규칙을 바꾸려면 이 파일의 [`RULES`]를 고쳐야 하고, 그 변경은 리뷰에서 보인다.
 
 use std::path::{Path, PathBuf};
@@ -56,10 +66,10 @@ const RULES: &[Rule] = &[
         // 렌더 계층: 파서·도메인 + GPU + 오디오(MAP-11).
         // `cpal`(장치 출력)·`symphonia`(MP3 디코드)는 unsafe FFI 없이 오디오를 다루기 위한
         // 크레이트다(ADR 0011). `cpal`은 선택 기능(`audio-cpal`)으로만 쓰인다.
+        // UI 툴킷(`egui`·`eframe`)은 이 계층이 모르는 것이다 — 페인터는 자체 타입만 받는다.
         krate: "wcr-render",
         at_root: false,
         allowed_deps: &[
-            "wcr-wz",
             "wcr-core",
             "wgpu",
             "pollster",
@@ -67,7 +77,7 @@ const RULES: &[Rule] = &[
             "symphonia",
             "ab_glyph",
         ],
-        forbidden_source: &["eframe", "egui_dock", "wcr_app"],
+        forbidden_source: &["egui", "eframe", "egui_dock", "wcr_app"],
     },
     Rule {
         // 앱: 창·이벤트·설정·UI를 아는 유일한 계층.
@@ -137,19 +147,17 @@ pub(crate) fn run() -> ExitCode {
             )),
         }
 
-        for src in source_dirs(&root, rule) {
-            for (path, text) in rust_sources(&src) {
-                for forbidden in rule.forbidden_source {
-                    for (line_no, line) in text.lines().enumerate() {
-                        if references_crate(line, forbidden) {
-                            violations.push(format!(
-                                "{}: `{}` 참조 — {}:{}",
-                                rule.krate,
-                                forbidden,
-                                path.display(),
-                                line_no + 1
-                            ));
-                        }
+        for (path, text) in crate_sources(&root, rule) {
+            for forbidden in rule.forbidden_source {
+                for (line_no, line) in text.lines().enumerate() {
+                    if references_crate(line, forbidden) {
+                        violations.push(format!(
+                            "{}: `{}` 참조 — {}:{}",
+                            rule.krate,
+                            forbidden,
+                            path.display(),
+                            line_no + 1
+                        ));
                     }
                 }
             }
@@ -197,47 +205,220 @@ fn references_crate(line: &str, name: &str) -> bool {
         .any(|pattern| line.contains(pattern.as_str()))
 }
 
-/// `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, `[target.*.dependencies]`에서
-/// 의존성 이름을 뽑는다. `name = ...` 및 `[dependencies.name]` 두 형태를 모두 처리한다.
+/// 매니페스트에서 의존성 이름을 뽑는다.
+///
+/// `[dependencies]`·`[dev-dependencies]`·`[build-dependencies]`·`[target.*.dependencies]`와
+/// 그 표 형식(`[dependencies.<name>]`)을 모두 읽고, `package = "..."` 리네임은 **실제**
+/// 패키지 이름으로 센다(별칭으로 경계를 넘지 못하게).
 fn parse_dependencies(manifest: &str) -> Vec<String> {
     let mut deps = Vec::new();
-    let mut in_deps_section = false;
+    // 지금 읽는 표가 의존성 표인가, 그리고 그 표가 특정 크레이트 하나를 가리키는가.
+    let mut section: Option<Option<String>> = None;
 
     for raw in manifest.lines() {
-        let line = raw.trim();
-
-        if line.starts_with('[') {
-            let section = line.trim_start_matches('[').trim_end_matches(']');
-            if let Some(rest) = section.strip_prefix("dependencies.") {
-                // [dependencies.wcr-wz] 형태
-                deps.push(rest.trim().to_owned());
-                in_deps_section = false;
-                continue;
-            }
-            in_deps_section = section == "dependencies"
-                || section == "dev-dependencies"
-                || section == "build-dependencies"
-                || section.ends_with(".dependencies");
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
             continue;
         }
 
-        if in_deps_section && let Some((name, _value)) = line.split_once('=') {
-            // `foo.workspace = true` 처럼 키에 속성이 붙은 형태는 크레이트 이름만 취한다.
-            let key = name.trim();
-            let name = key.split_once('.').map_or(key, |(head, _rest)| head);
-            if !name.is_empty() && !name.starts_with('#') {
-                deps.push(name.to_owned());
+        if line.starts_with('[') {
+            let section_text = line.trim_start_matches('[').trim_end_matches(']').trim();
+            section = dependency_section(section_text);
+            if let Some(Some(alias)) = &section {
+                // `[dependencies.<alias>]`: 안에 `package = "..."`가 있으면 그 이름으로 바꾼다.
+                deps.push(alias.clone());
             }
+            continue;
+        }
+
+        match &section {
+            // `[dependencies]` 같은 표: `key = value`마다 의존성 하나.
+            Some(None) => {
+                if let Some((key, value)) = line.split_once('=') {
+                    let key = key.trim();
+                    if key.is_empty() || key.starts_with('#') || key == "package" {
+                        continue;
+                    }
+                    // 점 표기(`ui.package = "egui"`): 값이 별칭이 아니라 실제 패키지명이다.
+                    if key.ends_with(".package")
+                        && let Some(real) = first_quoted(value)
+                    {
+                        deps.push(real);
+                        continue;
+                    }
+                    let name = key.split_once('.').map_or(key, |(head, _rest)| head);
+                    match inline_package(value) {
+                        Some(real) => deps.push(real),
+                        None => deps.push(name.to_owned()),
+                    }
+                }
+            }
+            // `[dependencies.<alias>]` 표: `package = "real"`이면 별칭을 실제 이름으로 교체한다.
+            Some(Some(alias)) => {
+                if let Some((key, value)) = line.split_once('=')
+                    && key.trim() == "package"
+                    && let Some(real) = first_quoted(value)
+                    && let Some(last) = deps.last_mut()
+                    && last == alias
+                {
+                    *last = real;
+                }
+            }
+            None => {}
         }
     }
 
     deps
 }
 
+/// 표 이름이 의존성 표인가. 특정 크레이트 표면 그 별칭을 돌려준다.
+///
+/// `"dependencies"` → `Some(None)`, `"dependencies.serde"` → `Some(Some("serde"))`,
+/// `"target.'cfg(unix)'.dependencies.foo"` → `Some(Some("foo"))`, 그 밖은 `None`.
+fn dependency_section(section: &str) -> Option<Option<String>> {
+    const DEP_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+
+    let tokens = split_table_path(section);
+    let index = tokens
+        .iter()
+        .position(|token| DEP_TABLES.contains(&token.as_str()))?;
+
+    // 앞에는 `target`(과 그 조건)만 올 수 있다. `workspace.dependencies` 등은 검사 대상이 아니다.
+    let prefix = &tokens[..index];
+    if !prefix.is_empty() && prefix.first().is_none_or(|first| first != "target") {
+        return None;
+    }
+
+    let rest = &tokens[index + 1..];
+    if rest.is_empty() {
+        Some(None)
+    } else {
+        Some(Some(rest.join(".")))
+    }
+}
+
+/// 표 이름을 `.`로 나누되 따옴표·괄호 안의 `.`은 나누지 않는다.
+fn split_table_path(section: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut depth = 0usize;
+
+    for ch in section.chars() {
+        match ch {
+            '"' | '\'' if depth == 0 => {
+                if quote == Some(ch) {
+                    quote = None;
+                } else if quote.is_none() {
+                    quote = Some(ch);
+                }
+                current.push(ch);
+            }
+            '(' | '[' if quote.is_none() => {
+                depth += 1;
+                current.push(ch);
+            }
+            ')' | ']' if quote.is_none() => {
+                depth = depth.saturating_sub(1);
+                current.push(ch);
+            }
+            '.' if quote.is_none() && depth == 0 => {
+                tokens.push(current.trim().trim_matches(['"', '\'']).to_owned());
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    tokens.push(current.trim().trim_matches(['"', '\'']).to_owned());
+    tokens
+}
+
+/// 인라인 표의 `package = "..."` 값을 뽑는다(`{ package = "egui", version = "0.37" }`).
+///
+/// 첫 `package` 등장을 찾으면 안 된다: `path = "../my-package"`처럼 **값**에 들어 있는
+/// `package`를 키로 오인해 실제 리네임을 놓친다. 따옴표 밖의 키 토큰만 본다.
+fn inline_package(value: &str) -> Option<String> {
+    for (start, end) in unquoted_tokens(value) {
+        if &value[start..end] != "package" {
+            continue;
+        }
+        let rest = value[end..].trim_start();
+        if let Some(rest) = rest.strip_prefix('=')
+            && let Some(real) = first_quoted(rest)
+        {
+            return Some(real);
+        }
+    }
+    None
+}
+
+/// 따옴표 **밖**의 식별자 토큰(`package`, `version` …)의 바이트 범위를 순서대로 돌려준다.
+fn unquoted_tokens(value: &str) -> Vec<(usize, usize)> {
+    let mut tokens = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut previous = '\0';
+    let mut start: Option<usize> = None;
+
+    for (index, ch) in value.char_indices() {
+        if let Some(open) = quote {
+            if ch == open && previous != '\\' {
+                quote = None;
+            }
+            previous = ch;
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            start.get_or_insert(index);
+        } else {
+            if let Some(token_start) = start.take() {
+                tokens.push((token_start, index));
+            }
+            if ch == '"' || ch == '\'' {
+                quote = Some(ch);
+            }
+        }
+        previous = ch;
+    }
+    if let Some(token_start) = start {
+        tokens.push((token_start, value.len()));
+    }
+    tokens
+}
+
+/// 값에서 첫 번째 따옴표 문자열을 뽑는다(`"wgpu"` → `wgpu`).
+fn first_quoted(value: &str) -> Option<String> {
+    let start = value.find(['"', '\''])?;
+    let quote = value[start..].chars().next()?;
+    let rest = &value[start + quote.len_utf8()..];
+    let end = rest.find(quote)?;
+    Some(rest[..end].to_owned())
+}
+
+/// TOML 줄에서 따옴표 밖의 `#`부터 끝을 지운다(`[dependencies] # 외부`).
+fn strip_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut previous = '\0';
+    for (index, ch) in line.char_indices() {
+        match ch {
+            '"' | '\'' if previous != '\\' => {
+                if quote == Some(ch) {
+                    quote = None;
+                } else if quote.is_none() {
+                    quote = Some(ch);
+                }
+            }
+            '#' if quote.is_none() => return &line[..index],
+            _ => {}
+        }
+        previous = ch;
+    }
+    line
+}
+
 /// 게임 자산(WZ/MS)·원본 C# 소스가 git에 추적되고 있지 않은지 확인한다.
 ///
 /// `AGENTS.md` §2.5는 문서 규칙이므로, 실수로 커밋되는 순간을 기계가 잡도록 여기에 둔다.
-/// git을 쓸 수 없는 환경(소스 tarball 등)에서는 경고만 남기고 넘어간다.
+/// git 저장소인데 `git ls-files`가 실패하면 검사를 건너뛴 것이므로 실패로 처리한다.
 fn check_tracked_assets(root: &Path) -> Vec<String> {
     let gitignore = std::fs::read_to_string(root.join(".gitignore")).unwrap_or_default();
     let mut violations = Vec::new();
@@ -267,7 +448,17 @@ fn check_tracked_assets(root: &Path) -> Vec<String> {
                 }
             }
         }
-        _ => eprintln!("WARN verify-arch: git을 실행할 수 없어 추적 파일 검사를 건너뛴다"),
+        // git이 아예 없는 환경(소스 tarball)만 건너뛴다. 저장소인데 실패하면 검사 구멍이다.
+        Ok(_) | Err(_) if !root.join(".git").exists() => {
+            eprintln!("WARN verify-arch: git 저장소가 아니어서 추적 파일 검사를 건너뛴다");
+        }
+        Ok(output) => violations.push(format!(
+            "git ls-files 실패(exit {}) — 추적 파일 검사를 할 수 없다",
+            output.status
+        )),
+        Err(err) => violations.push(format!(
+            "git 실행 실패: {err} — 추적 파일 검사를 할 수 없다"
+        )),
     }
 
     violations
@@ -293,20 +484,25 @@ fn manifest_path(root: &Path, rule: &Rule) -> PathBuf {
     crate_dir(root, rule).join("Cargo.toml")
 }
 
-/// `src/`, `tests/`, `examples/`까지 경계 검사 대상이다(테스트도 경계를 넘을 수 있다).
-fn source_dirs(root: &Path, rule: &Rule) -> Vec<PathBuf> {
+/// 경계 검사 대상 소스: `src/`·`tests/`·`examples/`·`benches/`와 루트 `build.rs`.
+///
+/// 테스트·벤치·빌드 스크립트도 경계를 넘을 수 있으므로 함께 본다.
+fn crate_sources(root: &Path, rule: &Rule) -> Vec<(PathBuf, String)> {
     let base = crate_dir(root, rule);
-    ["src", "tests", "examples"]
-        .iter()
-        .map(|name| base.join(name))
-        .filter(|path| path.is_dir())
-        .collect()
-}
-
-/// 디렉터리 아래 `*.rs` 파일을 모두 모은다.
-fn rust_sources(dir: &Path) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
-    collect(dir, &mut out);
+
+    for name in ["src", "tests", "examples", "benches"] {
+        let dir = base.join(name);
+        if dir.is_dir() {
+            collect(&dir, &mut out);
+        }
+    }
+
+    let build_rs = base.join("build.rs");
+    if let Ok(text) = std::fs::read_to_string(&build_rs) {
+        out.push((build_rs, text));
+    }
+
     out
 }
 
@@ -328,7 +524,7 @@ fn collect(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_dependencies, references_crate};
+    use super::{dependency_section, inline_package, parse_dependencies, references_crate};
 
     #[test]
     fn flags_game_assets_and_upstream_paths() {
@@ -369,6 +565,95 @@ mod tests {
         "#;
         let deps = parse_dependencies(manifest);
         assert_eq!(deps, vec!["wcr-core"]);
+    }
+
+    #[test]
+    fn parses_dev_build_and_target_sections() {
+        let manifest = r#"
+            [build-dependencies]
+            cc = "1"
+
+            [dev-dependencies]
+            serde = "1"
+
+            [target.'cfg(unix)'.dependencies]
+            libc = "0.2"
+
+            [target.x86_64-pc-windows-msvc.dependencies.windows]
+            version = "0.1"
+        "#;
+        let deps = parse_dependencies(manifest);
+        assert_eq!(deps, vec!["cc", "serde", "libc", "windows"]);
+    }
+
+    #[test]
+    fn sees_through_renames() {
+        let manifest = r#"
+            [dependencies]
+            ui = { package = "egui", version = "0.37" }
+
+            [dependencies.gfx]
+            package = "wgpu"
+            version = "30"
+        "#;
+        let deps = parse_dependencies(manifest);
+        assert_eq!(deps, vec!["egui", "wgpu"]);
+    }
+
+    #[test]
+    fn ignores_inline_comments_on_headers_and_lines() {
+        let manifest = r#"
+            [dependencies] # 외부 크레이트
+            egui = "0.37" # UI
+        "#;
+        let deps = parse_dependencies(manifest);
+        assert_eq!(deps, vec!["egui"]);
+    }
+
+    #[test]
+    fn does_not_mistake_workspace_dependencies_for_a_crate_table() {
+        assert!(dependency_section("workspace.dependencies").is_none());
+        assert_eq!(dependency_section("dependencies"), Some(None));
+        assert_eq!(
+            dependency_section("target.'cfg(unix)'.dev-dependencies.foo"),
+            Some(Some("foo".to_owned()))
+        );
+    }
+
+    #[test]
+    fn reads_inline_package_field() {
+        assert_eq!(
+            inline_package(" { package = \"egui\", version = \"0.37\" }").as_deref(),
+            Some("egui")
+        );
+        assert_eq!(inline_package(" \"0.37\""), None);
+    }
+
+    #[test]
+    fn ignores_package_inside_an_earlier_string_value() {
+        // `../my-package`의 "package"를 키로 오인하면 첫 `=`에서 None이 되고 별칭이 남는다.
+        let manifest = r#"
+            [dependencies]
+            ui = { path = "../my-package", package = "egui" }
+        "#;
+        assert_eq!(parse_dependencies(manifest), vec!["egui"]);
+        assert_eq!(
+            inline_package(" { path = \"../my-package\", package = \"egui\" }").as_deref(),
+            Some("egui")
+        );
+        // 값에만 있고 키가 없으면 리네임이 아니다.
+        assert_eq!(inline_package(" { path = \"../my-package\" }"), None);
+    }
+
+    #[test]
+    fn sees_through_dotted_package_keys() {
+        let manifest = r#"
+            [dependencies]
+            ui.package = 'egui'
+            gfx.package = "wgpu"
+            plain.version = "1"
+        "#;
+        assert_eq!(parse_dependencies(manifest), vec!["egui", "wgpu", "plain"]);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //!
 //! 원본 `WzComparerR2.Common/CharaSim/Item.cs`의 `Item.CreateFromNode`(82)를 옮겼다. 장비가 아닌
 //! 소비/설치/기타/캐시/펫 아이템이다. `info` 자식 이름을 [`ItemPropType`]으로, `spec` 자식 이름을
-//! [`ItemSpecType`]으로 파싱한다(원본과 같은 `Enum.TryParse` 방식, 대소문자 무시).
+//! [`ItemSpecType`](crate::chara::item_prop::ItemSpecType)으로 파싱한다(원본과 같은 `Enum.TryParse` 방식, 대소문자 무시).
 //!
 //! # 미룬 것(Slice 2)
 //!

@@ -20,15 +20,19 @@
 //! 체크섬은 의존성 없이 계산하려고 FNV-1a 64비트를 쓴다. 암호학적 해시가 아니라
 //! "파일이 조용히 바뀌었는지"만 본다(골든 갱신은 `--update` + 리뷰).
 //!
-//! # 현재 상태
+//! # 조용히 통과하지 않는 조건
 //!
-//! 스타터에는 골든 코퍼스가 아직 없다(`checksums.txt` 없음 → SKIP, 성공 처리).
-//! 골든을 만들려면 `cargo xtask verify-golden --update`.
+//! * 경로 구분자는 항상 `/`다. Windows에서 `--update`해도 Linux/macOS CI가 같은 파일을 본다.
+//! * 깨진 줄·16진수가 아닌 체크섬·저장소 밖을 가리키는 경로는 무시하지 않고 실패다.
+//! * `golden/` 아래에 있는데 체크섬에 없는 파일(새 골든을 `--update` 없이 커밋한 경우)도 실패다.
+//! * 골든 파일이 있는데 `checksums.txt`가 없거나 엔트리가 0개면 실패다(삭제로 검사를 끌 수 없다).
+//! * 골든 코퍼스 자체가 없는 스타터 상태(디렉터리가 비었거나 없음)만 `SKIP`으로 통과한다.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const CHECKSUM_FILE: &str = "golden/checksums.txt";
+const GOLDEN_DIR: &str = "golden";
 
 /// 명령 실행.
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -39,14 +43,59 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         return update_checksums(&root);
     }
 
-    let Some(entries) = load_entries(&root) else {
-        println!("SKIP verify-golden: {CHECKSUM_FILE} 없음(골든 코퍼스 미구성)");
-        return ExitCode::SUCCESS;
+    verify(&root)
+}
+
+/// `gate`에서 부른다.
+pub(crate) fn verify_in_gate() -> ExitCode {
+    run(&[])
+}
+
+fn verify(root: &Path) -> ExitCode {
+    let golden_files = collect_files(&root.join(GOLDEN_DIR));
+
+    let text = match std::fs::read_to_string(root.join(CHECKSUM_FILE)) {
+        Ok(text) => text,
+        Err(err) => {
+            if golden_files.is_empty() {
+                println!("SKIP verify-golden: {CHECKSUM_FILE} 없음(골든 코퍼스 미구성)");
+                return ExitCode::SUCCESS;
+            }
+            eprintln!(
+                "FAIL verify-golden: 골든 파일 {}개가 있는데 {CHECKSUM_FILE}를 읽을 수 없다 ({err})",
+                golden_files.len()
+            );
+            eprintln!("`cargo xtask verify-golden --update`로 다시 만들고 diff를 리뷰한다.");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let entries = match parse_entries(&text) {
+        Ok(entries) => entries,
+        Err(errors) => {
+            eprintln!(
+                "FAIL verify-golden: {CHECKSUM_FILE} 형식 오류 {}건",
+                errors.len()
+            );
+            for error in &errors {
+                eprintln!("  - {error}");
+            }
+            eprintln!("형식: `<16자리 hex>  golden/<경로>` (경로 구분자는 `/`).");
+            return ExitCode::FAILURE;
+        }
     };
 
     if entries.is_empty() {
-        println!("SKIP verify-golden: 골든 엔트리 0개");
-        return ExitCode::SUCCESS;
+        if golden_files.is_empty() {
+            println!("SKIP verify-golden: 골든 엔트리 0개(코퍼스 미구성)");
+            return ExitCode::SUCCESS;
+        }
+        eprintln!(
+            "FAIL verify-golden: 골든 파일 {}개가 있는데 {CHECKSUM_FILE} 엔트리가 0개다",
+            golden_files.len()
+        );
+        eprintln!("`cargo xtask verify-golden --update`로 체크섬을 기록한다.");
+        return ExitCode::FAILURE;
     }
 
     let mut failures = Vec::new();
@@ -65,6 +114,15 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         }
     }
 
+    // `--update` 없이 새 골든을 커밋하면 검사 대상에서 조용히 빠지므로 여기서 잡는다.
+    let registered: std::collections::BTreeSet<&str> =
+        entries.iter().map(|(_hash, rel)| rel.as_str()).collect();
+    for rel in &golden_files {
+        if !registered.contains(rel.as_str()) {
+            failures.push(format!("{rel}: 체크섬에 없는 골든 파일"));
+        }
+    }
+
     if failures.is_empty() {
         println!("PASS verify-golden: {}개 엔트리 일치", entries.len());
         ExitCode::SUCCESS
@@ -80,43 +138,67 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// `gate`에서 부른다. 골든이 없으면 통과(스타터 기본 상태).
-pub(crate) fn verify_in_gate() -> ExitCode {
-    run(&[])
-}
-
-fn load_entries(root: &Path) -> Option<Vec<(u64, String)>> {
-    let text = std::fs::read_to_string(root.join(CHECKSUM_FILE)).ok()?;
+/// `checksums.txt` 본문을 `(체크섬, 경로)` 목록으로 읽는다.
+///
+/// 무시하는 줄은 빈 줄과 `#` 주석뿐이다. 그 밖의 어긋난 줄은 전부 모아 돌려준다.
+fn parse_entries(text: &str) -> Result<Vec<(u64, String)>, Vec<String>> {
     let mut entries = Vec::new();
+    let mut errors = Vec::new();
 
-    for line in text.lines() {
-        let line = line.trim();
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+
+        let line_no = index + 1;
         let mut parts = line.split_whitespace();
-        let (Some(hash), Some(path)) = (parts.next(), parts.next()) else {
+        let (Some(hash), Some(path), None) = (parts.next(), parts.next(), parts.next()) else {
+            errors.push(format!(
+                "{line_no}행: `<체크섬>  <경로>` 두 필드가 아니다: {line}"
+            ));
             continue;
         };
-        if let Ok(value) = u64::from_str_radix(hash, 16) {
-            entries.push((value, path.to_owned()));
+
+        if hash.len() != 16 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            errors.push(format!("{line_no}행: 체크섬이 16자리 hex가 아니다: {hash}"));
+            continue;
         }
+        let Ok(value) = u64::from_str_radix(hash, 16) else {
+            errors.push(format!("{line_no}행: 체크섬을 읽을 수 없다: {hash}"));
+            continue;
+        };
+
+        if path.contains('\\') {
+            errors.push(format!(
+                "{line_no}행: 경로 구분자가 `\\`다(항상 `/`로 기록한다): {path}"
+            ));
+            continue;
+        }
+        if !path.starts_with("golden/") || path.contains("..") {
+            errors.push(format!(
+                "{line_no}행: 경로는 `golden/` 아래여야 한다: {path}"
+            ));
+            continue;
+        }
+
+        entries.push((value, path.to_owned()));
     }
 
-    Some(entries)
+    if errors.is_empty() {
+        Ok(entries)
+    } else {
+        Err(errors)
+    }
 }
 
 fn update_checksums(root: &Path) -> ExitCode {
-    let golden_dir = root.join("golden");
-    let mut files = Vec::new();
-    collect_files(&golden_dir, &golden_dir, &mut files);
+    let files = collect_files(&root.join(GOLDEN_DIR));
 
     if files.is_empty() {
-        println!("SKIP verify-golden --update: golden/ 아래에 파일이 없다");
+        println!("SKIP verify-golden --update: {GOLDEN_DIR}/ 아래에 파일이 없다");
         return ExitCode::SUCCESS;
     }
-
-    files.sort();
 
     let mut out =
         String::from("# cargo xtask verify-golden --update 로 생성. 직접 고치지 않는다.\n");
@@ -150,20 +232,38 @@ fn update_checksums(root: &Path) -> ExitCode {
     }
 }
 
-fn collect_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
+/// `golden/` 아래 파일을 `golden/<상대 경로>` 형태(`/` 구분자)로 모아 정렬한다.
+///
+/// `checksums.txt` 자신은 대상이 아니다(자기 체크섬을 넣으면 갱신할 때마다 어긋난다).
+fn collect_files(golden_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    collect(golden_dir, golden_dir, &mut out);
+    out.sort();
+    out
+}
+
+fn collect(base: &Path, dir: &Path, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_files(base, &path, out);
+            collect(base, &path, out);
         } else if path.file_name().is_some_and(|name| name != "checksums.txt")
             && let Ok(rel) = path.strip_prefix(base)
         {
-            out.push(format!("golden/{}", rel.display()));
+            out.push(format!("{GOLDEN_DIR}/{}", join_components(rel)));
         }
     }
+}
+
+/// 경로를 항상 `/`로 잇는다(Windows `Path::display`의 `\`를 쓰지 않는다).
+fn join_components(path: &Path) -> String {
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn repo_root() -> PathBuf {
@@ -173,7 +273,7 @@ fn repo_root() -> PathBuf {
         .map_or_else(|| PathBuf::from(manifest_dir), Path::to_path_buf)
 }
 
-/// FNV-1a 64비트 체크섰(의존성 없는 골든 비교용).
+/// FNV-1a 64비트 체크섬(의존성 없는 골든 비교용).
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {
@@ -185,12 +285,43 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::fnv1a64;
+    use super::{fnv1a64, join_components, parse_entries};
+    use std::path::Path;
 
     #[test]
     fn fnv_is_stable_and_sensitive() {
         assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
         assert_ne!(fnv1a64(b"a"), fnv1a64(b"b"));
         assert_eq!(fnv1a64(b"wz"), fnv1a64(b"wz"));
+    }
+
+    #[test]
+    fn accepts_well_formed_entries() {
+        let text = "# 주석\n\n0123456789abcdef  golden/wz/base.bin\n";
+        let entries = parse_entries(text).expect("형식 오류가 없어야 한다");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, 0x0123_4567_89ab_cdef);
+        assert_eq!(entries[0].1, "golden/wz/base.bin");
+    }
+
+    #[test]
+    fn rejects_broken_lines_instead_of_skipping_them() {
+        // 16자리 hex가 아닌 체크섬·필드 수 부족·역슬래시·저장소 밖 경로는 모두 실패다.
+        for bad in [
+            "not-a-hash  golden/wz/base.bin",
+            "0123456789abcdef",
+            "0123456789abcdef  golden\\wz\\base.bin",
+            "0123456789abcdef  crates/wcr-wz/src/lib.rs",
+            "0123456789abcdef  golden/../Cargo.toml",
+        ] {
+            let errors = parse_entries(bad).expect_err("깨진 줄은 통과하면 안 된다");
+            assert_eq!(errors.len(), 1, "{bad}");
+        }
+    }
+
+    #[test]
+    fn joins_paths_with_forward_slashes() {
+        let joined = join_components(Path::new("wz").join("nested").join("x.bin").as_path());
+        assert_eq!(joined, "wz/nested/x.bin");
     }
 }

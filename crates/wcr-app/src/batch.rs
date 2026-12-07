@@ -36,9 +36,6 @@ const WORKER_BUDGET: ImageBudget = ImageBudget {
 };
 /// 오류 목록 상한(나머지는 건수만 남긴다).
 pub const MAX_ERRORS: usize = 50;
-/// 저장 파일 이름에 쓸 수 없는 문자.
-const UNSAFE: [char; 9] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
-
 /// 내보낼 종류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BatchFilter {
@@ -452,7 +449,7 @@ fn join_inner(base: &NodePath, root: &WzNode, inner: &str) -> Option<NodePath> {
     Some(path)
 }
 
-/// 카드를 PNG로 저장한다(이름이 겹치면 `-2`).
+/// 카드를 PNG로 저장한다(이름이 겹치면 [`unique_export_path`]의 `-1`, `-2` … 규칙).
 fn save_card(
     output: &Path,
     card: &TooltipCard,
@@ -472,16 +469,8 @@ fn save_card(
     let folder = output.join(kind_folder(kind));
     std::fs::create_dir_all(&folder)
         .map_err(|error| format!("저장 폴더를 만들지 못했다: {error}"))?;
-    let stem = sanitize(name);
-    let mut target = folder.join(format!("{stem}.png"));
-    let mut suffix = 2;
-    while target.exists() {
-        target = folder.join(format!("{stem}-{suffix}.png"));
-        suffix += 1;
-        if suffix > 9_999 {
-            return Err("같은 이름의 파일이 너무 많다".to_owned());
-        }
-    }
+    let stem = crate::export_path::sanitize_file_stem(name, "tooltip");
+    let target = crate::export_path::unique_export_path(&folder, &format!("{stem}.png"));
     std::fs::write(&target, &bytes).map_err(|error| format!("PNG를 저장하지 못했다: {error}"))?;
     Ok(target)
 }
@@ -495,48 +484,6 @@ const fn kind_folder(kind: CharaSimKind) -> &'static str {
         CharaSimKind::Npc => "npc",
         CharaSimKind::SetItem => "setitem",
     }
-}
-
-/// 파일 이름에 쓸 수 없는 문자를 `_`로 바꾼다.
-#[must_use]
-pub fn sanitize(name: &str) -> String {
-    let mut out: String = name
-        .chars()
-        .map(|ch| {
-            if UNSAFE.contains(&ch) || ch.is_control() {
-                '_'
-            } else {
-                ch
-            }
-        })
-        .collect();
-    out = out.trim().trim_matches('.').to_owned();
-    if out.chars().count() > 80 {
-        out = out.chars().take(80).collect();
-        out = out.trim_end_matches([' ', '.']).to_owned();
-    }
-    if out.is_empty() {
-        "tooltip".to_owned()
-    } else if is_windows_device(&out) {
-        format!("{out}_")
-    } else {
-        out
-    }
-}
-
-/// 윈도에서 파일 이름으로 쓸 수 없는 **예약 장치 이름**인가(`CON`, `NUL`, `COM1` …).
-///
-/// 예약 이름은 확장자가 붙어도(`CON.png`) 만들 수 없다. 뒤에 `_`를 붙여 피한다.
-fn is_windows_device(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
-        return true;
-    }
-    let bytes = upper.as_bytes();
-    bytes.len() == 4
-        && (bytes[..3] == *b"COM" || bytes[..3] == *b"LPT")
-        && bytes[3].is_ascii_digit()
-        && bytes[3] != b'0'
 }
 
 /// 폴더 접두 아래의 이미지 노드를 모은다(전위 순회).
@@ -586,7 +533,7 @@ fn matches_folder(name_path: &str, folder: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{BatchFilter, matches_folder, sanitize};
+    use super::{BatchFilter, matches_folder};
     use crate::charsim::CharaSimKind;
 
     #[test]
@@ -609,25 +556,6 @@ mod tests {
         assert!(!matches_folder("Cape/01003000.img", "Cap"));
         assert!(matches_folder("Cape/01003000.img", "Cape/"));
         assert!(!matches_folder("Cap/01002000.img", "Ca"));
-    }
-
-    #[test]
-    fn sanitize_removes_path_separators() {
-        assert_eq!(sanitize("빨간 모자"), "빨간 모자");
-        assert_eq!(sanitize("a/b\\c:d*e?f"), "a_b_c_d_e_f");
-        assert_eq!(sanitize("  "), "tooltip");
-        assert_eq!(sanitize("..."), "tooltip");
-    }
-
-    /// 윈도 예약 이름(`CON`, `NUL`, `COM1` …)은 `.png`이 붙어도 파일을 만들 수 없다.
-    #[test]
-    fn sanitize_escapes_windows_device_names() {
-        for name in ["CON", "nul", "Com1", "lpt9", "PRN", "AUX"] {
-            let out = sanitize(name);
-            assert_ne!(out, name, "{name}이 그대로 남았다");
-            assert!(!out.is_empty());
-        }
-        assert_eq!(sanitize("CONSOLE"), "CONSOLE");
     }
 }
 

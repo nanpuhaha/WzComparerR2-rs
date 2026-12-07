@@ -450,23 +450,6 @@ impl ExportFormat {
     }
 }
 
-/// 같은 이름이 이미 있으면 `-1`·`-2` …를 붙인 경로를 고른다(기존 파일을 덮어쓰지 않는다).
-///
-/// 예전에는 초 단위 파일명 하나뿐이라 같은 초에 두 번 내보내면 앞 결과가 사라졌다.
-fn unique_export_path(dir: &Path, stem: &str, extension: &str) -> PathBuf {
-    let candidate = dir.join(format!("{stem}.{extension}"));
-    if !candidate.exists() {
-        return candidate;
-    }
-    for sequence in 1..=u32::MAX {
-        let candidate = dir.join(format!("{stem}-{sequence}.{extension}"));
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    dir.join(format!("{stem}-{}.{extension}", u32::MAX))
-}
-
 /// 검색 탭의 상태(UI 밖에 두어 테스트가 직접 검사한다).
 #[derive(Debug)]
 pub struct SearchPanel {
@@ -684,7 +667,8 @@ impl SearchPanel {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or_default();
-        let target = unique_export_path(dir, &format!("search-{stamp}"), format.extension());
+        let name = format!("search-{stamp}.{}", format.extension());
+        let target = crate::export_path::unique_export_path(dir, &name);
         std::fs::write(&target, text)
             .map_err(|error| format!("검색 결과를 저장하지 못했다: {error}"))?;
         self.note = format!("결과를 저장했다: {}", target.display());

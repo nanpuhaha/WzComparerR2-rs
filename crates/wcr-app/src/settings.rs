@@ -109,7 +109,7 @@ impl Settings {
         Self::config_dir_with(|key| std::env::var_os(key))
     }
 
-    /// 환경 변수 조회를 주입할 수 있는 [`Settings::config_dir`](테스트용).
+    /// 환경 변수 조회를 주입할 수 있는 `config_dir`(테스트용).
     #[must_use]
     pub fn config_dir_with(lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
         if let Some(dir) = lookup("WCR_CONFIG_DIR") {

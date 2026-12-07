@@ -6,7 +6,7 @@
 //! # 지금 있는 것
 //!
 //! Slice 1: [`gear`]·[`item`]·[`text`]·[`tooltip`].
-//! Slice 2: [`skill`]·[`mob`]·[`npc`]·[`setitem`] 모델, [`potential`](잠재)·[`addition`](플레임),
+//! Slice 2: [`skill`]·[`mob`]·[`npc`]·[`setitem`] 모델, `potential`(잠재)·`addition`(플레임),
 //! 그리고 그 네 종류의 툴팁 카드(같은 [`tooltip`] 모듈).
 //!
 //! # 다음(Slice 3+)

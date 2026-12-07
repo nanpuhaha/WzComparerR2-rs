@@ -16,6 +16,13 @@ path = "src/main.rs"
 name = "wcr_app"
 path = "src/lib.rs"
 
+[features]
+# 실제 오디오 출력 장치(cpal)를 켠다. 끄면 무음 백엔드로 폴백한다(MAP-11).
+# Linux에서 이 기능은 `libasound2-dev` + `pkg-config`를 요구하므로, 그게 없는
+# 헤드리스 환경은 `--no-default-features`로 gate를 돌린다(`cargo xtask gate`가 자동 감지).
+default = ["audio-cpal"]
+audio-cpal = ["wcr-render/audio-cpal"]
+
 [dependencies]
 wcr-wz.workspace = true
 wcr-core.workspace = true
@@ -28,7 +35,7 @@ egui_dock.workspace = true
 # 통합 테스트는 합성 WZ/MS를 파일로 써서 실제 열기 경로를 검증한다.
 wcr-wz = { workspace = true, features = ["fixtures"] }
 egui_kittest.workspace = true
-kittest = "0.5"
+kittest.workspace = true
 
 [lints]
 workspace = true

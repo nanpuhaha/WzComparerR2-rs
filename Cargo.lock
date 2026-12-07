@@ -3936,7 +3936,6 @@ dependencies = [
  "pollster 0.4.0",
  "symphonia",
  "wcr-core",
- "wcr-wz",
  "wgpu",
 ]
 

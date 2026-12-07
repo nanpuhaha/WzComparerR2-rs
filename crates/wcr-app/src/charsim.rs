@@ -595,19 +595,12 @@ impl CharaSimState {
     }
 
     /// 미리보기를 저장할 PNG 파일 이름.
+    ///
+    /// 이름 규칙은 `export_path` 모듈 한 곳에 있다(사운드·카드·맵·검색 결과와 같다).
     #[must_use]
     pub fn png_name(preview: &CharaSimPreview) -> String {
-        let stem: String = preview
-            .title
-            .chars()
-            .map(|ch| if ch.is_alphanumeric() { ch } else { '_' })
-            .collect();
-        let stem = stem.trim_matches('_');
-        if stem.is_empty() {
-            "tooltip".to_owned()
-        } else {
-            format!("{stem}.png")
-        }
+        let stem = crate::export_path::sanitize_file_stem(&preview.title, "tooltip");
+        format!("{stem}.png")
     }
 }
 

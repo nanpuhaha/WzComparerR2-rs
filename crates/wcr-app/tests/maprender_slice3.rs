@@ -85,9 +85,9 @@ fn selected_state() -> (Fixture, AppState) {
     let mut state = expanded_state(&path);
     let row = find_row(&state, "100000002.img").expect("맵 이미지 행");
     state.select(&row);
-    let mut export = std::env::temp_dir();
-    export.push(format!("wcr-map3-export-{}", std::process::id()));
-    state.export_dir = export;
+    // 내보내기 폴더도 픽스처마다 따로 둔다. 프로세스 공용 폴더를 쓰면 병렬 테스트가 같은 파일을
+    // 덮어써 레이스가 나고, 실패 시 임시 파일이 남는다(Fixture::drop이 지운다).
+    state.export_dir = fixture.dir.join("export");
     (fixture, state)
 }
 
@@ -97,9 +97,7 @@ fn selected_state_from(bytes: Vec<u8>, image_name: &str) -> (Fixture, AppState) 
     let mut state = expanded_state(&path);
     let row = find_row(&state, image_name).expect("맵 이미지 행");
     state.select(&row);
-    let mut export = std::env::temp_dir();
-    export.push(format!("wcr-map3-export-{}", std::process::id()));
-    state.export_dir = export;
+    state.export_dir = fixture.dir.join("export");
     (fixture, state)
 }
 
