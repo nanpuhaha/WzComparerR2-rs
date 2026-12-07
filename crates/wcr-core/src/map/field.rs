@@ -78,13 +78,13 @@ impl Foothold {
     /// 왼쪽 벽인가(원본 `LeftWall`).
     #[must_use]
     pub const fn is_left_wall(&self) -> bool {
-        self.is_wall() && self.y1 <= self.y2
+        self.is_vertical() && self.y1 <= self.y2
     }
 
     /// 오른쪽 벽인가(원본 `RightWall`).
     #[must_use]
     pub const fn is_right_wall(&self) -> bool {
-        self.is_wall() && self.y1 >= self.y2
+        self.is_vertical() && self.y1 >= self.y2
     }
 
     /// 기울기(높이/길이, 벽이면 0 — 원본 `SlopeFactor`).
@@ -93,10 +93,14 @@ impl Foothold {
         if self.is_wall() {
             return 0.0;
         }
-        let dx = (self.x2 - self.x1) as f32;
-        let dy = (self.y2 - self.y1) as f32;
-        let length = (dx * dx + dy * dy).sqrt();
-        if length > 0.0 { dy / length } else { 0.0 }
+        let dx = f64::from(self.x2) - f64::from(self.x1);
+        let dy = f64::from(self.y2) - f64::from(self.y1);
+        let length = dx.hypot(dy);
+        if length > 0.0 {
+            (dy / length) as f32
+        } else {
+            0.0
+        }
     }
 
     /// 기울기 법선 계수(원본 `SlopeNormalFactor`).
@@ -105,10 +109,14 @@ impl Foothold {
         if self.is_wall() {
             return 1.0;
         }
-        let dx = (self.x2 - self.x1) as f32;
-        let dy = (self.y2 - self.y1) as f32;
-        let length = (dx * dx + dy * dy).sqrt();
-        if length > 0.0 { dx.abs() / length } else { 1.0 }
+        let dx = f64::from(self.x2) - f64::from(self.x1);
+        let dy = f64::from(self.y2) - f64::from(self.y1);
+        let length = dx.hypot(dy);
+        if length > 0.0 {
+            (dx.abs() / length) as f32
+        } else {
+            1.0
+        }
     }
 
     /// 발판이 차지하는 사각형(원본 `FootholdArea`).
@@ -349,8 +357,8 @@ impl LadderRope {
 
     /// 길이(절댓값).
     #[must_use]
-    pub fn length(&self) -> i32 {
-        (self.y2 - self.y1).abs()
+    pub const fn length(&self) -> u32 {
+        self.y2.abs_diff(self.y1)
     }
 }
 
@@ -400,11 +408,11 @@ pub struct Life {
     /// `mobTime` — 리스폰 주기(ms).
     pub mob_time: i32,
     /// `cy`.
-    pub cy: i32,
+    pub cy: Option<i32>,
     /// `rx0` — 이동 범위 왼쪽.
-    pub rx0: i32,
+    pub rx0: Option<i32>,
     /// `rx1` — 이동 범위 오른쪽.
-    pub rx1: i32,
+    pub rx1: Option<i32>,
 }
 
 impl Life {
@@ -426,9 +434,9 @@ impl Life {
             hide: flag_of(node.find("hide")),
             flip: flag_of(node.find("f")),
             mob_time: int_of(node.find("mobTime")).unwrap_or(0),
-            cy: int_of(node.find("cy")).unwrap_or(0),
-            rx0: int_of(node.find("rx0")).unwrap_or(0),
-            rx1: int_of(node.find("rx1")).unwrap_or(0),
+            cy: int_of(node.find("cy")),
+            rx0: int_of(node.find("rx0")),
+            rx1: int_of(node.find("rx1")),
         }
     }
     /// 스프라이트 키(`Mob|Npc/<id>.img/stand/0`).
@@ -784,11 +792,22 @@ mod tests {
         assert_eq!(life.kind, LifeKind::Npc);
         assert_eq!(life.id, 9_010_000);
         assert_eq!(life.foothold, 44);
+        assert_eq!(life.cy, None);
+        assert_eq!(life.rx0, None);
+        assert_eq!(life.rx1, None);
         assert_eq!(life.kind.label(), "NPC");
         assert_eq!(
             life.sprite_key().as_deref(),
             Some("Npc/9010000.img/stand/0")
         );
+
+        npc.push(WzNode::int("cy", 0));
+        npc.push(WzNode::int("rx0", 0));
+        npc.push(WzNode::int("rx1", 0));
+        let zero_coords = Life::from_node(&npc, 0);
+        assert_eq!(zero_coords.cy, Some(0));
+        assert_eq!(zero_coords.rx0, Some(0));
+        assert_eq!(zero_coords.rx1, Some(0));
     }
 
     #[test]
@@ -907,6 +926,24 @@ mod tests {
             .expect("16진 문자열");
         assert_eq!(ambient.a, 0x80);
         assert_eq!((ambient.r, ambient.g, ambient.b), (255, 255, 255));
+
+        // 음수 10진 문자열("-256")과 Short(-1) 부호확장.
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::string("ambient_color", "-256"));
+        let ambient = MapLight::from_node(&node)
+            .ambient_color
+            .expect("음수 10진 문자열");
+        assert_eq!(
+            (ambient.r, ambient.g, ambient.b, ambient.a),
+            (255, 255, 0, 255)
+        );
+
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::new("back_color", wcr_wz::WzValue::Short(-1)));
+        let back = MapLight::from_node(&node)
+            .back_color
+            .expect("Short 부호확장");
+        assert_eq!((back.r, back.g, back.b, back.a), (255, 255, 255, 255));
     }
 
     #[test]
@@ -919,6 +956,17 @@ mod tests {
         let mut node = WzNode::directory("light");
         node.push(WzNode::string("luminance_limit", " 2 "));
         assert!((MapLight::from_node(&node).luminance_limit - 2.0).abs() < 1e-6);
+
+        // NaN/Infinity는 통과하지 않는다.
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::new(
+            "luminance_limit",
+            wcr_wz::WzValue::Float(f32::NAN),
+        ));
+        assert_eq!(MapLight::from_node(&node).luminance_limit, 0.0);
+        let mut node = WzNode::directory("light");
+        node.push(WzNode::string("luminance_limit", "inf"));
+        assert_eq!(MapLight::from_node(&node).luminance_limit, 0.0);
     }
 
     #[test]
@@ -979,5 +1027,49 @@ mod tests {
         assert_eq!(map_light.lights[0].inner_radius, 40.0);
         assert!((map_light.lights[0].outer_radius - 120.5).abs() < 1e-6);
         assert!(map_light.lights[0].color.is_none());
+    }
+
+    #[test]
+    fn reversed_ceiling_is_not_classified_as_vertical_wall() {
+        let ceiling = Foothold {
+            id: 1,
+            x1: 200,
+            y1: 50,
+            x2: 100,
+            y2: 50,
+            ..Foothold::from_node(&WzNode::directory("1"), 0, 0)
+        };
+        assert!(ceiling.is_reversed());
+        assert!(ceiling.is_wall());
+        assert!(!ceiling.is_vertical());
+        assert!(!ceiling.is_left_wall());
+        assert!(!ceiling.is_right_wall());
+    }
+
+    #[test]
+    fn slope_and_ladder_length_handle_extreme_coordinates() {
+        let wide = Foothold {
+            id: 1,
+            x1: -1_500_000_000,
+            y1: -1_500_000_000,
+            x2: 1_500_000_000,
+            y2: 1_500_000_000,
+            ..Foothold::from_node(&WzNode::directory("1"), 0, 0)
+        };
+        assert!(wide.slope_factor().is_finite());
+        assert!(wide.slope_normal_factor().is_finite());
+        assert!(wide.slope_factor() > 0.0);
+        assert!(wide.slope_normal_factor() > 0.0);
+
+        let extreme_rope = LadderRope {
+            index: 0,
+            x: 0,
+            y1: i32::MIN,
+            y2: i32::MAX,
+            is_ladder: true,
+            up: false,
+            page: 0,
+        };
+        assert_eq!(extreme_rope.length(), u32::MAX);
     }
 }

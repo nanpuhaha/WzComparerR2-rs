@@ -4,8 +4,8 @@ minimap=none
 back=0(front=0) portals=0 life=2 foothold_groups=2 footholds=4 ladder_ropes=1 reactors=0 particles=0 lights=0
 layer0: tS=Some("tsA") tiles=1 objs=0
 sim steps=90 life=1 mobs=1 npcs=1 ladders=1 previews=0 missing=0
-pose0=x=55.8 y=80.0 flip=false ani=stand
-ai0:id=100100 kind=Mob fh=1 moving=stand
+pose0=x=54.6 y=80.0 flip=true ani=move
+ai0:id=100100 kind=Mob fh=1 moving=move
 ai1:id=9010000 kind=Npc fh=3 moving=stand
-frame=200x160 fnv1a64=43e63c03661fdd96
-capture=200x120 png_fnv1a64=9a90769be633f7e3
+frame=200x160 fnv1a64=8816250026b81a5e
+capture=200x120 png_fnv1a64=9b96466c79dca3b7

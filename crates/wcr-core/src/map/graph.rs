@@ -32,6 +32,9 @@ pub struct PortalGraph {
 /// 원본과 같이 `<맵ID/10000000>` 자리를 먼저 보고, 없으면 모든 자식에서 `<맵ID>`를 찾는다.
 #[must_use]
 pub fn graph_portals(root: &WzNode, map_id: i32) -> Vec<PortalGraph> {
+    if map_id < 0 {
+        return Vec::new();
+    }
     let name = format!("{map_id:09}");
     let directory = map_id / 10_000_000;
     let map_node = root
@@ -81,6 +84,9 @@ pub const fn area_code_of(map_id: i32) -> i32 {
 /// 지역 코드로 이름을 찾는다.
 #[must_use]
 pub fn area_name(codes: &[(i32, String)], map_id: i32) -> Option<&str> {
+    if map_id < 0 {
+        return None;
+    }
     let code = area_code_of(map_id);
     codes
         .iter()
@@ -174,5 +180,11 @@ mod tests {
         assert_eq!(area_name(&codes, 200_040_000), Some("커닝시티"));
         assert_eq!(area_name(&codes, 300_000_000), None);
         assert_eq!(area_code_of(100_000_000), 100);
+
+        let mut island_codes = codes;
+        island_codes.push((0, "메이플 아일랜드".to_owned()));
+        assert_eq!(area_name(&island_codes, 100), Some("메이플 아일랜드"));
+        assert_eq!(area_name(&island_codes, -1), None);
+        assert!(graph_portals(&root, -1).is_empty());
     }
 }

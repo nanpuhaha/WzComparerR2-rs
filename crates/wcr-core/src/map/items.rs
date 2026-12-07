@@ -188,7 +188,7 @@ impl Back {
             wy: int_of(node.find("wy")).unwrap_or(0),
             flow_x: int_of(node.find("flowX")),
             flow_y: int_of(node.find("flowY")),
-            alpha: u8::try_from(int_of(node.find("a")).unwrap_or(255)).unwrap_or(255),
+            alpha: int_of(node.find("a")).unwrap_or(255).clamp(0, 255) as u8,
             tile_mode: TileMode::from_type(int_of(node.find("type")).unwrap_or(0)),
             screen_mode: int_of(node.find("screenMode")).unwrap_or(0),
             flip: flag_of(node.find("f")),
@@ -362,10 +362,7 @@ impl ObjMotion {
                 let mut children: Vec<(i64, &WzNode)> = move_node
                     .children
                     .iter()
-                    .enumerate()
-                    .map(|(position, child)| {
-                        (child.name.parse::<i64>().unwrap_or(position as i64), child)
-                    })
+                    .filter_map(|child| child.name.parse::<i64>().ok().map(|index| (index, child)))
                     .collect();
                 children.sort_by_key(|(index, _)| *index);
                 let mut start_pos = (0_i32, 0_i32);
@@ -382,7 +379,7 @@ impl ObjMotion {
                     };
                     start_pos.0 = start_pos.0.saturating_add(node.move_w);
                     start_pos.1 = start_pos.1.saturating_add(node.move_h);
-                    start_time = start_time.saturating_add(node.total_period());
+                    start_time = start_time.saturating_add(node.total_period().max(0));
                     nodes.push(node);
                 }
             }
@@ -414,7 +411,7 @@ impl ObjMotion {
     pub fn total_period(&self) -> i32 {
         self.nodes
             .last()
-            .map(|node| node.start_time.saturating_add(node.total_period()))
+            .map(|node| node.start_time.saturating_add(node.total_period().max(0)))
             .unwrap_or(0)
     }
 
@@ -425,14 +422,60 @@ impl ObjMotion {
             return None;
         }
         let time = time_ms.rem_euclid(total);
-        self.nodes
-            .iter()
-            .find(|node| time < i64::from(node.start_time) + i64::from(node.total_period()))
+        self.nodes.iter().find(|node| {
+            time < i64::from(node.start_time).saturating_add(i64::from(node.total_period().max(0)))
+        })
+    }
+
+    /// `moveType = 7 | 8` 왕복 위상(`2 * total_period` 주기): `(구간, 되돌아가는 중인가, 구간 내 경과 ms)`.
+    fn ping_pong_phase(&self, time_ms: u32) -> Option<(&ObjMoveNode, bool, f64)> {
+        let total = i64::from(self.total_period());
+        if total <= 0 {
+            return None;
+        }
+        let cycle = total.checked_mul(2)?;
+        let phase = i64::from(time_ms).rem_euclid(cycle);
+        if phase < total {
+            let node = self.nodes.iter().find(|node| {
+                let duration = i64::from(node.total_period().max(0));
+                duration > 0 && phase < i64::from(node.start_time).saturating_add(duration)
+            })?;
+            let local = phase - i64::from(node.start_time);
+            Some((node, false, local as f64))
+        } else {
+            let return_time = phase - total;
+            let node = self.nodes.iter().rev().find(|node| {
+                let duration = i64::from(node.total_period().max(0));
+                let rev_end = total - i64::from(node.start_time);
+                duration > 0 && return_time < rev_end
+            })?;
+            let duration = i64::from(node.total_period().max(0));
+            let rev_start = total - (i64::from(node.start_time) + duration);
+            let local = return_time - rev_start;
+            Some((node, true, local as f64))
+        }
     }
 
     /// `time_ms`에서의 위치 보정(원본 `GetMovingObjPos`).
     #[must_use]
     pub fn offset(&self, time_ms: u32) -> (f32, f32) {
+        if matches!(self.move_type, 7 | 8) {
+            let Some((node, back, local)) = self.ping_pong_phase(time_ms) else {
+                return (0.0, 0.0);
+            };
+            if node.move_p <= 0 {
+                return (node.start_pos.0 as f32, node.start_pos.1 as f32);
+            }
+            let period = f64::from(node.move_p);
+            let mut progress = ((local - f64::from(node.move_delay)) / period).clamp(0.0, 1.0);
+            if back {
+                progress = 1.0 - progress;
+            }
+            return (
+                (f64::from(node.move_w) * progress + f64::from(node.start_pos.0)) as f32,
+                (f64::from(node.move_h) * progress + f64::from(node.start_pos.1)) as f32,
+            );
+        }
         let Some(node) = self.current_node(i64::from(time_ms)) else {
             return (0.0, 0.0);
         };
@@ -462,31 +505,6 @@ impl ObjMotion {
                 (
                     lerp(0.0, w, progress) + f64::from(node.start_pos.0),
                     lerp(0.0, h, progress) + f64::from(node.start_pos.1),
-                )
-            }
-            7 | 8 => {
-                let half = (f64::from(node.move_delay) + period) * 2.0;
-                // `moveDelay`가 `-moveP`면 `half == 0`이다 — `rem_euclid(0.0)`은 `NaN`을 만들고,
-                // 그 값이 그대로 좌표가 되면 그림이 사라진다(`flip`의 같은 가드).
-                if half.is_nan() || half <= 0.0 {
-                    return (node.start_pos.0 as f32, node.start_pos.1 as f32);
-                }
-                // 이 구간의 시작 시각·시작 위치를 존중한다. 전체 시각을 구간 길이 하나로 나누면
-                // (예전 동작) 둘째 구간의 위상이 어긋나고 `StartTime`이 무시된다. 대신 구간 시작
-                // 시각만큼 빼고 진동 주기(`half`)의 나머지를 쓴다 — 한 구간짜리 데이터는 종전과 같다.
-                time -= f64::from(node.start_time);
-                time = time.rem_euclid(half);
-                let back = time >= half / 2.0;
-                if back {
-                    time -= half / 2.0;
-                }
-                let mut progress = ((time - f64::from(node.move_delay)) / period).clamp(0.0, 1.0);
-                if back {
-                    progress = 1.0 - progress;
-                }
-                (
-                    w * progress + f64::from(node.start_pos.0),
-                    h * progress + f64::from(node.start_pos.1),
                 )
             }
             _ => (0.0, 0.0),
@@ -531,14 +549,12 @@ impl ObjMotion {
         if self.move_type != 8 {
             return base;
         }
-        let Some(node) = self.current_node(i64::from(time_ms)) else {
+        let Some((node, back, _)) = self.ping_pong_phase(time_ms) else {
             return base;
         };
-        let half = (f64::from(node.move_delay) + f64::from(node.move_p)) * 2.0;
-        if half <= 0.0 {
+        if node.move_p <= 0 {
             return base;
         }
-        let back = f64::from(time_ms).rem_euclid(half) >= half / 2.0;
         if back { !base } else { base }
     }
 }
@@ -856,5 +872,86 @@ mod tests {
 
         let empty = WzNode::directory("2");
         assert_eq!(Obj::from_node(&empty, 0).sprite_key(), None);
+    }
+
+    #[test]
+    fn back_alpha_clamps_negative_to_zero_and_above_to_255() {
+        let mut neg = WzNode::directory("0");
+        neg.push(WzNode::int("a", -5));
+        assert_eq!(Back::from_node(&neg, 0).alpha, 0);
+
+        let mut high = WzNode::directory("1");
+        high.push(WzNode::int("a", 300));
+        assert_eq!(Back::from_node(&high, 1).alpha, 255);
+    }
+
+    #[test]
+    fn obj_motion_skips_non_numeric_move_nodes_and_clamps_negative_period() {
+        let mut frame = WzNode::directory("0");
+        frame.push(WzNode::int("moveType", 6));
+        let mut move_node = WzNode::directory("moveNode");
+        move_node.push(WzNode::directory("info"));
+        let mut first = WzNode::directory("0");
+        first.push(WzNode::int("moveW", 10));
+        first.push(WzNode::int("moveP", 1_000));
+        first.push(WzNode::int("moveDelay", -1_500));
+        let mut second = WzNode::directory("1");
+        second.push(WzNode::int("moveW", 20));
+        second.push(WzNode::int("moveP", 500));
+        move_node.push(first);
+        move_node.push(second);
+        frame.push(move_node);
+
+        let motion = ObjMotion::from_node(&frame).expect("이동 정보");
+        assert_eq!(motion.nodes.len(), 2);
+        assert_eq!(motion.nodes[1].start_time, 0);
+        assert_eq!(motion.total_period(), 500);
+    }
+
+    #[test]
+    fn obj_motion_multi_leg_ping_pong_is_continuous_and_syncs_flip() {
+        let mut frame = WzNode::directory("0");
+        frame.push(WzNode::int("moveType", 8));
+        let mut move_node = WzNode::directory("moveNode");
+        let mut first = WzNode::directory("0");
+        first.push(WzNode::int("moveW", 10));
+        first.push(WzNode::int("moveP", 1_000));
+        let mut second = WzNode::directory("1");
+        second.push(WzNode::int("moveW", 6));
+        second.push(WzNode::int("moveP", 500));
+        move_node.push(first);
+        move_node.push(second);
+        frame.push(move_node);
+
+        let motion = ObjMotion::from_node(&frame).expect("이동 정보");
+        assert_eq!(motion.total_period(), 1_500);
+        // 순방향(0..1500ms): flip=false, 0 -> 10 -> 16.
+        assert!(!motion.flip(500, false));
+        assert!((motion.offset(500).0 - 5.0).abs() < 1e-3);
+        assert!(!motion.flip(1_250, false));
+        assert!((motion.offset(1_250).0 - 13.0).abs() < 1e-3);
+
+        // 역방향(1500..3000ms): flip=true, 16 -> 10 -> 0 (연속).
+        assert!(motion.flip(1_500, false));
+        assert!((motion.offset(1_500).0 - 16.0).abs() < 1e-3);
+        assert!(motion.flip(1_750, false));
+        assert!((motion.offset(1_750).0 - 13.0).abs() < 1e-3);
+        assert!(motion.flip(2_000, false));
+        assert!((motion.offset(2_000).0 - 10.0).abs() < 1e-3);
+        assert!(motion.flip(2_500, false));
+        assert!((motion.offset(2_500).0 - 5.0).abs() < 1e-3);
+
+        // 다음 왕복 시작(3000ms): 다시 0으로 돌아가고 flip=false.
+        assert!(!motion.flip(3_000, false));
+        assert!((motion.offset(3_000).0 - 0.0).abs() < 1e-3);
+
+        // move_p <= 0인 구간에서는 flip도 뒤집히지 않는다.
+        let mut zero_p = WzNode::directory("0");
+        zero_p.push(WzNode::int("moveType", 8));
+        zero_p.push(WzNode::int("moveP", 0));
+        zero_p.push(WzNode::int("moveDelay", 1_000));
+        let zero_motion = ObjMotion::from_node(&zero_p).expect("이동 정보");
+        assert_eq!(zero_motion.offset(750), (0.0, 0.0));
+        assert!(!zero_motion.flip(750, false));
     }
 }

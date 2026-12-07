@@ -16,10 +16,10 @@
 //! * 리젠/피격/공격/추격/비행 타겟은 옮기지 않았다(사용자 입력·데미지가 없으면 관찰할 수 없다).
 //!   `fly` 모션만 있는 몹은 서 있는 그림으로 표시한다(`LifeMotion::can_fly` — Slice 4).
 //! * `MaxFrameRate`(33ms) 클램프와 `MaxMoveSteps`(64)는 원본과 같다.
-//! * `life/cy`가 0(노드 없음)이면 `y`를 기준 높이로 쓴다. 원본은 0을 그대로 써서 발판을 찾지
+//! * `life/cy`가 없으면 `y`를 기준 높이로 쓴다. 원본은 0을 그대로 써서 발판을 찾지
 //!   못하고 `Fixed`가 되는데, 실제 배포본은 항상 `cy`를 채우므로 이 폴백은 없던 데이터용이다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use super::foothold::{FootholdGraph, blocking_contact};
@@ -270,7 +270,7 @@ pub struct LifeController {
     /// 맵 전체 사각형(원본 `availableArea`).
     available: MapRect,
     /// 사이클 방지용 방문 표시(탐색마다 비운다).
-    visited: Vec<usize>,
+    visited: HashSet<usize>,
     /// 그래프 — 맵 하나를 모든 컨트롤러가 **공유**한다(개체마다 복제하지 않는다).
     graph: Arc<FootholdGraph>,
     /// 현재 위치.
@@ -286,12 +286,9 @@ impl LifeController {
     /// ([`LifeSimulation::from_map`]).
     #[must_use]
     pub fn new(life: &Life, graph: Arc<FootholdGraph>) -> Self {
-        let base = (
-            life.x as f32,
-            if life.cy != 0 { life.cy } else { life.y } as f32,
-        );
+        let base = (life.x as f32, life.cy.unwrap_or(life.y) as f32);
         let available = graph.area();
-        let enabled = life.kind == LifeKind::Mob;
+        let enabled = life.kind == LifeKind::Mob && !life.hide;
         let motion = if enabled {
             LifeMotion::default()
         } else {
@@ -338,13 +335,13 @@ impl LifeController {
             enabled,
             random: AiRandom::new(seed),
             available,
-            visited: Vec::new(),
+            visited: HashSet::new(),
             graph,
             pos: base,
             down_jump_enabled: false,
         };
         controller.init_cur_foothold(base);
-        // `life/fh`가 가리키는 발판이 있으면 그 발판을 우선한다(지도가 말하는 바닥).
+        // `init_cur_foothold`가 발판을 못 찾았을 때 `life/fh`가 가리키는 발판을 폴백으로 쓴다.
         if controller.cur_foothold.is_none()
             && life.foothold != 0
             && let Some(index) = controller.graph.index_of(life.foothold)
@@ -549,6 +546,9 @@ impl LifeController {
     }
 
     fn init_cur_foothold(&mut self, pos: (f32, f32)) {
+        if !pos.0.is_finite() || !pos.1.is_finite() {
+            return;
+        }
         let mut below: Option<(i32, usize)> = None;
         let mut upper: Option<(i32, usize)> = None;
         for group in self.graph.groups_at_x(pos.0.round() as i32) {
@@ -560,11 +560,11 @@ impl LifeController {
                     continue;
                 }
                 let area = foothold.area();
-                if pos.0 < area.left as f32 || pos.0 > area.right as f32 {
+                if !(area.left as f32..=area.right as f32).contains(&pos.0) {
                     continue;
                 }
                 let value = self.graph.y_on(foothold, pos.0);
-                if value as f32 >= pos.1 {
+                if f64::from(value) >= f64::from(pos.1) {
                     if below.is_none_or(|(best, _)| value < best) {
                         below = Some((value, *index));
                     }
@@ -593,12 +593,12 @@ impl LifeController {
 
     fn init_move_x_limit(&mut self, life: &Life) {
         let area = self.available;
-        let rx0 = (life.rx0 != 0).then_some(life.rx0);
-        let rx1 = (life.rx1 != 0).then_some(life.rx1);
-        self.min_x = rx0
+        self.min_x = life
+            .rx0
             .map_or(area.left as f32, |value| value as f32)
             .max(area.left as f32);
-        self.max_x = rx1
+        self.max_x = life
+            .rx1
             .map_or(area.right as f32, |value| value as f32)
             .min(area.right as f32);
         // `rx0 > rx1`이거나 `rx1 < available.left`인 발판에서는 두 한계가 뒤집혀
@@ -615,10 +615,9 @@ impl LifeController {
             let mut cursor = self.cur_foothold;
             self.visited.clear();
             while let Some(index) = cursor {
-                if self.visited.contains(&index) {
+                if !self.visited.insert(index) {
                     break;
                 }
-                self.visited.push(index);
                 let Some(prev) = self.graph.prev_of(index) else {
                     break;
                 };
@@ -634,10 +633,9 @@ impl LifeController {
             let mut cursor = self.cur_foothold;
             self.visited.clear();
             while let Some(index) = cursor {
-                if self.visited.contains(&index) {
+                if !self.visited.insert(index) {
                     break;
                 }
-                self.visited.push(index);
                 let Some(next) = self.graph.next_of(index) else {
                     break;
                 };
@@ -676,13 +674,23 @@ impl LifeController {
     }
 
     fn next_foothold(&self, dir: i32) -> Option<usize> {
-        let current = self.cur_foothold?;
-        let next = if dir < 0 {
-            self.graph.prev_of(current)
+        let current_index = self.cur_foothold?;
+        let current = self.graph.get(current_index)?;
+        let next_index = if dir < 0 {
+            self.graph.prev_of(current_index)
         } else {
-            self.graph.next_of(current)
+            self.graph.next_of(current_index)
+        }?;
+        let next = self.graph.get(next_index)?;
+        if next.is_wall() {
+            return None;
+        }
+        let contiguous = if dir < 0 {
+            next.x2 == current.x1 && next.y2 == current.y1
+        } else {
+            next.x1 == current.x2 && next.y1 == current.y2
         };
-        next.filter(|index| self.graph.get(*index).is_some_and(|fh| !fh.is_wall()))
+        contiguous.then_some(next_index)
     }
 
     fn is_last_foothold(&self, dir: i32) -> bool {
@@ -1175,6 +1183,7 @@ impl LifeController {
             .or(use_group);
         let dir = if prev.0 > next.0 { -1 } else { 1 };
         let ydir = if prev.1 > next.1 { -1 } else { 1 };
+        let rect = FootholdGraph::motion_rect(prev, next, 20);
         let mut selected: Option<(f32, usize)> = None;
         if let Some(group) = group {
             for index in self.graph.group_members(group) {
@@ -1185,7 +1194,6 @@ impl LifeController {
                 if !candidate {
                     continue;
                 }
-                let rect = FootholdGraph::motion_rect(prev, next, 20);
                 if !self.graph.candidate_foothold(*index, rect) {
                     continue;
                 }
@@ -1205,18 +1213,17 @@ impl LifeController {
             } else {
                 self.graph.next_of(ray)
             };
-            let mut seen = vec![ray];
+            self.visited.clear();
+            self.visited.insert(ray);
             while let Some(index) = cursor {
-                if seen.contains(&index) {
+                if !self.visited.insert(index) {
                     break;
                 }
-                seen.push(index);
                 let Some(foothold) = self.graph.get(index) else {
                     break;
                 };
                 let different_group = self.graph.group_of(index) != group;
                 let candidate = foothold.is_vertical() || (ydir < 0 && foothold.is_reversed());
-                let rect = FootholdGraph::motion_rect(prev, next, 20);
                 if different_group
                     && candidate
                     && self.graph.candidate_foothold(index, rect)
@@ -1394,6 +1401,9 @@ impl LifeController {
             return;
         }
         let dir = if self.h_speed < 0.0 { -1 } else { 1 };
+        if self.next_foothold(dir).is_some() {
+            return;
+        }
         let trigger = self.h_speed.abs() * 0.28;
         let Some(foothold) = self.current_foothold() else {
             return;
@@ -1425,7 +1435,7 @@ impl LifeController {
             jump_speed_x,
             -JUMP_SPEED,
             true,
-            None,
+            self.cur_foothold,
         ) {
             self.do_jump();
         }
@@ -1445,7 +1455,17 @@ impl LifeController {
         same_group: bool,
         ignored: Option<usize>,
     ) -> bool {
-        if limit_x == 0.0 || max_limit_y - min_limit_y == 0.0 {
+        if !(pos.0.is_finite()
+            && pos.1.is_finite()
+            && limit_x.is_finite()
+            && min_limit_y.is_finite()
+            && max_limit_y.is_finite()
+            && horizontal_speed.is_finite()
+            && start_v_speed.is_finite())
+        {
+            return false;
+        }
+        if limit_x <= 0.0 || max_limit_y - min_limit_y <= 0.0 {
             return false;
         }
         let min_y = pos.1 + min_limit_y;
@@ -1464,23 +1484,44 @@ impl LifeController {
             (self.max_x, self.min_x)
         };
         let dt = 1.0 / 30.0;
-        let steps = (((limit_x / (h_speed.abs().max(1.0) * dt)).ceil())
-            .max(((max_limit_y - min_limit_y) / (MAX_FALL_SPEED * dt)).ceil())
-            .max(1.0) as usize)
-            .min(2048);
-        let rect = MapRect::new(
-            min_x.floor() as i32,
-            min_y.floor() as i32,
-            max_x.ceil() as i32,
-            max_y.ceil() as i32,
-        );
-        let candidates: Vec<usize> = self
-            .graph
-            .group_indices()
-            .filter(|group| !same_group || Some(*group) == self.cur_group)
-            .filter(|group| self.graph.candidate_group(*group, rect))
-            .flat_map(|group| self.graph.group_members(group).to_vec())
-            .collect();
+        let ascent_steps = if start_v_speed < 0.0 {
+            ((-start_v_speed) / (GRAVITY * dt)).ceil()
+        } else {
+            0.0
+        };
+        let accel_steps = (MAX_FALL_SPEED / (GRAVITY * dt)).ceil();
+        let vertical_steps = ascent_steps
+            + accel_steps
+            + ((max_limit_y - min_limit_y) / (MAX_FALL_SPEED * dt)).ceil();
+        let horizontal_steps = if h_speed.abs() > 1e-4 {
+            (limit_x / (h_speed.abs() * dt)).ceil()
+        } else {
+            0.0
+        };
+        let steps = (vertical_steps.max(horizontal_steps).max(1.0) as usize).min(2048);
+        let rect = FootholdGraph::motion_rect((min_x, min_y), (max_x, max_y), 20);
+        let mut floor_candidates = Vec::new();
+        let mut wall_candidates = Vec::new();
+        for group in self.graph.group_indices() {
+            if !self.graph.candidate_group(group, rect) {
+                continue;
+            }
+            let allow_floor = !same_group || Some(group) == self.cur_group;
+            for &index in self.graph.group_members(group) {
+                let Some(foothold) = self.graph.get(index) else {
+                    continue;
+                };
+                if !self.graph.candidate_foothold(index, rect) {
+                    continue;
+                }
+                if foothold.is_vertical() || foothold.is_reversed() {
+                    wall_candidates.push(index);
+                }
+                if allow_floor && !foothold.is_wall() && Some(index) != excluded {
+                    floor_candidates.push(index);
+                }
+            }
+        }
         let mut previous;
         let mut next = pos;
         for _ in 0..steps {
@@ -1489,74 +1530,45 @@ impl LifeController {
             v_speed = (v_speed + GRAVITY * dt).min(MAX_FALL_SPEED);
             let v = next.1 + v_speed * dt;
             next = (h, v);
-            let wall = self.wall_time(previous, next);
+            let mut wall_time = f32::INFINITY;
+            for &index in &wall_candidates {
+                if let Some(foothold) = self.graph.get(index)
+                    && let Some(time) = blocking_contact(foothold, previous, next)
+                    && time < wall_time
+                {
+                    wall_time = time;
+                }
+            }
             if v_speed < 0.0 {
-                if wall.is_some() {
+                if wall_time.is_finite() || next.0 < min_x || next.0 > max_x {
                     break;
                 }
                 continue;
             }
-            if next.0 <= min_x || next.0 >= max_x || next.1 <= min_y || next.1 >= max_y {
-                break;
-            }
-            let wall_time = wall.map_or(f32::INFINITY, |(time, _)| time);
             let mut landing = f32::INFINITY;
-            for index in &candidates {
-                let Some(foothold) = self.graph.get(*index) else {
-                    continue;
-                };
-                if foothold.is_wall() || Some(*index) == excluded {
-                    continue;
-                }
-                if let Some(time) = blocking_contact(foothold, previous, next)
+            for &index in &floor_candidates {
+                if let Some(foothold) = self.graph.get(index)
+                    && let Some(time) = blocking_contact(foothold, previous, next)
                     && time < landing
                 {
-                    landing = time;
+                    let hit_x = previous.0 + (next.0 - previous.0) * time;
+                    let hit_y = previous.1 + (next.1 - previous.1) * time;
+                    if (min_x - COLLISION_TOLERANCE..=max_x + COLLISION_TOLERANCE).contains(&hit_x)
+                        && (min_y - COLLISION_TOLERANCE..=max_y + COLLISION_TOLERANCE)
+                            .contains(&hit_y)
+                    {
+                        landing = time;
+                    }
                 }
             }
             if landing.is_finite() && landing <= wall_time + COLLISION_TOLERANCE {
                 return true;
             }
-            if wall.is_some() {
+            if wall_time.is_finite() || next.0 < min_x || next.0 > max_x || next.1 > max_y {
                 break;
             }
         }
         false
-    }
-
-    /// 벽 접촉만 보는 간단한 판정(궤적 시뮬레이션용).
-    fn wall_time(&self, from: (f32, f32), to: (f32, f32)) -> Option<(f32, usize)> {
-        let group = self
-            .cur_group
-            .filter(|group| {
-                self.graph
-                    .raycast_in_group(*group, from.0, from.1)
-                    .is_some()
-            })
-            .or_else(|| {
-                self.graph
-                    .raycast(from.0, from.1)
-                    .and_then(|index| self.graph.group_of(index))
-            })?;
-        let rect = FootholdGraph::motion_rect(from, to, 20);
-        let mut selected: Option<(f32, usize)> = None;
-        for index in self.graph.group_members(group) {
-            let Some(foothold) = self.graph.get(*index) else {
-                continue;
-            };
-            if !(foothold.is_vertical() || foothold.is_reversed()) {
-                continue;
-            }
-            if !self.graph.candidate_foothold(*index, rect) {
-                continue;
-            }
-            if let Some(time) = blocking_contact(foothold, from, to)
-                && selected.is_none_or(|(best, _)| time < best)
-            {
-                selected = Some((time, *index));
-            }
-        }
-        selected
     }
 
     fn pos_guard(&mut self) {
@@ -1714,9 +1726,9 @@ mod tests {
             x: 50,
             y: 80,
             foothold: 1,
-            cy: 100,
-            rx0: 10,
-            rx1: 190,
+            cy: Some(100),
+            rx0: Some(10),
+            rx1: Some(190),
             ..Life::default()
         }
     }
@@ -1757,7 +1769,7 @@ mod tests {
             x: 30,
             y: 90,
             foothold: 1,
-            cy: 100,
+            cy: Some(100),
             ..Life::default()
         };
         let mut controller = LifeController::new(&life, test_graph(&data));
@@ -1843,8 +1855,8 @@ mod tests {
     #[test]
     fn falls_to_a_lower_foothold_when_the_chain_ends() {
         let mut data = flat_map();
-        // 100에서 끝나는 위 발판과, 그보다 낮은(140) 아래 발판을 `next`로 이어 둔다 — 끝에서
-        // 점프로 닿을 수 없는 높이라 원본 경로는 낙하(`DoFall`)다.
+        // 100에서 끝나는 위 발판과, 떨어져 있는(110,140) 아래 발판을 `next`로 이어 둔다 —
+        // 연속된 발판이 아니므로 끝에서 `do_fall()`로 떨어져 아래 발판에 착지해야 한다.
         data.footholds = vec![FootholdGroup {
             index: 0,
             layer: 0,
@@ -1857,12 +1869,12 @@ mod tests {
             index: 0,
             kind: LifeKind::Mob,
             id: 100_100,
-            x: 50,
+            x: 75,
             y: 80,
             foothold: 1,
-            cy: 80,
-            rx0: 0,
-            rx1: 200,
+            cy: Some(80),
+            rx0: Some(0),
+            rx1: Some(200),
             ..Life::default()
         };
         let mut controller = LifeController::new(&life, test_graph(&data));
@@ -1873,15 +1885,27 @@ mod tests {
             can_jump: true,
             can_fly: false,
         };
-        let mut fell = false;
+        let mut saw_jump_before_fall = false;
+        let mut fell_from_ledge = false;
         let mut landed_lower = false;
         for _ in 0..300 {
             controller.step(33.0);
-            fell |= controller.animation() == LifeAnimation::Fall;
-            landed_lower |=
-                controller.foothold() == 2 && (controller.position().1 - 140.0).abs() < 1.5;
+            if !fell_from_ledge && controller.animation() == LifeAnimation::Jump {
+                saw_jump_before_fall = true;
+            }
+            if controller.animation() == LifeAnimation::Fall && controller.foothold() == -1 {
+                fell_from_ledge = true;
+            }
+            if fell_from_ledge
+                && controller.foothold() == 2
+                && (controller.position().1 - 140.0).abs() < 1.5
+            {
+                landed_lower = true;
+                break;
+            }
         }
-        assert!(fell, "낙하 상태를 관찰하지 못했다");
+        assert!(!saw_jump_before_fall, "낙하 전에 점프로 건너뛰면 안 된다");
+        assert!(fell_from_ledge, "절벽 끝에서 do_fall()이 실행되지 않았다");
         assert!(
             landed_lower,
             "아래 발판에 착지하지 못했다: {:?}",
@@ -1926,9 +1950,9 @@ mod tests {
             x: 60,
             y: 80,
             foothold: 1,
-            cy: 80,
-            rx0: 150,
-            rx1: 50,
+            cy: Some(80),
+            rx0: Some(150),
+            rx1: Some(50),
             ..Life::default()
         };
         let mut controller = LifeController::new(&life, test_graph(&data));
@@ -1972,9 +1996,9 @@ mod tests {
             x: 0,
             y: 80,
             foothold: 1,
-            cy: 80,
-            rx0: -100,
-            rx1: -50,
+            cy: Some(80),
+            rx0: Some(-100),
+            rx1: Some(-50),
             ..Life::default()
         };
         let mut controller = LifeController::new(&life, test_graph(&data));
@@ -2085,5 +2109,198 @@ mod tests {
         for controller in &controllers[1..] {
             assert_eq!(std::sync::Arc::as_ptr(&controller.graph), first);
         }
+    }
+
+    #[test]
+    fn explicit_zero_rx_and_cy_are_respected_not_treated_as_missing() {
+        let mut data = flat_map();
+        data.footholds = vec![FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![
+                // 경사 발판으로 평지 넓힘(±20) 없이 rx0/rx1 경계를 그대로 검증한다.
+                foothold(1, -200, 50, 200, 0, 0, 0),
+                // y=100에 발판이 하나 더 있어도 cy=Some(0)이면 y=0 근처 발판(1번)에 스폰돼야 한다.
+                foothold(2, -200, 100, 200, 100, 0, 0),
+            ],
+        }];
+        let life = Life {
+            index: 0,
+            kind: LifeKind::Mob,
+            id: 100_100,
+            x: 100,
+            y: 100,
+            foothold: 2,
+            cy: Some(0),
+            rx0: Some(0),
+            rx1: Some(150),
+            ..Life::default()
+        };
+        let controller = LifeController::new(&life, test_graph(&data));
+        assert_eq!(controller.min_x, 0.0);
+        assert_eq!(controller.max_x, 150.0);
+        assert_eq!(controller.foothold(), 1);
+    }
+
+    #[test]
+    fn cliff_wall_at_ledge_end_triggers_real_do_fall() {
+        let mut data = flat_map();
+        // 위 발판(0..100, y=80) → 수직 절벽 벽(100, 80..140) → 아래 발판(100..200, y=140)
+        data.footholds = vec![FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![
+                foothold(1, 0, 80, 100, 80, 0, 3),
+                foothold(3, 100, 80, 100, 140, 1, 2),
+                foothold(2, 100, 140, 200, 140, 3, 0),
+            ],
+        }];
+        let life = Life {
+            index: 0,
+            kind: LifeKind::Mob,
+            id: 100_100,
+            x: 80,
+            y: 80,
+            foothold: 1,
+            cy: Some(80),
+            rx0: Some(0),
+            rx1: Some(200),
+            ..Life::default()
+        };
+        let mut controller = LifeController::new(&life, test_graph(&data));
+        controller.set_horizontal(Horizontal::Right);
+        controller.rest = 100.0;
+        let mut saw_fall = false;
+        let mut landed = false;
+        for _ in 0..200 {
+            controller.step(33.0);
+            if controller.animation() == LifeAnimation::Fall && controller.foothold() == -1 {
+                saw_fall = true;
+            }
+            if saw_fall && controller.foothold() == 2 {
+                landed = true;
+                break;
+            }
+        }
+        assert!(saw_fall, "절벽 끝에서 Fall 상태로 진입하지 않았다");
+        assert!(landed, "절벽 아래 발판(2)에 착지하지 못했다");
+    }
+
+    #[test]
+    fn has_possible_foothold_handles_max_limit_y_zero_short_limit_x_and_zero_h_speed() {
+        let mut data = flat_map();
+        data.footholds = vec![FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![
+                foothold(1, 0, 100, 100, 100, 0, 0),
+                foothold(2, 110, 100, 220, 100, 0, 0),
+                foothold(3, 40, 220, 120, 220, 0, 0),
+            ],
+        }];
+        let life = Life {
+            index: 0,
+            kind: LifeKind::Mob,
+            id: 100_100,
+            x: 80,
+            y: 100,
+            foothold: 1,
+            cy: Some(100),
+            rx0: Some(0),
+            rx1: Some(220),
+            ..Life::default()
+        };
+        let controller = LifeController::new(&life, test_graph(&data));
+        // max_limit_y = 0.0 (same height) across a gap: crosses y=100 on landing step
+        assert!(controller.has_possible_foothold(
+            (80.0, 100.0),
+            1,
+            100.0,
+            -80.0,
+            0.0,
+            125.0,
+            -super::JUMP_SPEED,
+            true,
+            None,
+        ));
+        // short limit_x (20px) where horizontal_steps alone was < ascent steps
+        let mut bounded_data = flat_map();
+        bounded_data.footholds = vec![FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![foothold(1, 0, 100, 100, 99, 0, 0)],
+        }];
+        let bounded_life = Life {
+            index: 0,
+            kind: LifeKind::Mob,
+            id: 100_100,
+            x: 80,
+            y: 100,
+            foothold: 1,
+            cy: Some(100),
+            rx0: Some(0),
+            rx1: Some(100),
+            ..Life::default()
+        };
+        let bounded_controller = LifeController::new(&bounded_life, test_graph(&bounded_data));
+        assert!(bounded_controller.has_possible_foothold(
+            (80.0, 100.0),
+            1,
+            20.0,
+            -80.0,
+            0.0,
+            125.0,
+            -super::JUMP_SPEED,
+            true,
+            None,
+        ));
+        // h_speed == 0.0 vertical drop to lower foothold
+        assert!(controller.has_possible_foothold(
+            (80.0, 100.0),
+            1,
+            1000.0,
+            0.0,
+            1500.0,
+            0.0,
+            0.0,
+            false,
+            Some(0),
+        ));
+    }
+
+    #[test]
+    fn hidden_mob_is_disabled_and_excluded_from_simulation_poses() {
+        let mut data = flat_map();
+        let mut hidden = mob(&data, 0);
+        hidden.hide = true;
+        let visible = mob(&data, 1);
+        data.life = vec![hidden, visible];
+        let mut simulation = LifeSimulation::from_map(&data);
+        let before = simulation.controllers()[0].position();
+        for _ in 0..100 {
+            simulation.step(33.0);
+        }
+        assert_eq!(simulation.controllers()[0].position(), before);
+        let poses = simulation.poses();
+        assert!(!poses.contains_key(&0));
+        assert!(poses.contains_key(&1));
+    }
+
+    #[test]
+    fn cyclic_footholds_terminate_in_init_limits_and_h_collision_test() {
+        let mut data = flat_map();
+        // 의도적으로 순환하는 prev/next 발판 사슬
+        data.footholds = vec![FootholdGroup {
+            index: 0,
+            layer: 0,
+            footholds: vec![
+                foothold(1, 0, 100, 100, 100, 2, 2),
+                foothold(2, 100, 100, 200, 100, 1, 1),
+            ],
+        }];
+        let life = mob(&data, 0);
+        let mut controller = LifeController::new(&life, test_graph(&data));
+        let _ = controller.h_collision_test((50.0, 90.0), (150.0, 90.0));
+        assert!(controller.min_x <= controller.max_x);
     }
 }
