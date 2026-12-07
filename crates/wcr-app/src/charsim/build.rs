@@ -417,7 +417,9 @@ pub(crate) fn build(
             let package = {
                 let image = document.open_image_for(path)?;
                 let root = model_root(image, &model_path)?;
-                wcr_core::chara::CashPackage::from_node(root, None)
+                // `Etc/CashPackage.img/<ID>`처럼 `SN` 목록만 있는 노드는 그 노드를 패키지 정보로도 쓴다.
+                let package_node = root.find("SN").map(|_| root);
+                wcr_core::chara::CashPackage::from_node(root, package_node)
                     .ok_or_else(|| format!("{id}: 캐시 패키지를 읽지 못했다"))?
             };
             Ok((

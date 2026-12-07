@@ -356,7 +356,7 @@ pub(super) fn matches_node(kind: CharaSimKind, node: &WzNode) -> bool {
         CharaSimKind::Familiar => ["info", "stand", "portrait"]
             .iter()
             .any(|field| node.find(field).is_some()),
-        CharaSimKind::CashPackage => ["name", "desc", "onlyCash", "icon"]
+        CharaSimKind::CashPackage => ["name", "desc", "onlyCash", "icon", "SN"]
             .iter()
             .any(|field| node.find(field).is_some()),
         CharaSimKind::DamageSkin => ["desc", "extractID", "effect", "sample", "NoRed0"]
