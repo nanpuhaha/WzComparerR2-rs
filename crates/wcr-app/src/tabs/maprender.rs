@@ -43,8 +43,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(ANIMATION_REPAINT_MS));
     }
-    // 몹·NPC AI 진행(재생 중일 때만) — 고정 33ms 스텝으로 결정적으로 움직인다.
-    if state.maprender.sim_playing {
+    // 몹·NPC AI 진행(재생 + 표시 중일 때만) — 고정 33ms 스텝으로 결정적으로 움직인다.
+    if state.maprender.sim_playing && state.maprender.sim_enabled {
         let delta_ms = ui.ctx().input(|input| input.stable_dt) * 1000.0;
         state.advance_map_simulation(delta_ms);
         ui.ctx()
@@ -144,7 +144,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         camera.pan_screen(drag.x, drag.y);
         camera_changed = true;
     }
-    if response.drag_stopped() {
+    if response.drag_stopped()
+        || (state.maprender.preview_drag.is_some()
+            && !ui.ctx().input(|input| input.pointer.any_down()))
+    {
         state.map_end_preview_drag();
     }
     if response.clicked()
@@ -153,8 +156,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     {
         let _ = state.map_place_preview_at_screen(local);
     }
+    // 포탈이 보일 때만 포탈 클릭·호버 툴팁을 활성화한다.
+    let portals_shown = state.maprender.options.show_portals;
+    if !portals_shown {
+        state.maprender.selected_portal = None;
+    }
     // 포탈을 누르면 그 포탈을 고정한다(마우스를 툴바 버튼으로 옮겨도 버튼이 사라지지 않게).
-    if response.clicked()
+    if portals_shown
+        && response.clicked()
         && !state.maprender.preview_armed
         && let Some(local) = local
         && let Some((index, _)) = state.maprender.portal_tooltip_at_screen(local)
@@ -185,7 +194,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     // 히트 테스트는 **화면 좌표**다(포탈 핀은 화면 `y - 16`에 그려진다). 미니맵 위에서는 맵
     // 포탈을 집지 않는다(오버레이가 아래 지도를 가리므로).
     state.maprender.hovered_portal = None;
-    if response.hovered()
+    if portals_shown
+        && response.hovered()
         && let Some(pointer) = ui.ctx().input(|input| input.pointer.hover_pos())
     {
         let over_minimap = minimap_area.is_some_and(|area| area.contains(pointer));
@@ -392,14 +402,6 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
         if ui.button("채팅").clicked() {
             state.maprender.show_chat = !state.maprender.show_chat;
         }
-        if ui.button("PNG 저장").clicked()
-            && let Err(error) = state.export_map_png()
-        {
-            state.status = format!("맵 PNG 저장 실패: {error}");
-        }
-        if let Some(last) = state.maprender.last_png.clone() {
-            ui.weak(format!("마지막 저장: {}", last.display()));
-        }
     });
     // 몹·NPC AI 시뮬레이션(MAP-07) — 재생·한 스텝·초기화.
     ui.horizontal_wrapped(|ui| {
@@ -520,6 +522,9 @@ fn controls(ui: &mut Ui, state: &mut AppState) {
             && let Err(error) = state.export_map_full_png()
         {
             state.status = format!("전체 맵 저장 실패: {error}");
+        }
+        if let Some(last) = state.maprender.last_png.clone() {
+            ui.weak(format!("마지막 화면 PNG: {}", last.display()));
         }
         if let Some(last) = state.maprender.last_full_png.clone() {
             ui.weak(format!("마지막 전체 맵: {}", last.display()));
