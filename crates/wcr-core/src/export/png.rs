@@ -149,7 +149,7 @@ pub fn encode_rgba8(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Png
 }
 
 /// zlib 스트림(저장 블록만). 헤더 `0x78 0x01`은 "deflate, 32K 창"을 뜻한다.
-fn zlib_stored(data: &[u8], width: u32, height: u32) -> Result<Vec<u8>, PngError> {
+pub(crate) fn zlib_stored(data: &[u8], width: u32, height: u32) -> Result<Vec<u8>, PngError> {
     let blocks = if data.is_empty() {
         1
     } else {
@@ -183,7 +183,7 @@ fn zlib_stored(data: &[u8], width: u32, height: u32) -> Result<Vec<u8>, PngError
 }
 
 /// 청크 하나(길이 → 타입 → 데이터 → CRC32)를 붙인다.
-fn push_chunk(
+pub(crate) fn push_chunk(
     out: &mut Vec<u8>,
     kind: &[u8; 4],
     data: &[u8],
