@@ -126,12 +126,20 @@ fn options(ui: &mut Ui, state: &mut AppState) {
     });
 }
 
+/// 스킵 체크박스에 올릴 최상위 이름 — WZ 타입(`String`, `Character.wz` …)만.
+///
+/// 이미지 목록(`01000000.img` …)은 원본 `SelectedNodes`처럼 타입 단위로 거르는 대상이 아니고,
+/// 수천 개를 체크박스로 늘어놓으면 화면이 쓸모없어진다.
 fn top_level_names(state: &AppState) -> Vec<String> {
     state.document.as_ref().map_or_else(Vec::new, |document| {
         document
             .root()
             .children
             .iter()
+            .filter(|child| {
+                matches!(child.value, wcr_wz::WzValue::None)
+                    || child.name.to_ascii_lowercase().ends_with(".wz")
+            })
             .take(64)
             .map(|child| child.name.clone())
             .collect()
