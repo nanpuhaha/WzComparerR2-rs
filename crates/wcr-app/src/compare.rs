@@ -844,7 +844,10 @@ pub fn filter_differences<'a>(
 #[must_use]
 pub fn report_summary(done: &ReportDone) -> String {
     if done.cancelled {
-        format!("리포트를 취소했다(만든 파일 {}개)", done.files.len())
+        format!(
+            "리포트를 취소했다(파일은 쓰지 않았다 — 모아 둔 {}개는 버렸다)",
+            done.files.len()
+        )
     } else {
         format!(
             "리포트 완료: 변경 {} · 추가 {} · 제거 {} · 파일 {}개 · {}ms",

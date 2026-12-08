@@ -176,6 +176,12 @@ impl ReportHeader {
     }
 }
 
+/// `color_hex(r, g, b)` — 소문자 없이 `#RRGGBB`.
+#[must_use]
+pub fn color_hex(r: u8, g: u8, b: u8) -> String {
+    Color { r, g, b }.hex()
+}
+
 /// `1234567` → `1,234,567`.
 #[must_use]
 pub fn group_thousands(value: u64) -> String {
@@ -1030,4 +1036,85 @@ pub fn canvas_png_bytes(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>,
 #[must_use]
 pub fn canvas_summary(canvas: &CanvasValue) -> String {
     canvas.summary()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AssetPolicy, ColorTable, ReportHeader, ReportOptions, color_hex, escape, format_general,
+        group_thousands, sanitize_file_name,
+    };
+
+    #[test]
+    fn thousands_grouping_matches_dotnet_n0() {
+        assert_eq!(group_thousands(0), "0");
+        assert_eq!(group_thousands(999), "999");
+        assert_eq!(group_thousands(1000), "1,000");
+        assert_eq!(group_thousands(1_234_567), "1,234,567");
+        assert_eq!(ReportHeader::grouped_size(305), "305");
+    }
+
+    #[test]
+    fn html_escape_covers_markup_characters() {
+        assert_eq!(
+            escape("a<b&\"c\"'d'>"),
+            "a&lt;b&amp;&quot;c&quot;&#39;d&#39;&gt;"
+        );
+    }
+
+    #[test]
+    fn file_names_drop_registry_invalid_characters() {
+        assert_eq!(
+            sanitize_file_name("a:b*c?d\"e<f>g|h\\i"),
+            "a_b_c_d_e_f_g_h_i"
+        );
+        assert_eq!(
+            sanitize_file_name("Cap_files/icon_new.png"),
+            "Cap_files/icon_new.png"
+        );
+    }
+
+    #[test]
+    fn hash_policy_md5_names_are_32_hex_characters() {
+        let options = ReportOptions {
+            asset_policy: AssetPolicy::Hash,
+            ..ReportOptions::default()
+        };
+        let name = super::asset_name(&options, "info/icon", "new", "png");
+        assert_eq!(name.len(), 32 + "_new.png".len());
+        assert!(name.ends_with("_new.png"));
+        assert!(name[..32].chars().all(|ch| ch.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn long_paths_fall_back_to_hashed_names() {
+        let options = ReportOptions::default();
+        let long = "a".repeat(300);
+        let name = super::asset_name(&options, &long, "old", "png");
+        assert_eq!(name.len(), 32 + "_old.png".len());
+    }
+
+    #[test]
+    fn stylesheet_uses_the_nine_configured_colors() {
+        let css = ColorTable::default().stylesheet();
+        assert!(css.contains("background-color:#FFFFFF"));
+        assert!(css.contains("table.img tr.r0 { background-color:#FFF4C4"));
+        assert!(css.contains("table.img tr.r1 { background-color:#EBF2F8"));
+        assert!(css.contains("table.img.noChange { display:none; }"));
+        assert_eq!(color_hex(0, 0, 255), "#0000FF");
+    }
+
+    #[test]
+    fn general_float_formatting_follows_dotnet() {
+        assert_eq!(format_general(1.5, 7), "1.5");
+        assert_eq!(format_general(0.1, 7), "0.1");
+        assert_eq!(format_general(2.0, 7), "2");
+        assert_eq!(format_general(0.0, 7), "0");
+        assert_eq!(format_general(-0.0, 7), "-0");
+        assert_eq!(format_general(f64::NAN, 7), "NaN");
+        assert_eq!(format_general(f64::INFINITY, 7), "Infinity");
+        // 지수 표기(`1.5E+20`).
+        let big = format_general(1.5e20, 7);
+        assert!(big.contains("E+"), "{big}");
+    }
 }

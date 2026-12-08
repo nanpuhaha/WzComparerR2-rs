@@ -875,36 +875,11 @@ impl<'r> CompareSource for TreePair<'r> {
     fn canvas_link<'a>(
         &'a self,
         _side: Side,
-        node: &'a WzNode,
+        _node: &'a WzNode,
     ) -> Result<Option<CanvasLink>, String> {
-        Ok(link_of_tree(node))
+        // 평범한 트리는 링크 대상을 따라갈 이미지 문맥이 없다 — 링크 해석 없이 자리표시자를 비교한다.
+        Ok(None)
     }
-}
-
-/// 평범한 `WzNode` 트리에서 `_inlink`/`_outlink`를 읽는다(대상 픽셀은 알 수 없다).
-fn link_of_tree(node: &WzNode) -> Option<CanvasLink> {
-    let NodeValue::Canvas(canvas) = NodeValue::from_wz(&node.value) else {
-        return None;
-    };
-    if canvas.width != 1 || canvas.height != 1 {
-        return None;
-    }
-    for (child, kind) in [
-        ("_inlink", LinkKind::Inlink),
-        ("_outlink", LinkKind::Outlink),
-    ] {
-        if let Some(WzValue::String(url)) = node.find(child).map(|link| &link.value)
-            && !url.is_empty()
-        {
-            return Some(CanvasLink {
-                kind,
-                url: url.clone(),
-                canvas,
-                pixels: None,
-            });
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -1078,6 +1053,166 @@ mod tests {
         let diffs = diff_of(&new, &old);
         assert_eq!(diffs.len(), 1);
         assert_eq!(diffs[0].kind, DifferenceKind::Added);
+    }
+
+    /// `_inlink`가 붙은 1×1 자리표시자를 실제 그림으로 풀어 주는 가짜 소스.
+    struct LinkSource {
+        new_root: WzNode,
+        old_root: WzNode,
+        linked: CanvasValue,
+        placeholder: CanvasValue,
+    }
+
+    impl CompareSource for LinkSource {
+        type Node<'a>
+            = &'a WzNode
+        where
+            Self: 'a;
+
+        fn root(&self, side: Side) -> Option<&WzNode> {
+            Some(match side {
+                Side::New => &self.new_root,
+                Side::Old => &self.old_root,
+            })
+        }
+
+        fn children<'a>(
+            &'a self,
+            _side: Side,
+            node: &'a WzNode,
+        ) -> Result<Vec<&'a WzNode>, String> {
+            Ok(node.children.iter().collect())
+        }
+
+        fn name<'a>(&'a self, _side: Side, node: &'a WzNode) -> &'a str {
+            &node.name
+        }
+
+        fn value<'a>(&'a self, _side: Side, node: &'a WzNode) -> NodeValue {
+            NodeValue::from_wz(&node.value)
+        }
+
+        fn canvas_pixels<'a>(
+            &'a self,
+            _side: Side,
+            _node: &'a WzNode,
+        ) -> Result<Option<Vec<u8>>, String> {
+            Ok(None)
+        }
+
+        fn canvas_link<'a>(
+            &'a self,
+            _side: Side,
+            node: &'a WzNode,
+        ) -> Result<Option<CanvasLink>, String> {
+            let NodeValue::Canvas(canvas) = NodeValue::from_wz(&node.value) else {
+                return Ok(None);
+            };
+            if canvas != self.placeholder || node.find("_inlink").is_none() {
+                return Ok(None);
+            }
+            Ok(Some(CanvasLink {
+                kind: LinkKind::Inlink,
+                url: "icon/real".to_owned(),
+                canvas: self.linked,
+                pixels: None,
+            }))
+        }
+    }
+
+    fn placeholder() -> WzCanvas {
+        WzCanvas {
+            width: 1,
+            height: 1,
+            format: 2,
+            scale: 0,
+            pages: 0,
+            unknown1: 0,
+            data_offset: 0,
+            data_length: 4,
+        }
+    }
+
+    #[test]
+    fn png_links_compare_the_linked_canvas_not_the_placeholder() {
+        let real = CanvasValue {
+            width: 8,
+            height: 8,
+            format: 2,
+            scale: 0,
+            pages: 1,
+            data_length: 64,
+        };
+        let mut link_node = WzNode::new("icon", WzValue::Canvas(placeholder()));
+        link_node.push(WzNode::string("_inlink", "real"));
+        let mut new_root = WzNode::directory("root");
+        new_root.push(link_node);
+        let mut old_root = WzNode::directory("root");
+        old_root.push(WzNode::new("icon", WzValue::Canvas(placeholder())));
+
+        // 링크된 그림이 이전 그림과 같으면 차이가 없다(자리표시자 크기 차이는 무시).
+        let same = LinkSource {
+            new_root: new_root.clone(),
+            old_root: old_root.clone(),
+            linked: real,
+            placeholder: CanvasValue::from_canvas(&placeholder()),
+        };
+        // 이전 그림도 링크와 같은 8×8이 되도록 바꾼다.
+        let mut old_same = WzNode::directory("root");
+        let mut canvas = placeholder();
+        canvas.width = 8;
+        canvas.height = 8;
+        canvas.pages = 1;
+        canvas.data_length = 64;
+        old_same.push(WzNode::new("icon", WzValue::Canvas(canvas)));
+        let same = LinkSource {
+            new_root: new_root.clone(),
+            old_root: old_same,
+            ..same
+        };
+        let result = super::diff(&same, &CompareOptions::new());
+        // 링크 그림이 같으면 캔버스 자체는 차이가 아니다. `_inlink` 자식은 원본도 필터하지 않고
+        // (필터 코드가 주석 처리돼 있다) 추가로 낸다.
+        assert!(
+            result
+                .differences
+                .iter()
+                .all(|difference| difference.path == "icon/_inlink"),
+            "링크 그림이 같으면 캔버스가 차이가 아니어야 한다: {:?}",
+            result.differences
+        );
+        assert_eq!(result.differences.len(), 1, "{:?}", result.differences);
+
+        // 링크된 그림이 다르면 차이 하나.
+        let different = LinkSource {
+            new_root,
+            old_root,
+            linked: real,
+            placeholder: CanvasValue::from_canvas(&placeholder()),
+        };
+        let result = super::diff(&different, &CompareOptions::new());
+        assert!(
+            result
+                .differences
+                .iter()
+                .any(|difference| difference.path == "icon"
+                    && difference.kind == DifferenceKind::Changed),
+            "링크 그림이 다르면 캔버스가 변경이어야 한다: {:?}",
+            result.differences
+        );
+    }
+
+    #[test]
+    fn unicode_names_sort_without_panicking() {
+        let mut old = WzNode::directory("root");
+        old.push(WzNode::string("가방", "옛"));
+        old.push(WzNode::string("나무", "그대로"));
+        let mut new = WzNode::directory("root");
+        new.push(WzNode::string("가방", "새"));
+        new.push(WzNode::string("나무", "그대로"));
+        let diffs = diff_of(&new, &old);
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].path, "가방");
     }
 
     #[test]

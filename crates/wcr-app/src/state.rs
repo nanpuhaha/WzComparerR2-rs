@@ -247,6 +247,7 @@ impl AppState {
         }
         state.audio.set_volume(settings.volume);
         state.only_changes = settings.only_changes;
+        state.compare.show = [true, !state.only_changes, !state.only_changes];
         state.settings = settings;
         state.settings_path = settings_path;
         state
@@ -1437,6 +1438,8 @@ impl AppState {
     /// 비교 탭 "바뀐 항목만" 토글을 바꾸고 설정에 저장한다.
     pub fn set_only_changes(&mut self, only_changes: bool) {
         self.only_changes = only_changes;
+        // 비교 탭의 종류 필터와 같은 뜻이 되게 맞춘다(변경만 = 추가·제거 숨김).
+        self.compare.show = [true, !only_changes, !only_changes];
         self.settings.only_changes = only_changes;
         self.save_settings();
     }

@@ -239,7 +239,7 @@ fn report_section(ui: &mut Ui, state: &mut AppState) {
     if let Some(job) = &state.compare.report
         && job.started.elapsed().as_secs() > 1
     {
-        ui.weak("이미지가 많으면 몇 분 걸린다 — 취소해도 만든 파일은 폴더에 남는다.");
+        ui.weak("이미지가 많으면 몇 분 걸린다 — 취소하면 폴더에 아무것도 쓰지 않는다.");
     }
 }
 
