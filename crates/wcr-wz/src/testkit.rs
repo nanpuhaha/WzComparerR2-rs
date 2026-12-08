@@ -195,6 +195,104 @@ pub fn sample_animation_wz_bytes() -> Vec<u8> {
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
 
+/// 링크가 실제 그림으로 바뀐 두 벌 `(신버전, 구버전)` — CMP-02 링크 해석 검증용.
+///
+/// 두 벌 모두 `0100.img/info/iconRaw`와 `0101.img/info/iconRaw`가 **같은 픽셀**을 든다.
+/// * 신버전: `0100.img/info/icon`은 1×1 자리표시자 + `_outlink = "0101.img/info/iconRaw"`.
+/// * 구버전: `0100.img/info/icon`은 그 그림을 **직접** 든 2×2 캔버스(링크가 그림으로 바뀐 상태).
+///
+/// 원본 `WzFileComparer`는 링크를 따라가 실제 그림을 비교하므로 두 벌의 `info/icon`은
+/// 차이가 아니다(링크 유무만 다르다).
+#[must_use]
+pub fn sample_outlink_vs_canvas_pair_bytes() -> (Vec<u8>, Vec<u8>) {
+    const ICON: [u8; 2 * 2 * 4] = [
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+    ];
+    let canvas = |width: i32, pixels: &'static [u8; 16]| ImgValue::Canvas {
+        width,
+        height: 2,
+        format: 2,
+        scale: 0,
+        pages: 0,
+        pixels,
+    };
+
+    let link_target = {
+        let mut builder = ImgBuilder::new(KeyKind::Kms);
+        builder.property(&[(
+            "info",
+            ImgValue::Object(vec![("iconRaw", canvas(2, &ICON))]),
+        )]);
+        builder.finish()
+    };
+    let linked = {
+        let mut builder = ImgBuilder::new(KeyKind::Kms);
+        builder.property(&[(
+            "info",
+            ImgValue::Object(vec![
+                ("iconRaw", canvas(2, &ICON)),
+                (
+                    "icon",
+                    ImgValue::CanvasWithChildren {
+                        width: 1,
+                        height: 1,
+                        format: 2,
+                        scale: 0,
+                        pages: 0,
+                        pixels: &PLACEHOLDER_PIXELS,
+                        children: vec![("_outlink", ImgValue::String("0101.img/info/iconRaw"))],
+                    },
+                ),
+            ]),
+        )]);
+        builder.finish()
+    };
+    let inline = {
+        let mut builder = ImgBuilder::new(KeyKind::Kms);
+        builder.property(&[(
+            "info",
+            ImgValue::Object(vec![
+                ("iconRaw", canvas(2, &ICON)),
+                ("icon", canvas(2, &ICON)),
+            ]),
+        )]);
+        builder.finish()
+    };
+
+    let new_entries = vec![
+        Spec::Image {
+            name: "0100.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &linked,
+        },
+        Spec::Image {
+            name: "0101.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &link_target,
+        },
+    ];
+    let old_entries = vec![
+        Spec::Image {
+            name: "0100.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &inline,
+        },
+        Spec::Image {
+            name: "0101.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &link_target,
+        },
+    ];
+    (
+        build_pkg1(Some(95), KeyKind::Kms, &new_entries, WZ_COPYRIGHT),
+        build_pkg1(Some(95), KeyKind::Kms, &old_entries, WZ_COPYRIGHT),
+    )
+}
+
 /// 비교(CMP-01~03) 테스트용 두 벌 `(신버전, 구버전)`.
 ///
 /// 같은 뼈대에 다음 차이를 심는다.

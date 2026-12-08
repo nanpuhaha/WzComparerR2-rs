@@ -163,6 +163,42 @@ fn pixel_mode_detects_a_canvas_with_equal_length_but_different_pixels() {
     );
 }
 
+/// 픽셀 모드에서 `_outlink`가 **그림으로 바뀐** 경우: 그림이 같으면 차이가 아니다(원본
+/// `WzFileComparer.CompareSortedNodes`의 "图片转化为link"/"link恢复为图片" 분기).
+#[test]
+fn pixel_mode_follows_outlinks_instead_of_reporting_a_false_change() {
+    use wcr_app::compare::{CompareSettings, compare_image_contents};
+
+    let dir = TempDir::new("outlink");
+    let (new_bytes, old_bytes) = testkit::sample_outlink_vs_canvas_pair_bytes();
+    let new_path = dir.write("Character.wz", &new_bytes);
+    let old_path = dir.write("Character_old.wz", &old_bytes);
+    let new_document = wcr_app::Document::open(&new_path).expect("신버전");
+    let old_document = wcr_app::Document::open(&old_path).expect("구버전");
+
+    for mode in [PngComparison::Pixel, PngComparison::SizeAndDataLength] {
+        let settings = CompareSettings {
+            png: mode,
+            ..CompareSettings::default()
+        };
+        let result = compare_image_contents(&new_document, &old_document, "0100.img", &settings)
+            .expect("이미지 비교");
+        assert!(
+            result.errors.is_empty(),
+            "{mode:?}에서 링크 그림을 읽지 못했다: {:?}",
+            result.errors
+        );
+        assert!(
+            !result
+                .differences
+                .iter()
+                .any(|difference| difference.path == "info/icon"),
+            "{mode:?}에서 같은 그림이 차이로 나왔다: {:?}",
+            result.differences
+        );
+    }
+}
+
 #[test]
 fn report_button_builds_index_and_image_tables_with_png_files() {
     let (dir, new_path, old_path) = pair();

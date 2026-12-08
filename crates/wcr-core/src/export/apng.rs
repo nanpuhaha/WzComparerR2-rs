@@ -175,6 +175,9 @@ pub fn decode_apng(bytes: &[u8]) -> Result<ApngInfo, String> {
     let mut frame_count = 0_u32;
     let mut frames: Vec<(Vec<u8>, u32)> = Vec::new();
     let mut pending_delay = 0_u32;
+    // 한 프레임의 zlib 스트림은 `IDAT`/`fdAT` **여러 청크**에 나뉘어 있을 수 있다(1MiB 경계).
+    // 청크마다 따로 풀면 "스트림이 예상보다 일찍 끝난다"로 큰 프레임을 읽지 못한다.
+    let mut pending: Option<(Vec<u8>, u32)> = None;
     while position + 12 <= bytes.len() {
         let length = u32::from_be_bytes(bytes[position..position + 4].try_into().unwrap_or([0; 4]));
         let kind = &bytes[position + 4..position + 8];
@@ -196,6 +199,8 @@ pub fn decode_apng(bytes: &[u8]) -> Result<ApngInfo, String> {
                 loops = u32::from_be_bytes(data[4..8].try_into().map_err(|_| "acTL")?);
             }
             b"fcTL" => {
+                // 앞 프레임의 데이터는 여기서 끝난다.
+                flush_frame(&mut frames, pending.take(), width, height)?;
                 let num = u16::from_be_bytes(data[20..22].try_into().map_err(|_| "fcTL")?);
                 let den = u16::from_be_bytes(data[22..24].try_into().map_err(|_| "fcTL")?);
                 pending_delay = if den == 0 {
@@ -205,19 +210,20 @@ pub fn decode_apng(bytes: &[u8]) -> Result<ApngInfo, String> {
                 };
             }
             b"IDAT" => {
-                let raw = wcr_wz::inflate::decompress_zlib(data).map_err(|e| e.to_string())?;
-                frames.push((unfilter(&raw, width, height)?, pending_delay));
+                let entry = pending.get_or_insert_with(|| (Vec::new(), pending_delay));
+                entry.0.extend_from_slice(data);
             }
             b"fdAT" => {
-                let raw =
-                    wcr_wz::inflate::decompress_zlib(&data[4..]).map_err(|e| e.to_string())?;
-                frames.push((unfilter(&raw, width, height)?, pending_delay));
+                let payload = data.get(4..).ok_or("fdAT 청크가 짧다")?;
+                let entry = pending.get_or_insert_with(|| (Vec::new(), pending_delay));
+                entry.0.extend_from_slice(payload);
             }
             b"IEND" => break,
             _ => {}
         }
         position = data_end + 4;
     }
+    flush_frame(&mut frames, pending.take(), width, height)?;
     if frame_count as usize != frames.len() {
         return Err(format!(
             "acTL 프레임 수({frame_count})와 실제({})가 다르다",
@@ -230,6 +236,21 @@ pub fn decode_apng(bytes: &[u8]) -> Result<ApngInfo, String> {
         loops,
         frames,
     })
+}
+
+/// 모아 둔 프레임 픽셀 청크(zlib)를 풀어 `frames`에 넣는다.
+fn flush_frame(
+    frames: &mut Vec<(Vec<u8>, u32)>,
+    pending: Option<(Vec<u8>, u32)>,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let Some((compressed, delay)) = pending else {
+        return Ok(());
+    };
+    let raw = wcr_wz::inflate::decompress_zlib(&compressed).map_err(|e| e.to_string())?;
+    frames.push((unfilter(&raw, width, height)?, delay));
+    Ok(())
 }
 
 fn unfilter(raw: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
@@ -283,6 +304,41 @@ mod tests {
         assert_eq!(info.height, 2);
         assert_eq!(info.loops, 0);
         assert_eq!(info.frames.len(), 3);
+        for (index, (pixels, delay)) in info.frames.iter().enumerate() {
+            assert_eq!(pixels, &frames[index].rgba, "frame {index}");
+            assert_eq!(*delay, frames[index].delay_ms, "delay {index}");
+        }
+    }
+
+    #[test]
+    fn round_trip_survives_frames_split_across_many_chunks() {
+        // 1000×1000 RGBA는 압축(저장 블록) 후 1MiB를 넘어 `IDAT`/`fdAT`이 여러 청크로 나뉜다.
+        // 청크마다 따로 zlib을 풀면 여기서 실패한다(디코더는 프레임 전체를 모아서 풀어야 한다).
+        let width = 1000;
+        let height = 1000;
+        let frames = vec![
+            AnimationFrame::new(
+                width,
+                height,
+                vec![7_u8; (width * height * 4) as usize],
+                100,
+            ),
+            AnimationFrame::new(
+                width,
+                height,
+                vec![9_u8; (width * height * 4) as usize],
+                120,
+            ),
+        ];
+        let bytes = encode_apng(&frames).expect("apng");
+        // 실제로 여러 청크로 나뉘었는지 확인한다(안 나뉘면 이 테스트가 경계를 못 밟는다).
+        let kinds = chunk_kinds(&bytes);
+        assert!(
+            kinds.iter().filter(|kind| *kind == "fdAT").count() >= 2,
+            "fdAT이 하나뿐이다: {kinds:?}"
+        );
+        let info = decode_apng(&bytes).expect("decode");
+        assert_eq!(info.frames.len(), 2);
         for (index, (pixels, delay)) in info.frames.iter().enumerate() {
             assert_eq!(pixels, &frames[index].rgba, "frame {index}");
             assert_eq!(*delay, frames[index].delay_ms, "delay {index}");

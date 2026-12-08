@@ -1000,7 +1000,9 @@ fn asset_name(options: &ReportOptions, path: &str, column: &str, extension: &str
 fn sanitize_file_name(name: &str) -> String {
     name.chars()
         .map(|ch| match ch {
-            '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '_',
+            // 원본 `Path.GetInvalidFileNameChars()`와 같은 집합 — 제어 문자(C0)까지 바꾼다.
+            // 빠뜨리면 `fs::write`가 실패해 리포트 전체가 중간에 서 버린다.
+            '\u{0}'..='\u{1F}' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             other => other,
         })
         .collect()
@@ -1071,6 +1073,11 @@ mod tests {
         assert_eq!(
             sanitize_file_name("Cap_files/icon_new.png"),
             "Cap_files/icon_new.png"
+        );
+        // 제어 문자(C0)도 원본 `GetInvalidFileNameChars()`처럼 바꾼다 — 남기면 파일 쓰기가 실패한다.
+        assert_eq!(
+            sanitize_file_name("a\u{1}b\u{1F}c\u{7F}d\te"),
+            "a_b_c\u{7F}d_e"
         );
     }
 

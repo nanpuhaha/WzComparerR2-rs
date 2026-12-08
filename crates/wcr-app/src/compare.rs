@@ -347,7 +347,7 @@ pub struct DocumentResolver<'a> {
 }
 
 impl LinkResolver for DocumentResolver<'_> {
-    fn outlink_canvas(&self, url: &str, _pixels: bool) -> Option<(CanvasValue, Option<Vec<u8>>)> {
+    fn outlink_canvas(&self, url: &str, pixels: bool) -> Option<(CanvasValue, Option<Vec<u8>>)> {
         let (image_path, inner) = split_image_path(url)?;
         let image = self.cache.get(self.document, self.side, &image_path)?;
         let node = if inner.is_empty() {
@@ -358,8 +358,16 @@ impl LinkResolver for DocumentResolver<'_> {
         let WzValue::Canvas(canvas) = &node.value else {
             return None;
         };
-        // 픽셀은 캔버스 PNG를 만들 때 따로 읽는다(값 비교에는 메타데이터로 충분하다).
-        Some((CanvasValue::from_canvas(canvas), None))
+        // 픽셀 모드에서는 링크 **대상**의 픽셀까지 읽어야 한다. 여기서 `None`을 돌려주면 엔진이
+        // `픽셀을 읽지 못했다` 오류로 그 노드를 `Changed`로 낸다(원본은 `CompareData(newPng, …)`로
+        // 링크된 그림의 픽셀을 직접 비교한다). 링크가 그림으로 바뀌었거나 두 링크의 대상만 다를 때
+        // 같은 그림이 차이가 된다.
+        let bytes = if pixels {
+            image.canvas_pixels(canvas).ok()
+        } else {
+            None
+        };
+        Some((CanvasValue::from_canvas(canvas), bytes))
     }
 }
 
