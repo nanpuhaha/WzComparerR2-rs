@@ -116,11 +116,23 @@ fn quest() -> Quest {
         "0",
         "#p9000000#에게 가서 #t2000000#을 받아라.\\n#o100100# 처치",
     ));
-    info.push(WzNode::string("1", "#a1# 마리를 잡았다."));
+    info.push(WzNode::string("1", "#a12341# 마리를 잡았다."));
     info.push(WzNode::string(
         "2",
         "#p9000000#에게 돌아가 보상 #i4000000#을 받자.",
     ));
+    // 보상은 `QuestInfo/reward`다(원본 `Quest.CreateFromNode`의 `case "reward"`) — 노드를 닫기 전에 넣는다.
+    let mut reward = WzNode::directory("reward");
+    reward.push(WzNode::int("exp", 100));
+    reward.push(WzNode::int("meso", 500));
+    // 보상 아이템은 `reward/item/<n>`이다(원본 `QuestReward.CreateFromNode`).
+    let mut item_group = WzNode::directory("item");
+    let mut item = WzNode::directory("0");
+    item.push(WzNode::int("id", 2_000_000));
+    item.push(WzNode::int("count", 3));
+    item_group.push(item);
+    reward.push(item_group);
+    info.push(reward);
     node.push(info);
     let mut check = WzNode::directory("Check");
     let mut zero = WzNode::directory("0");
@@ -136,14 +148,6 @@ fn quest() -> Quest {
     one.push(WzNode::int("npc", 9_000_000));
     check.push(one);
     node.push(check);
-    let mut reward = WzNode::directory("reward");
-    reward.push(WzNode::int("exp", 100));
-    reward.push(WzNode::int("meso", 500));
-    let mut item = WzNode::directory("0");
-    item.push(WzNode::int("id", 2_000_000));
-    item.push(WzNode::int("count", 3));
-    reward.push(item);
-    node.push(reward);
     let mut act = WzNode::directory("Act");
     let mut act1 = WzNode::directory("1");
     act1.push(WzNode::int("exp", 500));
@@ -208,8 +212,13 @@ fn achievement_card_golden() {
     period.push(WzNode::string("start", "20261201000000"));
     period.push(WzNode::string("end", "20261231235959"));
     info.push(period);
+    // 선행 업적은 `prior/values/<n>/achievement_id`다(원본 `case "prior"`).
     let mut prior = WzNode::directory("prior");
-    prior.push(WzNode::int("0", 2));
+    let mut values = WzNode::directory("values");
+    let mut value0 = WzNode::directory("0");
+    value0.push(WzNode::int("achievement_id", 2));
+    values.push(value0);
+    prior.push(values);
     info.push(prior);
     node.push(info);
     let mut mission = WzNode::directory("mission");
@@ -275,7 +284,11 @@ fn familiar_card_golden() {
 #[test]
 fn damageskin_card_golden() {
     let mut node = WzNode::directory("7");
-    node.push(WzNode::string("customType", "hangul"));
+    // `customType`은 `NoCustom`(또는 `effect/<n>/NoCustom`) 아래에 있다
+    // (원본 `GetDamageSkinData`의 `case "NoCustom"`).
+    let mut no_custom = WzNode::directory("NoCustom");
+    no_custom.push(WzNode::string("customType", "hangul"));
+    node.push(no_custom);
     node.push(WzNode::string("desc", "한글 단위로 표시된다."));
     let skin = DamageSkin::from_node(&node).expect("skin");
     check(

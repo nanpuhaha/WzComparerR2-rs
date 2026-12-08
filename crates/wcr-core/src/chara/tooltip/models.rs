@@ -156,6 +156,7 @@ impl NameResolver for QuestNames<'_> {
         self.linker
             .get(StringTable::Map, id)
             .map(|entry| entry.map_name().unwrap_or(&entry.name).to_owned())
+            .filter(|name| !name.is_empty())
     }
 
     fn quest_name(&self, id: i32) -> Option<String> {
@@ -166,8 +167,15 @@ impl NameResolver for QuestNames<'_> {
         entry_name(self.linker.get(StringTable::Skill, id))
     }
 
-    fn quest_progress(&self, index: i32) -> Option<(i32, i32)> {
-        let item = self.quest?.check1_items.get(&format!("mob{}", index - 1))?;
+    fn quest_progress_tag(&self, digits: &str) -> Option<(i32, i32)> {
+        // 원본 `ReplaceQuestString`은 태그를 `a{Quest.ID}`로 보고 나머지를 번호로 쓴후
+        // `Check/1`의 `mob<번호-1>`을 본다.
+        let quest = self.quest?;
+        let index = digits.strip_prefix(&quest.id.to_string())?;
+        let index: i32 = index.parse().ok()?;
+        let item = quest
+            .check1_items
+            .get(&format!("mob{}", index.checked_sub(1)?))?;
         Some((0, item.count))
     }
 }
@@ -193,6 +201,7 @@ impl NameResolver for LinkerNames<'_> {
         self.0
             .get(StringTable::Map, id)
             .map(|entry| entry.map_name().unwrap_or(&entry.name).to_owned())
+            .filter(|name| !name.is_empty())
     }
 }
 
@@ -252,7 +261,23 @@ pub fn achievement_card_with(
         }
     }
 
-    divider(&mut card);
+    // 카테고리(원본 `mainCategory` / `subCategory`를 한국어로).
+    let mut category = Vec::new();
+    if let Some(main) = achievement.main_category_label() {
+        category.push(main.to_owned());
+    }
+    if let Some(sub) = achievement.sub_category_label() {
+        category.push(sub.to_owned());
+    }
+
+    // 설명과 아래 영역의 경계(원본은 상단·중단 그림 사이에서 9px 띄운다) — 그릴 것이 있을 때만.
+    if achievement.show_missions()
+        || achievement.hidden()
+        || !achievement.prior_ids.is_empty()
+        || !category.is_empty()
+    {
+        divider(&mut card);
+    }
 
     // 미션(원본은 두 칸으로 그린다 — 카드는 한 줄씩).
     if achievement.show_missions() {
@@ -262,14 +287,6 @@ pub fn achievement_card_with(
         }
     }
 
-    // 카테고리(원본 `mainCategory` / `subCategory`를 한국어로).
-    let mut category = Vec::new();
-    if let Some(main) = achievement.main_category_label() {
-        category.push(main.to_owned());
-    }
-    if let Some(sub) = achievement.sub_category_label() {
-        category.push(sub.to_owned());
-    }
     if !category.is_empty() {
         muted(&mut card, format!("카테고리: {}", category.join(" / ")));
     }
@@ -293,10 +310,10 @@ pub fn achievement_card_with(
         muted(&mut card, "업적창에 표시되지 않음");
     }
 
-    divider(&mut card);
-
-    // 보상(원본은 첫 보상의 아이콘과 설명을 그린다).
+    // 보상(원본은 첫 보상의 아이콘과 설명을 그린다). 보상이 없으면 구분선도 없다 —
+    // 원본은 `HasRewards`에 따라 다른 하단 그림을 쓰기 때문이다.
     if achievement.has_rewards() {
+        divider(&mut card);
         if let Some(reward) = achievement.rewards.first() {
             portrait(&mut card, sources.reward_icon.clone(), 40, 40);
             let name = item_name(linker, reward.id);
@@ -307,11 +324,11 @@ pub fn achievement_card_with(
             colored(&mut card, text, ORANGE);
         }
         for reward in achievement.rewards.iter().skip(1) {
-            colored(
-                &mut card,
-                format!("[보상] {} — {}", item_name(linker, reward.id), reward.desc),
-                ORANGE,
-            );
+            let mut text = format!("[보상] {}", item_name(linker, reward.id));
+            if !reward.desc.is_empty() {
+                text.push_str(&format!(" — {}", reward.desc));
+            }
+            colored(&mut card, text, ORANGE);
         }
     }
     card
@@ -319,15 +336,25 @@ pub fn achievement_card_with(
 
 /// 원본 `yyyyMMddHHmmss` → `yyyy년 MM월 dd일 HH시 mm분`.
 fn format_achievement_time(text: &str) -> Option<String> {
+    // 원본은 `DateTime.TryParseExact("yyyyMMddHHmmss")`로 읽는다 — 범위를 벗어난 값은 줄을 안 그린다.
     if text.len() != 14 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let year = &text[0..4];
-    let month = &text[4..6];
-    let day = &text[6..8];
-    let hour = &text[8..10];
-    let minute = &text[10..12];
-    Some(format!("{year}년 {month}월 {day}일 {hour}시 {minute}분"))
+    let field = |range: std::ops::Range<usize>| text[range].parse::<u32>().ok();
+    let (year, month, day) = (field(0..4)?, field(4..6)?, field(6..8)?);
+    let (hour, minute, second) = (field(8..10)?, field(10..12)?, field(12..14)?);
+    if year == 0
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    Some(format!(
+        "{year:04}년 {month:02}월 {day:02}일 {hour:02}시 {minute:02}분"
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -428,7 +455,7 @@ pub fn quest_card_with(
             let lv_max = if quest.lv_max > 0 {
                 quest.lv_max
             } else {
-                quest.lv_min + 4
+                quest.lv_min.saturating_add(4)
             };
             format!("권장 레벨 : {} ~ {lv_max}", quest.lv_min)
         };
@@ -565,7 +592,7 @@ fn push_act1_reward(
         if let Some(prob) = item.prob
             && total_prob > 0
         {
-            let percent = f64::from(prob.abs()) / f64::from(total_prob) * 100.0;
+            let percent = f64::from(prob.unsigned_abs()) / f64::from(total_prob) * 100.0;
             text.push_str(&format!(" ({percent:.2}%)"));
         }
         if item.job >= 0 {
@@ -780,8 +807,16 @@ pub fn familiar_card_with(
     if let Some(name) = entry_name(linker.get(StringTable::FamiliarSkill, familiar.skill_id)) {
         line(&mut card, name);
     }
-    if sources.tier >= 4 {
-        colored(&mut card, "[전설]", ORANGE_BRIGHT);
+    // 원본 `FamiliarTooltipRender`의 등급별 보석 색 — 2/5 에픽, 3/6 유니크, 4/7 전설.
+    if let Some((label, color)) = match sources.tier {
+        0 => None,
+        1 => Some(("[레어]", ORANGE_BRIGHT)),
+        2 | 5 => Some(("[에픽]", ORANGE_BRIGHT)),
+        3 | 6 => Some(("[유니크]", ORANGE_BRIGHT)),
+        4 | 7 => Some(("[전설]", ORANGE_BRIGHT)),
+        _ => None,
+    } {
+        colored(&mut card, label, color);
     }
     muted(&mut card, format!("패밀리어 {}", familiar.id));
     card
@@ -937,11 +972,7 @@ pub fn cashpackage_card_with(
     // 판매기간·구매 제한(원본 `topAttrList`, 빨강).
     if let Some(package_commodity) = &sources.package_commodity {
         if package_commodity.term_start > 0 || package_commodity.term_end.is_some() {
-            colored(
-                &mut card,
-                format!("< 판매기간 : {} >", format_sale_term(package_commodity)),
-                RED,
-            );
+            colored(&mut card, format_sale_term(package_commodity), RED);
         }
         if package_commodity.limit_max > 0 {
             let limit = match package_commodity.limit_max {
@@ -966,7 +997,14 @@ pub fn cashpackage_card_with(
     if !desc.is_empty() {
         desc.push('\n');
     }
-    let only_cash_trade = sources.commodities.iter().any(|item| item.bonus == 2);
+    // 원본 `onlyCashTrade`는 **패키지 구성품** 중 `Bonus == 2`를 볼 때만 참이 된다(전체 상품 표를
+    // 훑지 않는다).
+    let only_cash_trade = package.sn.iter().any(|sn| {
+        sources
+            .commodities
+            .iter()
+            .any(|item| item.sn == *sn && item.bonus == 2)
+    });
     if package.only_cash == 0 {
         let bonus = if only_cash_trade {
             "(보너스 아이템 포함)"
@@ -1078,8 +1116,12 @@ pub fn cashpackage_card_with(
 }
 
 /// 원본 판매기간 문구(`termStart`·`termEnd`).
+///
+/// 원본은 `"< 판매기간 :"`으로 시작해 조각을 이어 붙이고 마지막에 `" >"`를 붙인다(그래서
+/// `: 2026년` 사이에는 공백이 하나다). `termEnd`에 `/`가 없으면 원본 `Convert.ToInt32`가
+/// 예외를 던지는데, 라이브러리는 그 경우 종료일 없이 둔다.
 fn format_sale_term(commodity: &Commodity) -> String {
-    let mut term = String::new();
+    let mut term = String::from("< 판매기간 :");
     if commodity.term_start > 0 {
         let start = commodity.term_start;
         term.push_str(&format!(
@@ -1108,6 +1150,7 @@ fn format_sale_term(commodity: &Commodity) -> String {
             time % 100
         ));
     }
+    term.push_str(" >");
     term
 }
 
@@ -1199,7 +1242,8 @@ pub fn morph_card_with(morph: &Morph, image: Option<IconImage>) -> TooltipCard {
 
 /// 도움말 카드 — 원본 `HelpTooltipRender.RenderHelp`.
 ///
-/// 원본 폭은 `FlexibleWidth`이면 제목·설명 폭(최대 270)이고 아니면 270이다.
+/// 원본 폭은 `FlexibleWidth`이면 제목·설명 폭(최대 270)이고 아니면 270이다. 설명은
+/// `GearGraphics.DrawString`(마크업 파서)으로 그리므로 `\\n` 이스케이프·색 태그가 풀린다.
 #[must_use]
 pub fn help_card(pair: &crate::chara::TooltipHelp) -> TooltipCard {
     let mut card = TooltipCard::new();
@@ -1210,11 +1254,20 @@ pub fn help_card(pair: &crate::chara::TooltipHelp) -> TooltipCard {
     if !pair.desc.is_empty() {
         // 원본은 `string.Format(desc, 0)` — `{0}`이 0으로 바뀐다.
         let desc = pair.desc.replace("{0}", "0");
-        for text in desc.lines() {
-            line(&mut card, text);
-        }
+        push_markup_text(&mut card, &desc, TEXT_COLOR);
     }
     card
+}
+
+/// 마크업 문자열을 카드 줄로 붙인다(그림 표 없이 — 글자와 색만).
+fn push_markup_text(card: &mut TooltipCard, text: &str, default_color: crate::tooltip::Color) {
+    let inline = parse_inline_with(
+        text,
+        default_color,
+        &crate::text::markup::NoNames,
+        Default::default(),
+    );
+    crate::chara::tooltip::push_inline(card, &inline, &crate::chara::tooltip::NoImages);
 }
 
 // ---------------------------------------------------------------------------
@@ -1259,20 +1312,28 @@ pub fn world_archive_card(lines: &WorldArchiveLines) -> TooltipCard {
     {
         desc = Some("(정보 없음)".to_owned());
     }
+    let drew_desc = desc.is_some();
     if let Some(desc) = desc {
         for text in split_world_archive_lines(&desc) {
-            line(&mut card, text);
+            push_world_archive_line(&mut card, &text);
         }
     }
+    // 원본은 앞선 문구를 그렸을 때만(`drawLines`) `[몬스터북]`·`NPC 대사` 앞에 구분선을 넣는다.
+    let mut drew_lines = drew_desc;
     if let Some(book) = lines.monster_book.as_ref().filter(|text| !text.is_empty()) {
-        divider(&mut card);
+        if drew_lines {
+            divider(&mut card);
+        }
         colored(&mut card, "[몬스터북]", ORANGE);
         for text in split_world_archive_lines(book) {
             line(&mut card, text);
         }
+        drew_lines = true;
     }
     if let Some(quote) = lines.npc_quote.as_ref().filter(|text| !text.is_empty()) {
-        divider(&mut card);
+        if drew_lines {
+            divider(&mut card);
+        }
         colored(&mut card, "NPC 대사", crate::chara::tooltip::GREEN);
         for text in split_world_archive_lines(quote) {
             if text.trim().is_empty() {
@@ -1284,17 +1345,63 @@ pub fn world_archive_card(lines: &WorldArchiveLines) -> TooltipCard {
     card
 }
 
+/// 월드 아카이브 문구 한 줄 — 원본은 `#e`를 짙게, `#n`을 닫기, `#s#…#s#`를 취소선으로 바꿔
+/// `DrawString`에 넘긴다. 카드는 글자가 하나라 굵기·취소선은 버리고 글자와 색만 남긴다.
+fn push_world_archive_line(card: &mut TooltipCard, text: &str) {
+    let markup = strikethrough_to_font_tag(&text.replace("#e", "#$^e").replace("#n", "#$$"));
+    let inline = parse_inline_with(
+        &markup,
+        TEXT_COLOR,
+        &crate::text::markup::NoNames,
+        crate::text::markup::ColorScheme::WorldArchive,
+    );
+    crate::chara::tooltip::push_inline(card, &inline, &crate::chara::tooltip::NoImages);
+}
+
+/// 원본 `Regex.Replace(text, "#s#(.+?)#s#", "#$^s$1#$$")` — 가장 가까운 짝을 잡는다.
+fn strikethrough_to_font_tag(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("#s#") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 3..];
+        let Some(end) = after.find("#s#") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        out.push_str("#$^s");
+        out.push_str(&after[..end]);
+        out.push_str("#$$");
+        rest = &after[end + 3..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// 원본 `SplitLine` — 여러 줄바꿈 표기를 모두 나눈다.
+///
+/// 원본은 `string.Split(new[]{"\r\n", "\\r\\n", "\\r", "\\n", "\r", "\n"})`로 한 번에
+/// 나뉘므로 CRLF도 **두 줄이 아니라 한 번** 나뉜다(`\r`→`\n`, `\n`의 이중 치환이 아니다).
 fn split_world_archive_lines(text: &str) -> Vec<String> {
-    text.replace("\\\\r\\\\n", "\n")
-        .replace("\\\\r", "\n")
-        .replace("\\\\n", "\n")
-        .replace("\\r\\n", "\n")
-        .replace("\\r", "\n")
-        .replace('\r', "\n")
-        .split('\n')
-        .map(str::to_owned)
-        .collect()
+    const SEPARATORS: [&str; 6] = ["\r\n", "\\r\\n", "\\r", "\\n", "\r", "\n"];
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        match SEPARATORS.iter().find(|sep| rest.starts_with(**sep)) {
+            Some(separator) => {
+                lines.push(std::mem::take(&mut current));
+                rest = &rest[separator.len()..];
+            }
+            None => {
+                let ch = rest.chars().next().unwrap_or_default();
+                current.push(ch);
+                rest = &rest[ch.len_utf8()..];
+            }
+        }
+    }
+    lines.push(current);
+    lines
 }
 
 // ---------------------------------------------------------------------------
@@ -1326,10 +1433,10 @@ mod tests {
     use wcr_wz::WzNode;
 
     use super::{
-        AchievementSources, CashPackageSources, DamageSkinSources, MapSources, QuestSources,
-        QuestState, WorldArchiveLines, achievement_card_with, cashpackage_card_with,
-        damageskin_card_with, familiar_card, help_card, map_card_with, morph_card, quest_card_with,
-        reactor_card, recipe_card, world_archive_card,
+        AchievementSources, CashPackageSources, DamageSkinSources, FamiliarSources, MapSources,
+        QuestNames, QuestSources, QuestState, WorldArchiveLines, achievement_card_with,
+        cashpackage_card_with, damageskin_card_with, familiar_card, familiar_card_with, help_card,
+        map_card_with, morph_card, quest_card_with, reactor_card, recipe_card, world_archive_card,
     };
     use crate::chara::TooltipHelp;
     use crate::chara::achievement::Achievement;
@@ -1341,6 +1448,7 @@ mod tests {
     use crate::chara::quest::Quest;
     use crate::chara::reactor::Reactor;
     use crate::chara::recipe::Recipe;
+    use crate::text::markup::NameResolver;
     use std::collections::BTreeMap;
 
     use crate::string_linker::{SourceArea, StringLinker, StringResult, StringTable};
@@ -1399,7 +1507,7 @@ mod tests {
             "0",
             "#p9000000#에게 가서 #t2000000#을 받아라.\\n#o100100# 처치",
         ));
-        info.push(WzNode::string("1", "#a1# 마리를 잡았다."));
+        info.push(WzNode::string("1", "#a12341# 마리를 잡았다."));
         node.push(info);
         let mut check = WzNode::directory("Check");
         let mut zero = WzNode::directory("0");
@@ -1657,5 +1765,184 @@ mod tests {
             ..WorldArchiveLines::default()
         });
         assert!(card.plain_text().contains("(정보 없음)"));
+    }
+
+    #[test]
+    fn world_archive_keeps_crlf_one_break_and_parses_markup() {
+        // 원본 `SplitLine`은 CRLF를 **한 번** 나뉜다(\r→\n 다음 \n 중복 치환이 아니다).
+        let card = world_archive_card(&WorldArchiveLines {
+            world_archive: Some("a\r\nb".to_owned()),
+            monster_book: Some("설명".to_owned()),
+            ..WorldArchiveLines::default()
+        });
+        let plain = card.plain_text();
+        assert!(plain.contains("a\nb"), "{plain:?}");
+        assert!(!plain.contains("a\n\nb"), "빈 줄이 끼었다: {plain:?}");
+
+        // `#e`·`#n`·`#s#…#s#`·`#c`는 원본 표에 따라 해석되고 태그가 남지 않는다.
+        let card = world_archive_card(&WorldArchiveLines {
+            world_archive: Some("#e굵게#n 보통 #s#취소#s# #c회색#".to_owned()),
+            ..WorldArchiveLines::default()
+        });
+        let plain = card.plain_text();
+        assert_eq!(plain, "World Archive\n굵게 보통 취소 회색", "{plain:?}");
+    }
+
+    #[test]
+    fn help_card_splits_escaped_newlines_and_markup() {
+        // 원본 `HelpTooltipRender`는 `GearGraphics.DrawString`(마크업 파서)을 쓴다.
+        let card = help_card(&TooltipHelp::new("제목", "줄1\\n#c강조# {0}"));
+        let plain = card.plain_text();
+        assert_eq!(plain, "제목\n줄1\n강조 0", "{plain:?}");
+    }
+
+    #[test]
+    fn achievement_card_omits_divider_without_rewards_and_rejects_bad_dates() {
+        let mut node = WzNode::directory("3.img");
+        let mut info = WzNode::directory("info");
+        let mut period = WzNode::directory("period");
+        // 25시 59분 59초 — `DateTime.TryParseExact`가 거부하는 값이다.
+        period.push(WzNode::string("start", "20261201255959"));
+        period.push(WzNode::string("end", "20261231235959"));
+        info.push(period);
+        node.push(info);
+        let achievement = Achievement::from_node(&node).expect("achievement");
+        let plain = achievement_card_with(&achievement, &linker(), &AchievementSources::default())
+            .plain_text();
+        assert!(!plain.contains("년"), "잘못된 날짜를 그렸다: {plain}");
+        assert!(
+            !plain.ends_with("---"),
+            "보상이 없는데 구분선이 있다: {plain}"
+        );
+    }
+
+    #[test]
+    fn familiar_tier_labels_follow_the_original_switch() {
+        let mut node = WzNode::directory("1000.img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::int("MobID", 100_100));
+        node.push(info);
+        let familiar = Familiar::from_node(&node).expect("familiar");
+        let label = |tier| {
+            familiar_card_with(&familiar, &linker(), &FamiliarSources { cover: None, tier })
+                .plain_text()
+        };
+        assert!(!label(0).contains('['), "등급 0은 보석이 없다");
+        assert!(label(2).contains("[에픽]"));
+        assert!(label(3).contains("[유니크]"));
+        assert!(label(4).contains("[전설]"));
+        assert!(label(5).contains("[에픽]"), "5는 에픽이다(원본 switch)");
+        assert!(label(6).contains("[유니크]"), "6은 유니크다(원본 switch)");
+        assert!(label(7).contains("[전설]"), "7은 전설이다(원본 switch)");
+    }
+
+    #[test]
+    fn quest_card_survives_extreme_numbers() {
+        // B2c — `lvmin = i32::MAX`에서 권장 레벨 덧셈이 넘치면 안 된다.
+        let mut node = WzNode::directory("4.img");
+        let mut check = WzNode::directory("Check");
+        let mut zero = WzNode::directory("0");
+        zero.push(WzNode::int("lvmin", i32::MAX));
+        check.push(zero);
+        node.push(check);
+        let quest = Quest::from_node(&node).expect("quest");
+        let plain = quest_card_with(&quest, &linker(), &QuestSources::default()).plain_text();
+        assert!(
+            plain.contains(&format!("권장 레벨 : {} ~ {}", i32::MAX, i32::MAX)),
+            "{plain}"
+        );
+
+        // B2a — 완료 보상의 `prob = i32::MIN`이 `abs()`로 넘치면 안 된다.
+        let mut node = WzNode::directory("5.img");
+        let mut act = WzNode::directory("Act");
+        let mut act1 = WzNode::directory("1");
+        let mut items = WzNode::directory("item");
+        for (index, prob) in [(0, i32::MIN), (1, 1)] {
+            let mut item = WzNode::directory(index.to_string());
+            item.push(WzNode::int("id", 4_000_000));
+            item.push(WzNode::int("count", 1));
+            item.push(WzNode::int("prop", prob));
+            items.push(item);
+        }
+        act1.push(items);
+        act.push(act1);
+        node.push(act);
+        let quest = Quest::from_node(&node).expect("quest");
+        let plain = quest_card_with(
+            &quest,
+            &linker(),
+            &QuestSources {
+                state: QuestState::Completed,
+                ..QuestSources::default()
+            },
+        )
+        .plain_text();
+        assert!(plain.contains("[완료 보상]"), "{plain}");
+
+        // B2d — 진행도 조회가 0·음수 번호에서 빠짐셈으로 넘치면 안 된다.
+        let names = QuestNames {
+            linker: &linker(),
+            quest: Some(&quest),
+        };
+        assert_eq!(
+            names.quest_progress_tag(&format!("{}{}", quest.id, "0")),
+            None
+        );
+        assert_eq!(names.quest_progress_tag(&i32::MIN.to_string()), None);
+    }
+
+    #[test]
+    fn cashpackage_only_cash_trade_scans_package_items_only() {
+        let mut node = WzNode::directory("9999");
+        node.push(WzNode::string("name", "스타터 패키지"));
+        let mut sn = WzNode::directory("SN");
+        sn.push(WzNode::int("0", 100));
+        node.push(sn);
+        let package = CashPackage::from_node(&node, Some(&node)).expect("package");
+        let unrelated = Commodity {
+            sn: 999,
+            item_id: 2_000_000,
+            price: 100,
+            bonus: 2,
+            ..Commodity::default()
+        };
+        let included = Commodity {
+            sn: 100,
+            item_id: 2_000_000,
+            price: 100,
+            bonus: 0,
+            ..Commodity::default()
+        };
+        let plain = cashpackage_card_with(
+            &package,
+            &linker(),
+            &CashPackageSources {
+                commodities: vec![included.clone(), unrelated.clone()],
+                ..CashPackageSources::default()
+            },
+        )
+        .plain_text();
+        assert!(
+            plain.contains("보너스 아이템 제외"),
+            "패키지 밖 상품까지 보면 안 된다: {plain}"
+        );
+
+        let bonus_item = Commodity {
+            sn: 100,
+            item_id: 2_000_000,
+            price: 100,
+            bonus: 2,
+            ..Commodity::default()
+        };
+        let plain = cashpackage_card_with(
+            &package,
+            &linker(),
+            &CashPackageSources {
+                commodities: vec![bonus_item],
+                ..CashPackageSources::default()
+            },
+        )
+        .plain_text();
+        assert!(plain.contains("보너스 아이템 포함"), "{plain}");
     }
 }

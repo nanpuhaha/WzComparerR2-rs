@@ -7,13 +7,17 @@
 //!
 //! # 원본과 같은 점
 //!
-//! * 태그: `#c`(주황) · `#$<key>`(색 표) · `#$^<폰트>`/`#$$`(폰트 스택 — 카드에는 폰트가 하나라
-//!   무시) · `#fc<AARRGGBB>`/`#fc0x<AARRGGBB>`(지정색) · `#k`/`#K`/`#n`/`#l`(색 닫기) ·
+//! * 태그: `#c`(장비 표는 주황, 퀘스트·월드 아카이브 표는 회색) · `#$<key>`(색 표) · `#$^<폰트>`/`#$$`(폰트 스택 — 카드에는 폰트가 하나라
+//!   무시) · `#fc<AARRGGBB>`/`#fc0x<AARRGGBB>`(지정색) · `#k`(색 닫기 — 원본 `Parser.Parse`가 아는
+//!   유일한 닫기 태그다. `#K`·`#n`·`#l`은 장비 문자열에서 글자다) ·
 //!   `#@id/width/height@`(인라인 이미지) · `#`(스택이 비면 `#c`처럼, 아니면 닫기).
 //! * `\\n` 줄바꿈, `\\r` 무시, `\\\\` 역슬래시, 그 밖의 `\\x`는 그 글자를 버린다.
+//! * 장비·아이템 설명: `#t<n>#`만 이름으로 바뀌고(원본 `ReplaceDescTags`) 색은 그대로다.
 //! * 퀘스트 태그(원본 `QuestTooltipRenderer.ReplaceQuestString`): `#p<n>#`(NPC) · `#o<n>#`(몹) ·
 //!   `#m<n>#`(맵) · `#t<n>#`(아이템) · `#q<n>#`(스킬) · `#y<n>#`(퀘스트) · `#i<n>#`/`#v<n>#`
-//!   (아이템 아이콘) · `#a<n>#`(수집 진행) · `#e`/`#E`/`#b`/`#r`/`#g`(쓰지 않는 태그 — 지운다).
+//!   (아이템 아이콘) · `#a<퀘스트ID><번호>#`(수집 진행) · `#eqp#`(지운다) ·
+//!   `#e`/`#E`/`#b`/`#r`/`#g`(스택에만 올리고 지우며 `#k`/`#K`/`#n`/`#l`이 지운다) ·
+//!   `#c<무엇이든>#`(아이템 보유량 → `0`).
 //!   원본은 `#p<id>#`를 `#$p{이름}#`으로 바꾸므로 이름은 **자기 태그 색**(NPC 청록·몹 분홍·
 //!   맵 연두·아이템 보라)으로 그리고, 닫는 `#` 뒤 글자는 기본색으로 돌아간다. `#q`·`#y`는 이름만 넣는다.
 //! * 색 표: `c`(255,204,0) · `$g`(51,255,255) · `$x`(221,254,1) · `$y`(102,255,255) ·
@@ -64,7 +68,16 @@ pub enum ColorScheme {
     #[default]
     Gear,
     /// 퀘스트 문자열(원본 `questColorTable`).
+    ///
+    /// 이 문자열은 원본에서 `Parser.Parse` 전에 `QuestTooltipRenderer.ReplaceQuestString`을
+    /// 거친다 — 닫는 태그·쓰지 않는 태그·`#eqp#`·`#c…#'가 그 단계에서 지워지거나 바뀐다.
+    /// 그래서 이 표에서만 그 전처리를 함께 한다.
     Quest,
+    /// 월드 아카이브 문구(원본 `WorldArchiveTooltipRender.RenderBase`의 색 표).
+    ///
+    /// `c`만 회색이고 나머지는 기본색이다. 퀘스트와 달리 `ReplaceQuestString` 전처리를
+    /// 하지 않는다(`#c<수량>#`를 `0`으로 바꾸면 안 된다).
+    WorldArchive,
 }
 
 /// 색이 붙은 글자 조각.
@@ -236,8 +249,11 @@ pub trait NameResolver {
     fn item_icon(&self, _id: i32) -> Option<crate::chara::tooltip::IconImage> {
         None
     }
-    /// `#a<index>#`의 수집 진행(현재, 목표) — 원본은 `Check/1`의 `mob<index-1>`을 본다.
-    fn quest_progress(&self, _index: i32) -> Option<(i32, i32)> {
+    /// `#a<퀘스트ID><번호>#`의 수집 진행(현재, 목표).
+    ///
+    /// 원본 `ReplaceQuestString`은 태그를 `a{Quest.ID}`로 보고 나머지 숫자를 번호로 써서
+    /// `Check/1`의 `mob<번호-1>`을 본다. 그래서 번호만이 아니라 **태그의 숫자 전체**를 받는다.
+    fn quest_progress_tag(&self, _digits: &str) -> Option<(i32, i32)> {
         None
     }
 }
@@ -282,6 +298,9 @@ pub fn parse_inline_with(
     let mut line: Vec<InlinePiece> = Vec::new();
     let mut colors = vec![default_color];
     let mut buffer = String::new();
+    // 원본 `ReplaceQuestString` 1단계의 태그 스택 — 쓰지 않는 태그(`#b`·`#r`·`#g`·`#e`·`#E`)가
+    // 쌓이고 닫는 태그(`#k`·`#K`·`#n`·`#l`)가 하나씩 지운다. 색 스택과 별개다.
+    let mut unused_tags: usize = 0;
 
     let mut cursor = 0_usize;
     while let Some(ch) = input[cursor..].chars().next() {
@@ -289,6 +308,8 @@ pub fn parse_inline_with(
         cursor += ch.len_utf8();
         match ch {
             '\\' => {
+                // 원본은 `\`를 만나면 태그 스택을 비운다(`ReplaceQuestString` 1단계).
+                unused_tags = 0;
                 if let Some(escaped) = input[cursor..].chars().next() {
                     cursor += escaped.len_utf8();
                     match escaped {
@@ -304,9 +325,37 @@ pub fn parse_inline_with(
             }
             '#' => {
                 let rest = &input[cursor..];
+                // 퀘스트 전처리(원본 `ReplaceQuestString` 1단계) — `#eqp#` 제거, 쓰지 않는 태그는
+                // 스택에만 넣고 지우며, 닫는 태그는 스택에서 하나 지우고 **색은 건드리지 않는다**
+                // (원본은 이 태그들을 `Parser.Parse` 전에 지운다).
+                if scheme == ColorScheme::Quest {
+                    if rest.starts_with("eqp#") {
+                        cursor += 4;
+                        continue;
+                    }
+                    if let Some(tag) = rest.chars().next() {
+                        if matches!(tag, 'k' | 'K' | 'n' | 'l') {
+                            unused_tags = unused_tags.saturating_sub(1);
+                            cursor += 1;
+                            continue;
+                        }
+                        if matches!(tag, 'b' | 'r' | 'g' | 'e' | 'E') {
+                            unused_tags = unused_tags.saturating_add(1);
+                            cursor += 1;
+                            continue;
+                        }
+                    }
+                    // `#c<무엇이든>#`는 아이템 보유량 자리다 — 원본 두 번째 정규식이 `0`으로 바꾼다.
+                    if let Some(consumed) = parse_quest_count_tag(rest) {
+                        flush(&mut buffer, &colors, &mut line);
+                        buffer.push('0');
+                        cursor += consumed;
+                        continue;
+                    }
+                }
                 if rest.starts_with('c') {
                     flush(&mut buffer, &colors, &mut line);
-                    colors.push(SKILL_ORANGE);
+                    colors.push(color_for_key("c", default_color, scheme));
                     cursor += 1;
                 } else if let Some((consumed, maybe_color)) = parse_fixed_color_tag(rest) {
                     flush(&mut buffer, &colors, &mut line);
@@ -318,24 +367,13 @@ pub fn parse_inline_with(
                         buffer.push_str(&input[tag_start..cursor + consumed]);
                     }
                     cursor += consumed;
-                } else if rest.starts_with('k')
-                    || rest.starts_with('K')
-                    || rest.starts_with('n')
-                    || rest.starts_with('l')
-                {
+                } else if scheme != ColorScheme::Quest && rest.starts_with('k') {
+                    // 원본 `Parser.Parse`가 아는 닫는 태그는 `#k` 하나다(`#K`·`#n`·`#l`은 글자다).
                     flush(&mut buffer, &colors, &mut line);
                     if colors.len() > 1 {
                         colors.pop();
                     }
                     cursor += 1;
-                } else if let Some(consumed) = (scheme == ColorScheme::Quest)
-                    .then(|| drop_unused_tag(rest))
-                    .flatten()
-                {
-                    // `#e`·`#E`·`#b`·`#r`·`#g` — 원본 `ReplaceQuestString`은 글자로 남기지 않는다
-                    // (장비·스킬 문자열에서는 다른 뜻일 수 있어 그대로 둔다).
-                    flush(&mut buffer, &colors, &mut line);
-                    cursor += consumed;
                 } else if let Some((consumed, key)) = parse_dollar_tag(rest) {
                     if key == "$^" || key == "$$" {
                         cursor += consumed;
@@ -351,9 +389,17 @@ pub fn parse_inline_with(
                         text.images.push(image);
                     }
                     cursor += consumed;
-                } else if let Some((consumed, tag, id)) = parse_id_tag(rest) {
+                } else if let Some((consumed, tag, digits)) = parse_id_tag(rest, scheme) {
                     flush(&mut buffer, &colors, &mut line);
-                    apply_id_tag(&mut buffer, &mut line, &mut text, names, scheme, tag, id);
+                    apply_id_tag(
+                        &mut buffer,
+                        &mut line,
+                        &mut text,
+                        names,
+                        scheme,
+                        tag,
+                        digits,
+                    );
                     cursor += consumed;
                 } else if colors.len() == 1 {
                     flush(&mut buffer, &colors, &mut line);
@@ -379,22 +425,54 @@ pub fn parse_inline_with(
 }
 
 /// `#p<n>#`처럼 숫자 ID와 닫는 `#`을 갖는 태그를 읽는다.
-fn parse_id_tag(rest: &str) -> Option<(usize, char, i32)> {
-    let mut chars = rest.chars();
-    let tag = chars.next()?;
-    if !matches!(tag, 'p' | 'o' | 'm' | 't' | 'q' | 'i' | 'v' | 'y' | 'a') {
+///
+/// 퀘스트 문자열에서만 해석한다. 장비·아이템 설명은 `#t<n>#`(원본 `ReplaceDescTags`)만
+/// 이름으로 바뀌고, `#p`·`#o`·`#m`·`#q`·`#a`·`#i`·`#v`·`#y`는 원본 파서가 글자로 다룬다.
+/// 원본 정규식은 태그와 숫자 사이의 공백을 허용하고 숫자를 9자리까지 본다.
+fn parse_id_tag(rest: &str, scheme: ColorScheme) -> Option<(usize, char, &str)> {
+    let mut chars = rest.char_indices();
+    let (_, tag) = chars.next()?;
+    let allowed = match scheme {
+        ColorScheme::Quest => matches!(tag, 'p' | 'o' | 'm' | 't' | 'q' | 'i' | 'v' | 'y' | 'a'),
+        // 원본 `ReplaceDescTags`가 아는 태그는 `#t<n>#` 하나다.
+        ColorScheme::Gear | ColorScheme::WorldArchive => tag == 't',
+    };
+    if !allowed {
         return None;
     }
-    let digits: String = chars.clone().take_while(char::is_ascii_digit).collect();
-    if digits.is_empty() {
+    let mut digits_start = tag.len_utf8();
+    while rest[digits_start..]
+        .chars()
+        .next()
+        .is_some_and(char::is_whitespace)
+    {
+        digits_start += rest[digits_start..].chars().next()?.len_utf8();
+    }
+    let digits_len = rest[digits_start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .count()
+        .min(9);
+    if digits_len == 0 {
         return None;
     }
-    let after = chars.nth(digits.chars().count())?;
+    let digits = &rest[digits_start..digits_start + digits_len];
+    let after = rest[digits_start + digits_len..].chars().next()?;
     if after != '#' {
         return None;
     }
-    let id = digits.parse::<i32>().ok()?;
-    Some((1 + digits.len() + 1, tag, id))
+    Some((digits_start + digits_len + 1, tag, digits))
+}
+
+/// `#c<내용>#`(퀘스트 문자열의 아이템 보유량 자리)을 읽는다 — 원본은 `0`으로 바꾼다.
+fn parse_quest_count_tag(rest: &str) -> Option<usize> {
+    let inner = rest.strip_prefix('c')?;
+    let end = inner.find('#')?;
+    if end == 0 {
+        // `#c#`은 원본 정규식(`#c(.+?)#`)이 잡지 않는다.
+        return None;
+    }
+    Some(1 + end + 1)
 }
 
 /// 태그를 적용한다. 부르는 쪽이 이미 `buffer`를 비운 상태로 넘긴다.
@@ -405,8 +483,9 @@ fn apply_id_tag(
     names: &dyn NameResolver,
     scheme: ColorScheme,
     tag: char,
-    id: i32,
+    digits: &str,
 ) {
+    let id = digits.parse::<i32>().unwrap_or(-1);
     let resolved = match tag {
         'p' => names.npc_name(id),
         'o' => names.mob_name(id),
@@ -429,8 +508,9 @@ fn apply_id_tag(
             names.item_name(id)
         }
         'a' => {
-            // 원본은 `#$^b#$w<현재># / <목표>#$$`(굵게·흰색)로 쓴다. 폰트는 하나라 색만 맞춘다.
-            let (current, total) = names.quest_progress(id).unwrap_or((0, 0));
+            // 원본은 태그를 `a{Quest.ID}`로 보고 나머지 숫자를 수집 번호로 쓴다(`#a12341#` =
+            // 퀘스트 1234의 1번). 못 풀면 `0 / 0`이다. 출력은 `#$^b#$w0# / <목표>#$$`(흰색).
+            let (current, total) = names.quest_progress_tag(digits).unwrap_or((0, 0));
             line.push(InlinePiece::Text(RichSpan::new(
                 format!("{current} / {total}"),
                 Color::WHITE,
@@ -460,12 +540,6 @@ fn apply_id_tag(
         Some(name) => buffer.push_str(&name),
         None => buffer.push_str(&id.to_string()),
     }
-}
-
-/// 쓰지 않는 태그(`#e`·`#E`·`#b`·`#r`·`#g`)를 읽는다(글자 없이 지운다).
-fn drop_unused_tag(rest: &str) -> Option<usize> {
-    let ch = rest.chars().next()?;
-    matches!(ch, 'e' | 'E' | 'b' | 'r' | 'g').then_some(1)
 }
 
 fn parse_fixed_color_tag(rest: &str) -> Option<(usize, Option<Color>)> {
@@ -536,19 +610,24 @@ fn parse_argb(hex: &str) -> Option<Color> {
 
 fn color_for_key(key: &str, default_color: Color, scheme: ColorScheme) -> Color {
     match key {
-        "c" => SKILL_ORANGE,
+        // 원본 `Parser.Parse`는 `#c`를 `"c"` 키로 민다. 장비 표에는 `c`가 주황이고
+        // (`GearGraphics.GetTextColor`), 퀘스트·월드 아카이브 표에는 회색(`QuestBrushDefault`)이다.
+        "c" => match scheme {
+            ColorScheme::Gear => SKILL_ORANGE,
+            ColorScheme::Quest | ColorScheme::WorldArchive => QUEST_DEFAULT,
+        },
         "$g" => SKILL_HIGHLIGHT,
         "$x" => SKILL_EXTRA,
         "$y" => GEAR_CYAN,
         "$S" => ITEM_PRICE,
         "$e" => match scheme {
             ColorScheme::Gear => SCROLL_ENHANCE,
-            ColorScheme::Quest => QUEST_END,
+            ColorScheme::Quest | ColorScheme::WorldArchive => QUEST_END,
         },
         "$w" => Color::WHITE,
         "$d" => match scheme {
             ColorScheme::Gear => default_color,
-            ColorScheme::Quest => QUEST_DEFAULT,
+            ColorScheme::Quest | ColorScheme::WorldArchive => QUEST_DEFAULT,
         },
         "$p" if scheme == ColorScheme::Quest => QUEST_NPC,
         "$o" if scheme == ColorScheme::Quest => QUEST_MOB,
@@ -733,8 +812,8 @@ mod tests {
         fn skill_name(&self, id: i32) -> Option<String> {
             (id == 2_000_000).then(|| "스킬".to_owned())
         }
-        fn quest_progress(&self, index: i32) -> Option<(i32, i32)> {
-            (index == 1).then_some((3, 5))
+        fn quest_progress_tag(&self, digits: &str) -> Option<(i32, i32)> {
+            (digits == "12341").then_some((0, 5))
         }
     }
 
@@ -791,12 +870,78 @@ mod tests {
 
     #[test]
     fn quest_progress_and_unresolved_ids() {
-        let text = parse_inline_with("#a1# / #a2#", Color::WHITE, &QuestNames, ColorScheme::Quest);
-        assert_eq!(text.plain_text(), "3 / 5 / 0 / 0");
+        // 원본은 태그를 `a{Quest.ID}`로 본다 — `#a12341#`은 퀘스트 1234의 1번이다.
+        let text = parse_inline_with(
+            "#a12341# 마리",
+            Color::WHITE,
+            &QuestNames,
+            ColorScheme::Quest,
+        );
+        assert_eq!(text.plain_text(), "0 / 5 마리");
+        // 접두가 퀘스트 ID가 아니거나 번호가 없으면 원본 두 번째 정규식대로 `0 / 0`이다.
+        for input in ["#a1#", "#a99#", "#a1234#"] {
+            let text = parse_inline_with(input, Color::WHITE, &QuestNames, ColorScheme::Quest);
+            assert_eq!(text.plain_text(), "0 / 0", "{input}");
+        }
         let text = parse_inline_with("#y1#", Color::WHITE, &QuestNames, ColorScheme::Quest);
         assert_eq!(text.plain_text(), "첫 걸음");
         let text = parse_inline_with("#q2000000#", Color::WHITE, &QuestNames, ColorScheme::Quest);
         assert_eq!(text.plain_text(), "스킬");
+    }
+
+    #[test]
+    fn gear_markup_keeps_parser_only_tags() {
+        // 원본 `Parser.Parse`가 아는 닫기 태그는 `#k` 하나다. `#K`·`#n`·`#l`은 글자다.
+        for (input, expected) in [
+            ("#c10%#next", "10%next"),
+            ("#c10%#lvl", "10%lvl"),
+            ("#c10%#KMS", "10%KMS"),
+        ] {
+            let rich = parse_with(input, Color::WHITE, &QuestNames);
+            assert_eq!(rich.plain_text(), expected, "{input}");
+        }
+        // 퀘스트 전용 ID 태그는 장비 문자열에서 풀리지 않는다(`#t`만 풀린다).
+        let rich = parse_with("#m100# / #p1# / #a1#", Color::WHITE, &QuestNames);
+        assert_eq!(rich.plain_text(), "m100 / p1 / a1");
+        // `#a`가 흰 조각을 직접 넣던 결함 — 뒤 글자가 기본색으로 돌아온다.
+        let rich = parse_with("#c10%#a1#tail", Color::WHITE, &QuestNames);
+        assert_eq!(rich.plain_text(), "10%a1tail");
+        let last = rich.lines[0].last().expect("span");
+        assert_eq!(last.color, SKILL_ORANGE, "원본도 `#`가 색을 다시 연다");
+    }
+
+    #[test]
+    fn quest_count_tag_and_unused_tag_stack() {
+        // `#c<…>#`는 아이템 보유량 자리다 — 회색 `0`이고 뒤 글자는 물들지 않는다.
+        let text = parse_inline_with(
+            "보유 #c4000019#개 / #eqp#완료",
+            QUEST_DEFAULT,
+            &QuestNames,
+            ColorScheme::Quest,
+        );
+        assert_eq!(text.plain_text(), "보유 0개 / 완료");
+        assert!(
+            text.lines[0].iter().all(
+                |piece| matches!(piece, InlinePiece::Text(span) if span.color == QUEST_DEFAULT)
+            ),
+            "수량 자리나 `#eqp#` 뒤가 물들었다: {:?}",
+            text.lines[0]
+        );
+        // `#b…` `#k`는 스택만 지운다 — 바깥 `#$p` 색이 계속 간다(원본과 같다).
+        let text = parse_inline_with(
+            "#$p#b로저#k안녕#",
+            QUEST_DEFAULT,
+            &NoNames,
+            ColorScheme::Quest,
+        );
+        let colors: Vec<Color> = text.lines[0]
+            .iter()
+            .filter_map(|piece| match piece {
+                InlinePiece::Text(span) => Some(span.color),
+                InlinePiece::Image(_) => None,
+            })
+            .collect();
+        assert_eq!(colors, vec![QUEST_NPC], "같은 색 조각은 하나로 합쳐진다");
     }
 
     #[test]
@@ -822,6 +967,10 @@ mod tests {
         // `#e`/`#g` 같은 쓰지 않는 태그는 글자로 남기지 않는다.
         let dropped = parse_inline_with("가#e나#g다", Color::WHITE, &NoNames, ColorScheme::Quest);
         assert_eq!(dropped.plain_text(), "가나다");
+        // 장비 문자열에서는 `#e`·`#g`가 글자다(색 닫기는 `#k` 하나뿐이다).
+        let gear_unused =
+            parse_inline_with("가#e나#g다", Color::WHITE, &NoNames, ColorScheme::Gear);
+        assert_eq!(gear_unused.plain_text(), "가e나g다");
     }
 
     #[test]

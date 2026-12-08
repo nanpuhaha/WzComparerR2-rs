@@ -381,7 +381,8 @@ pub fn gear_prop_diff_string(
 ) -> Option<String> {
     let prop_str = gear_prop_string(prop, value, SignFlag::Auto)?;
     if value > standard_value {
-        let delta = value - standard_value;
+        // `value - standard_value`는 `(i64::MAX, i64::MIN)`에서 넘친다 — 라이브러리는 패닉하지 않는다.
+        let delta = value.saturating_sub(standard_value);
         let suffix = match prop {
             GearPropType::IncStr
             | GearPropType::IncDex
@@ -426,7 +427,8 @@ pub fn gear_prop_diff_string22(
     let prop_str = gear_prop_string22(prop, value, SignFlag::Auto);
     let mut res = [prop_str[0].clone(), prop_str[1].clone(), None];
     if value > standard_value {
-        let delta = value - standard_value;
+        // `value - standard_value`는 `(i64::MAX, i64::MIN)`에서 넘친다 — 라이브러리는 패닉하지 않는다.
+        let delta = value.saturating_sub(standard_value);
         res[2] = match prop {
             GearPropType::IncStr
             | GearPropType::IncDex
@@ -1325,11 +1327,12 @@ pub fn fifth_job_name(skill_code: i32, job_ids: &[i32]) -> String {
 #[must_use]
 pub fn to_cjk_number_expr(value: i64, detailed_expr: bool) -> String {
     let mut out = String::with_capacity(32);
-    let mut value = value;
     if value < 0 {
         out.push('-');
-        value = value.wrapping_neg();
     }
+    // 원본은 `value = -value`로 부호를 지운다. Rust에서는 `i64::MIN`이 그 자리에서 넘치므로
+    // **부호 없는 크기**로 계산한다(음수·최솟값 모두 안전하다).
+    let mut value = value.unsigned_abs();
     if detailed_expr {
         let small_units = ["", "십", "백", "천"];
         let big_units = ["", "만", "억", "조", "경"];
@@ -1366,10 +1369,10 @@ pub fn to_cjk_number_expr(value: i64, detailed_expr: bool) -> String {
     }
     let mut first_part = true;
     for (unit, label) in [
-        (10_000_000_000_000_000_i64, "경"),
-        (1_000_000_000_000, "조"),
-        (100_000_000, "억"),
-        (10_000, "만"),
+        (10_000_000_000_000_000_u64, "경"),
+        (1_000_000_000_000_u64, "조"),
+        (100_000_000_u64, "억"),
+        (10_000_u64, "만"),
     ] {
         if value >= unit {
             let part = value / unit;
@@ -1377,7 +1380,7 @@ pub fn to_cjk_number_expr(value: i64, detailed_expr: bool) -> String {
                 out.push(' ');
             }
             out.push_str(&format!("{part}{label}"));
-            value = value.wrapping_sub(part.wrapping_mul(unit));
+            value -= part * unit;
             first_part = false;
         }
     }
@@ -1394,19 +1397,18 @@ pub fn to_cjk_number_expr(value: i64, detailed_expr: bool) -> String {
 #[must_use]
 pub fn to_thousands_number_expr(value: i64, is_msea: bool) -> String {
     let mut out = String::with_capacity(32);
-    let mut value = value;
     if value < 0 {
         out.push('-');
-        value = value.wrapping_neg();
     }
+    let mut value = value.unsigned_abs();
     if is_msea {
         let mut first_part = true;
         for (unit, label) in [
-            (10_000_000_000_000_000_i64, "Q"),
-            (1_000_000_000_000, "T"),
-            (1_000_000_000, "B"),
-            (1_000_000, "M"),
-            (1_000, "K"),
+            (10_000_000_000_000_000_u64, "Q"),
+            (1_000_000_000_000_u64, "T"),
+            (1_000_000_000_u64, "B"),
+            (1_000_000_u64, "M"),
+            (1_000_u64, "K"),
         ] {
             if value >= unit {
                 let part = value / unit;
@@ -1414,7 +1416,7 @@ pub fn to_thousands_number_expr(value: i64, is_msea: bool) -> String {
                     out.push(' ');
                 }
                 out.push_str(&format!("{part}{label}"));
-                value = value.wrapping_sub(part.wrapping_mul(unit));
+                value -= part * unit;
                 first_part = false;
             }
         }
@@ -1425,11 +1427,11 @@ pub fn to_thousands_number_expr(value: i64, is_msea: bool) -> String {
             out.push_str(&value.to_string());
         }
     } else if value >= 1_000_000_000 {
-        out.push_str(&format!("{}B", round_one(value, 1_000_000_000)));
+        out.push_str(&format!("{}B", round_one(value, 1_000_000_000_u64)));
     } else if value >= 1_000_000 {
-        out.push_str(&format!("{}M", round_one(value, 1_000_000)));
+        out.push_str(&format!("{}M", round_one(value, 1_000_000_u64)));
     } else if value >= 1_000 {
-        out.push_str(&format!("{}K", round_one(value, 1_000)));
+        out.push_str(&format!("{}K", round_one(value, 1_000_u64)));
     } else if value > 0 {
         out.push_str(&value.to_string());
     }
@@ -1437,28 +1439,15 @@ pub fn to_thousands_number_expr(value: i64, is_msea: bool) -> String {
 }
 
 /// `.NET` `Math.Round`의 기본(은행가 반올림)과 같게 만든다.
-fn round_one(value: i64, unit: i64) -> String {
+fn round_one(value: u64, unit: u64) -> String {
     let scaled = (value as f64) / (unit as f64);
     // `.NET` `Math.Round(x, 1)`은 `MidpointRounding.ToEven`이다(1.25 → 1.2, 1.35 → 1.4).
-    let rounded = round_half_even(scaled * 10.0) / 10.0;
+    // 표준 라이브러리의 `round_ties_even`이 정확한 이진 타이까지 같은 규칙이다(1e-9 오차 없음).
+    let rounded = (scaled * 10.0).round_ties_even() / 10.0;
     if (rounded - rounded.round()).abs() < f64::EPSILON {
         format!("{}", rounded as i64)
     } else {
         format!("{rounded:.1}")
-    }
-}
-
-fn round_half_even(value: f64) -> f64 {
-    let lower = value.floor();
-    let fraction = value - lower;
-    if (fraction - 0.5).abs() < 1e-9 {
-        if (lower as i64) % 2 == 0 {
-            lower
-        } else {
-            lower + 1.0
-        }
-    } else {
-        value.round()
     }
 }
 
@@ -1856,6 +1845,44 @@ mod tests {
         assert_eq!(to_thousands_number_expr(1_250_000, false), "1.2M");
         assert_eq!(to_thousands_number_expr(-1_500, false), "-1.5K");
         assert_eq!(to_thousands_number_expr(1_234_567, true), "1M 234K 567");
+    }
+
+    #[test]
+    fn extreme_values_do_not_panic() {
+        // `i64::MIN`은 `-value`가 넘치는 유일한 입력이다 — 부호만 남기고 크기로 계산한다.
+        assert_eq!(
+            to_cjk_number_expr(i64::MIN, false),
+            "-922경 3372조 368억 5477만 5808"
+        );
+        assert_eq!(to_cjk_number_expr(i64::MIN, true).chars().next(), Some('-'));
+        assert!(
+            to_cjk_number_expr(i64::MIN, true).starts_with("-9백2십2경3천3백7십2조"),
+            "{}",
+            to_cjk_number_expr(i64::MIN, true)
+        );
+        assert_eq!(to_thousands_number_expr(i64::MIN, false), "-9223372036.9B");
+        assert!(
+            to_thousands_number_expr(i64::MIN, true).starts_with("-922Q "),
+            "{}",
+            to_thousands_number_expr(i64::MIN, true)
+        );
+    }
+
+    #[test]
+    fn gear_prop_diff_saturates_instead_of_panicking() {
+        // `(i64::MAX, i64::MIN)`이면 부호 있는 뻴셈이 넘진다.
+        let diff = gear_prop_diff_string(GearPropType::IncStr, 1, i64::MIN).expect("diff");
+        assert!(
+            diff.contains(&i64::MAX.to_string()),
+            "차이를 최대값으로 포화해야 한다: {diff}"
+        );
+        let diff22 = gear_prop_diff_string22(GearPropType::IncStr, 1, i64::MIN);
+        assert!(
+            diff22[2]
+                .as_deref()
+                .is_some_and(|text| text.contains(&i64::MAX.to_string())),
+            "{diff22:?}"
+        );
     }
 
     #[test]

@@ -153,6 +153,9 @@ fn quest_cards_from_real_data() {
     );
     assert!(created > 100, "카드가 너무 적다: {created}");
     assert_eq!(errors, 0, "읽지 못한 퀘스트 이미지가 있다");
+    // 태그가 남으면 이름 해석이 빠진 것이다(`#p`·`#o`·`#t`).
+    assert_eq!(tag_left, 0, "태그가 남은 카드가 있다");
+    assert!(with_reward > 0, "보상 카드가 하나도 없다");
 }
 
 #[test]
@@ -199,6 +202,7 @@ fn map_cards_from_real_data() {
     }
     println!("맵 카드 {created}장(오류 {errors}, BGM 있는 카드 {with_bgm})");
     assert!(created >= 30, "카드가 너무 적다: {created}");
+    assert_eq!(errors, 0, "읽지 못한 맵 이미지가 있다");
 }
 
 #[test]
@@ -226,6 +230,7 @@ fn morph_and_reactor_cards_from_real_data() {
         }
         println!("모프 카드 {created}장(오류 {errors})");
         assert!(created > 0, "모프 카드를 하나도 만들지 못했다");
+        assert_eq!(errors, 0, "읽지 못한 모프 이미지가 있다");
     }
     if let Some(package) = open_set(&root, "Reactor") {
         let names = image_names(&package.root);
@@ -245,6 +250,7 @@ fn morph_and_reactor_cards_from_real_data() {
             created += 1;
         }
         println!("리액터 카드 {created}장(오류 {errors})");
+        assert_eq!(errors, 0, "읽지 못한 리액터 이미지가 있다");
     } else {
         println!("Reactor 세트 없음 — 건너뛴다");
     }
