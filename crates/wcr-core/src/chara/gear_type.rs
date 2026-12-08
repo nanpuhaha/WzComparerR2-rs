@@ -695,12 +695,10 @@ impl GearType {
                 _ => return Self(code / 100 * 10),
             }
         }
-        // 아스트라 보조무기(원본 `AstraSubweaponTable`)는 Slice 2에서 표를 옮긴다.
+        // 아스트라 보조무기(원본 `AstraSubweaponTable`) — `172xx`는 표의 분류, 표에 없으면 보조무기.
         if code / 10000 == 172 {
-            if code / 100 == 17237 {
-                return Self::HOUR_GLASS;
-            }
-            return Self::SUB_WEAPON;
+            let index = (code % 10000) / 100;
+            return astra_subweapon_type(index).unwrap_or(Self::SUB_WEAPON);
         }
         Self(code / 10000)
     }
@@ -782,6 +780,62 @@ impl GearType {
     }
 }
 
+/// 아스트라 보조무기 분류표(원본 `Gear.AstraSubweaponTable` — 순서 → 분류).
+///
+/// 순서는 `172<순서>xx` 아이템 코드의 가운데 두 자리다(예: `1720000` → 0).
+#[must_use]
+pub fn astra_subweapon_type(index: i32) -> Option<GearType> {
+    let gear_type = match index {
+        0 => GearType::HERO_MEDAL,
+        1 => GearType::ROSARIO,
+        2 => GearType::CHAIN,
+        3 => GearType::BOOK1,
+        4 => GearType::BOOK2,
+        5 => GearType::BOOK3,
+        6 => GearType::BOW_MASTER_FEATHER,
+        7 => GearType::CROSS_BOW_THIMBLE,
+        8 => GearType::RELIC,
+        9 => GearType::NIGHT_LORD_POUTCH,
+        10 => GearType::SHADOWER_SHEATH,
+        11 => GearType::VIPER_WRISTBAND,
+        12 => GearType::CAPTAIN_SIGHT,
+        13 => GearType::CONNON_GUN_POWDER,
+        14..=19 => GearType::CYGNUS_GEM,
+        20 => GearType::ARAN_PENDULUM,
+        21 => GearType::MAGIC_ARROW,
+        22 => GearType::CARD,
+        23 => GearType::ORB,
+        24 => GearType::FOX_PEARL,
+        25 => GearType::EVAN_PAPER,
+        26 | 32 => GearType::DEMON_SHIELD,
+        27 => GearType::BATTLEMAGE_BALL,
+        28 => GearType::WILD_HUNTER_ARROW_HEAD,
+        29 => GearType::MAILIN,
+        30 => GearType::CONTROLLER,
+        31 => GearType::EXPLOSIVE_PILL,
+        33 => GearType::NOVA_MARROW,
+        34 => GearType::WEAPON_BELT,
+        35 => GearType::TRANSMITTER,
+        36 => GearType::SOUL_BANGLE,
+        37 => GearType::HOUR_GLASS,
+        38 => GearType::CHESS,
+        39 => GearType::BRACELET,
+        40 => GearType::MAGIC_WING,
+        41 => GearType::HEX_SEEKER,
+        42 => GearType::PATH_OF_ABYSS,
+        43 => GearType::SACRED_JEWEL,
+        44 => GearType::ORNAMENT,
+        45 => GearType::FAN_TASSEL,
+        50 => GearType::KODACHI2,
+        51 => GearType::WHISTLE2,
+        52 => GearType::BOXING_SKY,
+        53 => GearType::COMPASS,
+        54 => GearType::KEIR,
+        _ => return None,
+    };
+    Some(gear_type)
+}
+
 #[cfg(test)]
 mod tests {
     use super::GearType;
@@ -794,7 +848,8 @@ mod tests {
         assert_eq!(GearType::from_code(1_350_200), GearType(135_020));
         assert_eq!(GearType::from_code(1_723_700), GearType::HOUR_GLASS);
         assert_eq!(GearType::from_code(1_726_000), GearType::MAGIC_QUILL);
-        assert_eq!(GearType::from_code(1_720_000), GearType::SUB_WEAPON);
+        assert_eq!(GearType::from_code(1_720_000), GearType::HERO_MEDAL);
+        assert_eq!(GearType::from_code(1_729_900), GearType::SUB_WEAPON);
         assert_eq!(GearType::from_code(999), GearType(0));
     }
 

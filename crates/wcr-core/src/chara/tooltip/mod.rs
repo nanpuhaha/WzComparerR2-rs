@@ -35,8 +35,13 @@ use crate::string_linker::StringLinker;
 use crate::text::markup::{RichText, parse as parse_markup};
 use crate::tooltip::Color;
 
+pub mod models;
 pub mod others;
 
+pub use models::{
+    achievement_card, cashpackage_card, damageskin_card, exclusive_equip_card, familiar_card,
+    map_card, morph_card, quest_card, reactor_card, recipe_card,
+};
 pub use others::{mob_card, npc_card, setitem_card, skill_card, skill_card_with_cross};
 
 /// 카드 폭(원본 `new Bitmap(261, …)`).

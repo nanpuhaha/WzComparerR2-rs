@@ -285,6 +285,221 @@ pub(crate) fn build(
                 None,
             ))
         }
+        // ---- CHR-06: 모델 12종(요약 카드) ----
+        CharaSimKind::Achievement => {
+            let achievement = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                wcr_core::chara::Achievement::from_node_with_id(id, root)
+            };
+            let title = charsim
+                .linker
+                .get(wcr_core::string_linker::StringTable::Achievement, id)
+                .map_or_else(|| format!("업적 {id}"), |entry| entry.name.clone());
+            Ok((
+                wcr_core::chara::tooltip::achievement_card(&achievement, &charsim.linker),
+                title,
+                kind,
+                None,
+            ))
+        }
+        CharaSimKind::Quest => {
+            let quest = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                // 원본 `Quest.CreateFromNode(node, findNode, wzf, fromInfoNode: null)`은
+                // `QuestInfo`가 없어도 같은 노드의 `Check`/`Act`를 읽는다. 정보 노드 모드
+                // (`Quest/QuestInfo.img/<ID>`)는 `Check.img`·`Act.img`를 조회기로 찾는 경우뿐이다.
+                if root.find("QuestInfo").is_some()
+                    || root.find("Check").is_some()
+                    || root.find("Act").is_some()
+                {
+                    wcr_core::chara::Quest::from_node(root)
+                } else {
+                    Some(wcr_core::chara::Quest::from_info_node(
+                        id,
+                        root,
+                        &wcr_core::chara::NoLookup,
+                    ))
+                }
+                .ok_or_else(|| format!("{id}: 퀘스트 모델을 읽지 못했다"))?
+            };
+            let title = charsim
+                .linker
+                .get(wcr_core::string_linker::StringTable::Quest, id)
+                .map(|entry| entry.name.clone())
+                .or_else(|| quest.name.clone())
+                .unwrap_or_else(|| format!("퀘스트 {id}"));
+            Ok((
+                wcr_core::chara::tooltip::quest_card(&quest, &charsim.linker),
+                title,
+                kind,
+                None,
+            ))
+        }
+        CharaSimKind::Map => {
+            // `info/link`만 있는 껍데기 맵은 내용(미니맵·life·portal)이 연결 맵 이미지에 있다
+            // (실데이터 링크 맵 4,198건 중 4,185건이 이 모양). 원본 `Map.CreateFromNode`은
+            // `findNode`로 연결 이미지를 찾으므로, 같은 문서에서 그 이미지를 열어 모델이 묻는
+            // 경로(`Map/Map/Map<구역>/<ID>.img`)로 넘긴다. 원본도 링크는 **한 단계만** 푼다.
+            let mut link_bag = wcr_core::chara::NodeBag::new();
+            let link = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                root.find("info")
+                    .and_then(|info| info.find("link"))
+                    .and_then(wcr_core::chara::value::read_int_ex)
+            };
+            if let Some(link) = link
+                && link != id
+                && (0..=999_999_999).contains(&link)
+            {
+                let name = format!("{link:09}.img");
+                // 배포본은 `Map/Map0/…`이지만 `Map` 폴더 이름이 다를 수 있으므로 같은 이름의
+                // 폴더를 먼저 찾고(깊이 4) 없으면 문서 전체를 본다. 맵이 아닌 이미지를 훑지 않게
+                // `Map` 폴더를 우선한다.
+                let found = map_folder(document.root())
+                    .and_then(|(node, folder_path)| find_image_node(node, &folder_path, &name, 4))
+                    .or_else(|| find_image_node(document.root(), &NodePath::root(), &name, 3));
+                if let Some(linked_path) = found
+                    && let Ok(linked) = document.open_image_by_path(&linked_path.name_path())
+                {
+                    link_bag
+                        .insert_image(format!("Map/Map/Map{}/{name}", link / 100_000_000), linked);
+                }
+            }
+            let map = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                wcr_core::chara::Map::from_node_with(root, &link_bag)
+                    .ok_or_else(|| format!("{id}: 맵 모델을 읽지 못했다"))?
+            };
+            let title = charsim
+                .linker
+                .get(wcr_core::string_linker::StringTable::Map, id)
+                .map_or_else(|| format!("맵 {id}"), |entry| entry.name.clone());
+            Ok((
+                wcr_core::chara::tooltip::map_card(&map, &charsim.linker),
+                title,
+                kind,
+                None,
+            ))
+        }
+        CharaSimKind::Reactor => {
+            let reactor = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                wcr_core::chara::Reactor::from_node(root)
+                    .ok_or_else(|| format!("{id}: 리액터 모델을 읽지 못했다"))?
+            };
+            let title = reactor
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("리액터 {id}"));
+            Ok((
+                wcr_core::chara::tooltip::reactor_card(&reactor),
+                title,
+                kind,
+                None,
+            ))
+        }
+        CharaSimKind::Morph => {
+            let morph = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                wcr_core::chara::Morph::from_node(root)
+                    .ok_or_else(|| format!("{id}: 모프 모델을 읽지 못했다"))?
+            };
+            Ok((
+                wcr_core::chara::tooltip::morph_card(&morph),
+                format!("모프 {id}"),
+                kind,
+                None,
+            ))
+        }
+        CharaSimKind::Recipe => {
+            let recipe = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                wcr_core::chara::Recipe::from_node(root)
+                    .ok_or_else(|| format!("{id}: 레시피 모델을 읽지 못했다"))?
+            };
+            Ok((
+                wcr_core::chara::tooltip::recipe_card(&recipe, &charsim.linker),
+                format!("레시피 {id}"),
+                kind,
+                None,
+            ))
+        }
+        CharaSimKind::Familiar => {
+            let familiar = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                wcr_core::chara::Familiar::from_node(root)
+                    .ok_or_else(|| format!("{id}: 패밀리어 모델을 읽지 못했다"))?
+            };
+            let title = charsim
+                .linker
+                .mob(familiar.mob_id)
+                .map_or_else(|| format!("패밀리어 {id}"), |entry| entry.name.clone());
+            Ok((
+                wcr_core::chara::tooltip::familiar_card(&familiar, &charsim.linker),
+                title,
+                kind,
+                None,
+            ))
+        }
+        CharaSimKind::CashPackage => {
+            let package = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                // `Etc/CashPackage.img/<ID>`처럼 `SN` 목록만 있는 노드는 그 노드를 패키지 정보로도 쓴다.
+                let package_node = root.find("SN").map(|_| root);
+                wcr_core::chara::CashPackage::from_node(root, package_node)
+                    .ok_or_else(|| format!("{id}: 캐시 패키지를 읽지 못했다"))?
+            };
+            Ok((
+                wcr_core::chara::tooltip::cashpackage_card(&package, &charsim.linker),
+                package
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("캐시 패키지 {id}")),
+                kind,
+                None,
+            ))
+        }
+        CharaSimKind::DamageSkin => {
+            let skin = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                wcr_core::chara::DamageSkin::from_node(root)
+                    .ok_or_else(|| format!("{id}: 데미지 스킨을 읽지 못했다"))?
+            };
+            Ok((
+                wcr_core::chara::tooltip::damageskin_card(&skin),
+                format!("데미지 스킨 {id}"),
+                kind,
+                None,
+            ))
+        }
+        CharaSimKind::ExclusiveEquip => {
+            let equip = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                wcr_core::chara::ExclusiveEquip::from_node(root)
+                    .ok_or_else(|| "전용 장비 모델을 읽지 못했다".to_owned())?
+            };
+            let title = equip
+                .info
+                .clone()
+                .unwrap_or_else(|| format!("전용 장비 {id}"));
+            Ok((
+                wcr_core::chara::tooltip::exclusive_equip_card(&equip, &charsim.linker),
+                title,
+                kind,
+                None,
+            ))
+        }
     }
 }
 
@@ -433,6 +648,16 @@ fn find_image_in_folder(
             if let Some(found) = find_image_node(child, &folder_path, image_name, depth) {
                 return Some(found);
             }
+        }
+    }
+    None
+}
+
+/// 문서 루트의 `Map` 폴더(노드, 경로).
+fn map_folder(root: &WzNode) -> Option<(&WzNode, NodePath)> {
+    for (index, child) in root.children.iter().enumerate() {
+        if child.name.eq_ignore_ascii_case("Map") {
+            return Some((child, NodePath::root().join(index, child.name.clone())));
         }
     }
     None

@@ -129,6 +129,92 @@ impl Default for SummaryOptions {
     }
 }
 
+/// 요약문 치환 파라미터(원본 `SummaryParams`).
+///
+/// 원본은 `#c`·`#$g`·`#$x`와 줄바꿈을 **문자열로 바꾸는** 표를 들고 다닌다(텍스트·HTML·UI).
+/// Rust 카드 IR은 색을 [`crate::text::markup`]이 해석하므로 이 표는 **원문 유지/변환 규칙**을
+/// 그대로 보관하는 용도다(HTML 내보내기·텍스트 덤프가 쓴다).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryParams {
+    /// `\r` 대체 문자열(원본 `R`).
+    pub r: Option<String>,
+    /// `\n` 대체 문자열(원본 `N`).
+    pub n: String,
+    /// `#c` 대체(원본 `CStart`).
+    pub c_start: String,
+    /// 색 닫기 `#` 대체(원본 `CEnd`).
+    pub c_end: String,
+    /// `#$g` 대체(원본 `GStart`).
+    pub g_start: String,
+    /// `#$g` 닫기.
+    pub g_end: String,
+    /// `#$x` 대체(원본 `XStart`).
+    pub x_start: String,
+    /// `#$x` 닫기.
+    pub x_end: String,
+    /// 괄호 아이콘(원본 `BracketIcon`).
+    pub bracket_icon: Option<String>,
+    /// 왼쪽 화살표 아이콘.
+    pub arrow_left_icon: Option<String>,
+    /// 오른쪽 화살표 아이콘.
+    pub arrow_right_icon: Option<String>,
+}
+
+impl SummaryParams {
+    /// 원본 `SummaryParams.Default`(아이콘까지).
+    #[must_use]
+    pub fn default_with_icons() -> Self {
+        Self {
+            bracket_icon: Some(" #@0/8/9@ ".to_owned()),
+            arrow_left_icon: Some("#@1/14/9@".to_owned()),
+            arrow_right_icon: Some("#@2/17/9@".to_owned()),
+            ..Self::text()
+        }
+    }
+
+    /// 원본 `SummaryParams.Text`(마크업을 그대로 둔다).
+    #[must_use]
+    pub fn text() -> Self {
+        Self {
+            r: Some("\r".to_owned()),
+            n: "\n".to_owned(),
+            c_start: "#c".to_owned(),
+            c_end: "#".to_owned(),
+            g_start: "#$g".to_owned(),
+            g_end: "#".to_owned(),
+            x_start: "#$x".to_owned(),
+            x_end: "#".to_owned(),
+            bracket_icon: None,
+            arrow_left_icon: None,
+            arrow_right_icon: None,
+        }
+    }
+
+    /// 원본 `SummaryParams.Html`.
+    #[must_use]
+    pub fn html() -> Self {
+        Self {
+            r: None,
+            n: "<br />".to_owned(),
+            c_start: "<span style=\"font-weight:bold; color:orange;\">".to_owned(),
+            c_end: "</span>".to_owned(),
+            g_start: "<span style=\"font-weight:bold; color:#3f0;\">".to_owned(),
+            g_end: "</span>".to_owned(),
+            x_start: "<span style=\"font-weight:bold; color:#ddfe01;\">".to_owned(),
+            x_end: "</span>".to_owned(),
+            bracket_icon: None,
+            arrow_left_icon: None,
+            arrow_right_icon: None,
+        }
+    }
+}
+
+impl Default for SummaryParams {
+    fn default() -> Self {
+        Self::text()
+    }
+}
+
 /// 원본 `SummaryParser.GetSkillSummary(string, level, resolver, param)`.
 ///
 /// `#속성` 토큰을 값으로 바꾸고, 값을 `#c…#`로 감싼 마크업 문자열을 돌려준다.

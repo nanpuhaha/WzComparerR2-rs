@@ -19,6 +19,45 @@ pub fn read_int(node: &WzNode) -> Option<i32> {
     }
 }
 
+/// 정수(숫자 문자열도 읽는다) — 원본 `GetValueEx<int>`.
+///
+/// 원본 `Wz_Node.GetValue<T>`는 `value is T`가 아니면 `ObjectConverter.TryParse`로
+/// **문자열을 숫자로 바꾼다**. 실제 `Map`의 `life/<n>/id`는 문자열(`"1541067"`)이라
+/// 이 규칙이 없으면 등장 몹·NPC 목록이 통째로 빈다. Slice 3 이전 모델(`read_int`)은
+/// 동작을 바꾸지 않도록 그대로 두고, CHR-06 모델들이 이 함수를 쓴다.
+#[must_use]
+pub fn read_int_ex(node: &WzNode) -> Option<i32> {
+    read_int(node).or_else(|| match &node.value {
+        WzValue::String(text) => text.trim().parse().ok(),
+        // C# `Convert.ToInt32(double)`는 짝수 반올림(`Math.Round` 기본)이고, NaN·무한대·범위 밖은
+        // 예외다. 예전에는 `as i32` 포화 변환 때문에 `NaN`이 `0`, `±Inf`가 `±i32::MAX`가 되어
+        // 기본값(`-1` 등)을 덮어썼다.
+        WzValue::Float(value) => double_to_int(f64::from(*value)),
+        WzValue::Double(value) => double_to_int(*value),
+        _ => None,
+    })
+}
+
+/// `Convert.ToInt32(double)` — 짝수 반올림 후 `i32` 범위 안일 때만 값.
+///
+/// `NaN`·`±Inf`·범위 밖은 `None`(원본은 `OverflowException` — 읽는 쪽이 기본값을 쓴다).
+fn double_to_int(value: f64) -> Option<i32> {
+    let rounded = value.round_ties_even();
+    if !rounded.is_finite() || rounded < f64::from(i32::MIN) || rounded > f64::from(i32::MAX) {
+        return None;
+    }
+    Some(rounded as i32)
+}
+
+/// 실수(숫자 문자열도 읽는다) — 원본 `GetValueEx<float>`.
+#[must_use]
+pub fn read_f64_ex(node: &WzNode) -> Option<f64> {
+    read_f64(node).or_else(|| match &node.value {
+        WzValue::String(text) => text.trim().parse().ok(),
+        _ => None,
+    })
+}
+
 /// 64비트 정수(`maxHP`처럼 int 범위를 넘는 값).
 #[must_use]
 pub fn read_i64(node: &WzNode) -> Option<i64> {
@@ -148,7 +187,7 @@ pub fn indexed_children_from_one(node: &WzNode) -> Vec<&WzNode> {
 mod tests {
     use wcr_wz::WzNode;
 
-    use super::{format_float, read_f64, read_i64, read_int, value_text};
+    use super::{format_float, read_f64, read_i64, read_int, read_int_ex, value_text};
 
     #[test]
     fn ints_accept_any_integer_width() {
@@ -157,6 +196,24 @@ mod tests {
         node.value = wcr_wz::WzValue::Long(9_000_000_000);
         assert_eq!(read_int(&node), None, "int 범위를 넘으면 None");
         assert_eq!(read_i64(&node), Some(9_000_000_000));
+    }
+
+    /// 회귀(교차 리뷰 M1): `NaN`·`±Inf`·범위 밖 실수는 기본값을 덮어쓰지 않는다.
+    #[test]
+    fn non_finite_floats_do_not_become_numbers() {
+        let mut node = WzNode::directory("a");
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e20, -1e20] {
+            node.value = wcr_wz::WzValue::Double(value);
+            assert_eq!(read_int_ex(&node), None, "{value}");
+        }
+        node.value = wcr_wz::WzValue::Double(2.5);
+        assert_eq!(read_int_ex(&node), Some(2), "짝수 반올림");
+        node.value = wcr_wz::WzValue::Double(3.5);
+        assert_eq!(read_int_ex(&node), Some(4));
+        node.value = wcr_wz::WzValue::Double(f64::from(i32::MAX));
+        assert_eq!(read_int_ex(&node), Some(i32::MAX));
+        node.value = wcr_wz::WzValue::String(" -17 ".to_owned());
+        assert_eq!(read_int_ex(&node), Some(-17));
     }
 
     #[test]

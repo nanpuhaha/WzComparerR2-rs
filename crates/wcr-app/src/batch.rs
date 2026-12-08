@@ -24,7 +24,8 @@ use wcr_wz::{WzNode, WzValue};
 
 use crate::charsim::build::build as build_tooltip;
 use crate::charsim::{
-    CharaSimKind, CharaSimState, detect_area, load_string_wz_cancellable, resolve_model_root,
+    CharaSimKind, CharaSimState, detect_area, detect_area_with_path, load_string_wz_cancellable,
+    resolve_model_root,
 };
 use crate::document::{Document, ImageBudget};
 use crate::path::NodePath;
@@ -316,9 +317,17 @@ fn run_worker(
             .steps()
             .next()
             .map_or(String::new(), |step| step.name.clone());
-        // 폴더 문서(`DATA`)는 문서 이름이 종류를 말하지 않는다 — 트리 첫 폴더로 한 번 더 본다.
-        let area = detect_area(&title_name, Some(&root_name), Some(&image_name))
-            .or_else(|| detect_area("", Some(&root_name), None));
+        // 폴더 문서(`DATA`)는 문서 이름이 종류를 말하지 않는다 — 경로 첫 조각·이미지 이름으로 본다.
+        // `detect_area`만 부르면 `DATA/Etc/Achievement/...`·`Character/Familiar/...`를 아이템으로
+        // 잘못 분류하거나 건너뛴다.
+        let container_path = image_path.name_path();
+        let area = detect_area_with_path(
+            &title_name,
+            Some(&root_name),
+            &container_path,
+            Some(&image_name),
+        )
+        .or_else(|| detect_area("", Some(&root_name), None));
         let Some(area) = area else {
             skipped += 1;
             continue;
@@ -512,6 +521,16 @@ const fn kind_folder(kind: CharaSimKind) -> &'static str {
         CharaSimKind::Mob => "mob",
         CharaSimKind::Npc => "npc",
         CharaSimKind::SetItem => "setitem",
+        CharaSimKind::Achievement => "achievement",
+        CharaSimKind::Quest => "quest",
+        CharaSimKind::Map => "map",
+        CharaSimKind::Reactor => "reactor",
+        CharaSimKind::Morph => "morph",
+        CharaSimKind::Recipe => "recipe",
+        CharaSimKind::Familiar => "familiar",
+        CharaSimKind::CashPackage => "cashpackage",
+        CharaSimKind::DamageSkin => "damageskin",
+        CharaSimKind::ExclusiveEquip => "exclusive-equip",
     }
 }
 

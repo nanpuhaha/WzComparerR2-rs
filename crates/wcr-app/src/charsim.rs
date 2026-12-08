@@ -39,7 +39,8 @@ pub mod compare;
 mod resources;
 
 pub use area::{
-    classify, classify_in_area, detect_area, find_model_root, model_name, resolve_model_root,
+    classify, classify_in_area, detect_area, detect_area_with_path, find_model_root, model_name,
+    resolve_model_root,
 };
 pub(crate) use build::build_card;
 pub use compare::{Snapshot, SnapshotModel, compare_kind, diff as compare_diff, snapshot};
@@ -53,9 +54,15 @@ pub fn area_of(document: &crate::Document, path: &crate::path::NodePath) -> Opti
     let image_name = document
         .image_ancestor(path)
         .and_then(|(image_path, _)| document.node(&image_path).map(|node| node.name.clone()));
-    detect_area(
+    let inner_path = path
+        .steps()
+        .map(|step| step.name.as_str())
+        .collect::<Vec<_>>()
+        .join("/");
+    detect_area_with_path(
         document.title(),
         root_name.as_deref(),
+        &inner_path,
         image_name.as_deref(),
     )
 }
@@ -89,6 +96,26 @@ pub enum CharaSimKind {
     Npc,
     /// 세트 아이템.
     SetItem,
+    /// 업적(`Etc/Achievement/AchievementData/<ID>.img`).
+    Achievement,
+    /// 퀘스트(`Quest/QuestData/<ID>.img`, `Quest/QuestInfo.img/<ID>`).
+    Quest,
+    /// 맵(`Map/Map/MapN/<9자리>.img`).
+    Map,
+    /// 리액터(`Reactor/<ID>.img`).
+    Reactor,
+    /// 모프(`Morph/<4자리>.img`).
+    Morph,
+    /// 레시피(`Skill/Recipe_<ID>.img/<레시피ID>`).
+    Recipe,
+    /// 패밀리어(`Character/Familiar/<ID>.img`).
+    Familiar,
+    /// 캐시 패키지(`Item/Cash/*.img/<ID>`의 `info` 없는 패키지 노드).
+    CashPackage,
+    /// 데미지 스킨(`Etc/DamageSkin.img/<ID>`, `Effect/DamageSkin.img/<ID>`).
+    DamageSkin,
+    /// 전용 장비(`Etc/ExclusiveEquip.img/<ID>`).
+    ExclusiveEquip,
 }
 
 impl CharaSimKind {
@@ -102,6 +129,16 @@ impl CharaSimKind {
             Self::Mob => "몹",
             Self::Npc => "NPC",
             Self::SetItem => "세트",
+            Self::Achievement => "업적",
+            Self::Quest => "퀘스트",
+            Self::Map => "맵",
+            Self::Reactor => "리액터",
+            Self::Morph => "모프",
+            Self::Recipe => "레시피",
+            Self::Familiar => "패밀리어",
+            Self::CashPackage => "캐시 패키지",
+            Self::DamageSkin => "데미지 스킨",
+            Self::ExclusiveEquip => "전용 장비",
         }
     }
 }
@@ -813,8 +850,9 @@ mod tests {
     use super::area::matches_node;
     use super::resources::{canvas_package_candidates, outlink_is_unsafe};
     use super::{
-        CharaSimKind, classify, classify_in_area, detect_area, find_data_root, find_model_root,
-        find_string_wz, model_name, resolve_model_root, string_candidates,
+        CharaSimKind, classify, classify_in_area, detect_area, detect_area_with_path,
+        find_data_root, find_model_root, find_string_wz, model_name, resolve_model_root,
+        string_candidates,
     };
 
     #[test]
@@ -857,6 +895,78 @@ mod tests {
         assert_eq!(detect_area("UI.wz", Some("UI"), None), None);
     }
 
+    /// CHR-06: 폴더 이름이 경로 안쪽에만 있어도 종류를 잡는다(이슈 #31).
+    #[test]
+    fn chr06_sets_are_detected_by_path_and_image_name() {
+        assert_eq!(
+            detect_area_with_path(
+                "Etc.wz",
+                Some("Achievement"),
+                "Achievement/AchievementData/1234.img",
+                Some("1234.img")
+            ),
+            Some(CharaSimKind::Achievement)
+        );
+        assert_eq!(
+            detect_area_with_path("QuestData.wz", None, "1000.img", Some("1000.img")),
+            Some(CharaSimKind::Quest)
+        );
+        assert_eq!(
+            detect_area_with_path(
+                "Quest.wz",
+                Some("Quest"),
+                "QuestInfo.img/1000",
+                Some("QuestInfo.img")
+            ),
+            Some(CharaSimKind::Quest)
+        );
+        assert_eq!(
+            detect_area_with_path("Morph.wz", Some("Morph"), "0001.img", Some("0001.img")),
+            Some(CharaSimKind::Morph)
+        );
+        assert_eq!(
+            detect_area_with_path("Reactor.wz", Some("Reactor"), "1000.img", None),
+            Some(CharaSimKind::Reactor)
+        );
+        assert_eq!(
+            detect_area_with_path(
+                "Skill.wz",
+                Some("Recipe"),
+                "Recipe_12345.img/12345",
+                Some("Recipe_12345.img")
+            ),
+            Some(CharaSimKind::Recipe)
+        );
+        assert_eq!(
+            detect_area_with_path(
+                "Etc.wz",
+                Some("Etc"),
+                "DamageSkin.img/1000",
+                Some("DamageSkin.img")
+            ),
+            Some(CharaSimKind::DamageSkin)
+        );
+        assert_eq!(
+            detect_area_with_path(
+                "Etc.wz",
+                Some("Etc"),
+                "ExclusiveEquip.img/0",
+                Some("ExclusiveEquip.img")
+            ),
+            Some(CharaSimKind::ExclusiveEquip)
+        );
+        // 항목 속성 이름(`spec/morph`)은 세트 이름이 아니다.
+        assert_eq!(
+            detect_area_with_path(
+                "Consume.wz",
+                Some("Item"),
+                "0200.img/02000000/spec/morph/0",
+                Some("0200.img")
+            ),
+            Some(CharaSimKind::Item)
+        );
+    }
+
     /// `String.wz`는 이름 사전이다 — 루트가 `Mob.img`여도 몹 카드·오류 배너를 만들지 않는다.
     #[test]
     fn string_dictionary_has_no_card() {
@@ -865,6 +975,43 @@ mod tests {
             None
         );
         assert_eq!(detect_area("String.wz", None, None), None);
+        // 경로 판별이 `String.wz/QuestInfo.img`를 퀼스트로 먼저 집지 않는다.
+        assert_eq!(
+            detect_area_with_path(
+                "String.wz",
+                Some("String"),
+                "QuestInfo.img/1000",
+                Some("QuestInfo.img")
+            ),
+            None
+        );
+    }
+
+    /// `DATA/Etc/Achievement/…`·`DATA/Character/Familiar/…`처럼 세트 폴더가 경로에 끼여도
+    /// 종류를 잡고, `MAPLE`·`MapleStory` 폴더를 지도로 오판하지 않는다.
+    #[test]
+    fn set_folders_and_install_folders_are_handled() {
+        assert_eq!(
+            detect_area_with_path(
+                "DATA",
+                Some("Etc"),
+                "Etc/Achievement/AchievementData/1234.img",
+                Some("1234.img")
+            ),
+            Some(CharaSimKind::Achievement)
+        );
+        assert_eq!(
+            detect_area_with_path(
+                "DATA",
+                Some("Character"),
+                "Character/Familiar/1000.img",
+                Some("1000.img")
+            ),
+            Some(CharaSimKind::Familiar)
+        );
+        assert_eq!(detect_area("MapleStory", None, None), None);
+        assert_eq!(detect_area("MAPLE", None, None), None);
+        assert_eq!(detect_area("Map.wz", None, None), Some(CharaSimKind::Map));
     }
 
     /// 문서 이름은 대소문자·분할 접미사를 가리지 않는다(`CAP.WZ`, `Cap_000.wz`).

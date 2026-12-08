@@ -178,6 +178,16 @@ const fn preferred_folder(kind: CharaSimKind) -> Option<&'static str> {
         CharaSimKind::Mob => Some("Mob"),
         CharaSimKind::Npc => Some("Npc"),
         CharaSimKind::SetItem => Some("Etc"),
+        CharaSimKind::Achievement => Some("Etc"),
+        CharaSimKind::Quest => Some("QuestData"),
+        CharaSimKind::Map => Some("Map"),
+        CharaSimKind::Reactor => Some("Reactor"),
+        CharaSimKind::Morph => Some("Morph"),
+        CharaSimKind::Recipe => Some("Skill"),
+        CharaSimKind::Familiar => Some("Character"),
+        CharaSimKind::CashPackage => Some("Item"),
+        CharaSimKind::DamageSkin => Some("Etc"),
+        CharaSimKind::ExclusiveEquip => Some("Etc"),
     }
 }
 
@@ -223,6 +233,22 @@ pub fn locate(document: &Document, kind: CharaSimKind, id: i32) -> Option<NodePa
         CharaSimKind::Mob | CharaSimKind::Npc => names.push(format!("{id:07}.img")),
         // 스킬은 이미지가 모델이 아니다 — 이미지 안 `skill/<id>`가 모델이다(아래 분기).
         CharaSimKind::Skill | CharaSimKind::SetItem => {}
+        CharaSimKind::Achievement | CharaSimKind::Reactor | CharaSimKind::Familiar => {
+            // 실제 배포본은 `Reactor/0002000.img`처럼 7자리 0패딩이다. 패딩·비패딩 둘 다 본다.
+            names.push(format!("{id}.img"));
+            names.push(format!("{id:07}.img"));
+        }
+        CharaSimKind::Quest => {
+            names.push(format!("{id}.img"));
+        }
+        CharaSimKind::Map => names.push(format!("{id:09}.img")),
+        CharaSimKind::Morph => names.push(format!("{id:04}.img")),
+        CharaSimKind::Recipe => {
+            // 실제 배포본은 `Recipe_<id/10000>.img/<id>`다(파일 하나에 레시피 여러 개).
+            names.push(format!("Recipe_{id}.img"));
+            names.push(format!("Recipe_{}.img", id / 10_000));
+        }
+        _ => {}
     }
     for name in &names {
         if let Some(path) = find_candidate_image(&images, folder, name) {
@@ -232,6 +258,8 @@ pub fn locate(document: &Document, kind: CharaSimKind, id: i32) -> Option<NodePa
     let category = match kind {
         CharaSimKind::Item => Some(format!("{:04}.img", id / 10_000)),
         CharaSimKind::Skill => Some(skill_category_image(id)),
+        // 레시피는 `Recipe_<id/10000>.img/<id>`다.
+        CharaSimKind::Recipe => Some(format!("Recipe_{}.img", id / 10_000)),
         _ => None,
     };
     let path = category.and_then(|name| find_candidate_image(&images, folder, &name))?;

@@ -108,6 +108,9 @@ wcr-app       CharaSim 탭·String.wz 발견·미리보기 텍스처·PNG 저장
 | `chara::potential` | `wcr-core` | `Potential`(info/string/level)·`OptionRef`·`applies_to`·`level_for_req_level` | `Potential.cs` |
 | `chara::addition` | `wcr-core` | `Addition`·`AdditionType`·발동 조건/효과 문구 | `Addition.cs`, `AdditionType.cs` |
 | `chara::tooltip::others` | `wcr-core` | 스킬·몹·NPC·세트 카드 | `SkillTooltipRender2`, `MobTooltipRenderer`, `NpcTooltipRenderer`, `SetItemTooltipRender` |
+| `chara::link` | `wcr-core` | `NodeLookup`/`NodeBag`/`NoLookup` — 원본 `GlobalFindNodeFunction` | `WzComparerR2.WzLib` `GlobalFindNodeFunction` |
+| `chara::{achievement,quest,map,reactor,morph,recipe,familiar,cashpackage,damageskin,equip,gear_level,npc_quote,world_archive,tooltip_help,string_tag}` | `wcr-core` | CHR-06 모델 12종+보조 4종(이슈 #31) | `Common/CharaSim/*.cs` — `Achievement.cs`·`Quest.cs`·`QuestReward.cs`·`Map.cs`·`Reactor.cs`·`Morph.cs`·`Recipe*.cs`·`Familiar.cs`·`CashPackage.cs`·`Commodity.cs`·`DamageSkin.cs`·`ExclusiveEquip.cs`·`AlienStone*.cs`·`AstraSubWeaponInfo.cs`·`GearLevelInfo.cs`·`GearSealedInfo.cs`·`NpcQuote.cs`·`WorldArchiveImageType.cs`·`TooltipHelp.cs`·`FormulaVersion.cs`·`StringTagConverter.cs`·`SummaryParams.cs` |
+| `chara::tooltip::models` | `wcr-core` | CHR-06 모델의 **요약 카드**(전용 렌더러는 후속) | 위 모델 + `TooltipCard` IR |
 | `summary` | `wcr-core` | 값 치환(`#x`·`#cooltimeMS`·`%`), `Calculator` 부분집합, `SummaryOptions` | `SummaryParser.cs`, `Calculator.cs` |
 | `text::markup` | `wcr-core` | 색 스택·`#fc`·`#@`·`#t`·줄바꿈 → `RichText` | `Common/Text/Parser.cs` |
 | `tooltip::card` | `wcr-core` | `TooltipCard`(줄·색 역할·아이콘·구분선·요구치 표) — **렌더 비의존 뷰모델** | `GearTooltipRender2.RenderBase`의 줄 순서 |
