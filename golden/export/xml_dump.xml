@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<dir name="01002000.img">
+  <dir name="info">
+    <int32 name="reqLevel" value="10" />
+    <vector name="origin" value="1, 2" />
+    <png name="icon" width="2" height="2" format="2" scale="0" pages="0" value="UE5HAA==" />
+  </dir>
+  <string name="name" value="빨간 모자" />
+  <convex name="area">
+    <vector value="0, 0" />
+    <vector value="2, 0" />
+    <vector value="1, 3" />
+  </convex>
+  <uol name="uol" value="../info/icon" />
+</dir>

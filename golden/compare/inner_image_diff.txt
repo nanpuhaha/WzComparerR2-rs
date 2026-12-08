@@ -1,0 +1,3 @@
+added	dup	-	2
+changed	info/level	3	4
+changed	name	"구"	"신"

@@ -333,15 +333,15 @@ wcr-app/src/
 
 | ID | 기능 | 근거 | Rust | 난이도 | 주의 |
 |---|---|---|---|---|---|
-| CMP-01 | WZ 트리 비교 엔진 | `Comparer/WzFileComparer.cs`, `CompareDifference.cs`, `DifferenceType.cs`, `WzVirtualNode.cs` | `compare::tree_diff` | L | 정렬/다중값/스킵 노드, UOL |
-| CMP-02 | PNG 비교(크기/데이터길이/픽셀) | `WzPngComparison.cs` | `compare::png_diff` | M | 픽셀 비교 시 알파 처리 |
-| CMP-03 | HTML 리포트 | `EasyComparer.cs`(2,100+줄), `CreateStyleSheet` | `compare::report_html` | L | CSS·인덱스·파일명 해시 |
-| CMP-04 | 노드별 출력 옵션(신·구/추가/삭제) | `EasyComparer` 프로퍼티 | `compare` | S | 옵션 매트릭스 |
+| CMP-01 | WZ 트리 비교 엔진 | `Comparer/WzFileComparer.cs`, `CompareDifference.cs`, `DifferenceType.cs`, `WzVirtualNode.cs` | `compare::tree::diff` | L | 정렬(`StrCmpLogicalW` 자연 정렬)/다중값(나타난 순서 짝짓기)/스킵 노드/`IgnoreWzFile`, UOL·PNG 링크 |
+| CMP-02 | PNG 비교(크기/데이터길이/픽셀) | `WzPngComparison.cs` | `compare::tree::PngComparison` | M | 픽셀은 zlib 해제 원시 바이트 비교(페이지 수 무시 — KMST가 1로 쓴다) |
+| CMP-03 | HTML 리포트 | `EasyComparer.cs`(2,100+줄), `CreateStyleSheet` | `compare::report::build_report` | L | CSS·인덱스·파일명 해시(MD5), 앵커 `m_*`/`a_*` |
+| CMP-04 | 노드별 출력 옵션(신·구/추가/삭제) | `EasyComparer` 프로퍼티 | `compare::report::ReportOptions` | S | 옵션 매트릭스 |
 | SRCH-01 | 문자열/노드 검색 | `GlobalFindNodeFunction.cs`, `MainForm` 검색, `SearchString`/`SearchWzNode` | `wcr-core::query` | M | 정규식, 대소문자, 전체 경로 복사. **구현(12-04)**: 비교 6종(포함/시작/끝/같음/와일드카드/정규식)·대소문자·값 종류·숫자 범위·깊이. 정규식은 새 크레이트 없이 Pike VM(`query::regex`) — 역참조·룩어라운드 미지원(ADR 0012) |
 | SRCH-02 | WzQuery 질의 UI(seotbeo) | `WzQueryControl.cs` | `wcr-core::query` + `wcr-app::{search,tabs::search}` | L | 조건 트리, JSON 저장, 페이지네이션, TXT/JSON/XML. **구현(12-04)**: 백그라운드 이미지 내부 검색·진행률/취소/상한·점프·조건 `key=value` 저장·TXT/JSON/XML(골든). 원본의 조건 트리(필수/선택)·루트 선택 UI는 아직 없다(ADR 0012) |
-| EXP-01 | XML 덤프 | `MainForm` `DumpAsXml`, `WzQueryControl` | `export::xml` | S | 노드 순서/타입 표기 |
+| EXP-01 | XML 덤프 | `MainForm` `DumpAsXml`, `WzQueryControl` | `export::xml::dump_as_xml` | S | 노드 순서/타입 표기(.NET 형식 이름 소문자) |
 | EXP-02 | PNG/사운드 출력 | `MainForm` "PNG, 오디오 파일 출력" | `wcr-core::export::png` | S | 새 크레이트 없이 직접 인코드(필터 0·zlib 저장 블록·CRC32 `const fn`, ADR 0009). 출력은 RGBA8뿐(인터레이스·16비트·팔레트 없음). 파일 이름은 노드 경로를 안전 글자로 바꾼 `<경로>.png`. 바이트 골든 `golden/export/rgba8_4x4.png` |
-| EXP-03 | GIF/APNG/MP4 인코더 | `Encoders/BuildInGifEncoder.cs`(GDI+ 저장 + `OctreeQuantizer`), `BuildInApngEncoder.cs`(`libapng.dll` P/Invoke), `IndexGifEncoder.cs`(`libgif.dll`), `FFmpegEncoder.cs`(외부 `ffmpeg` 프로세스) | `export::{gif,apng}` | L | GIF는 GDI+ GIF 인코더 + 옥트리 255색, APNG는 네이티브 — 결과 바이트가 아니라 **팔레트/프레임 지연/루프 플래그**를 기준으로 검증 |
+| EXP-03 | GIF/APNG/MP4 인코더 | `Encoders/BuildInGifEncoder.cs`(GDI+ 저장 + `OctreeQuantizer`), `BuildInApngEncoder.cs`(`libapng.dll` P/Invoke), `IndexGifEncoder.cs`(`libgif.dll`), `FFmpegEncoder.cs`(외부 `ffmpeg` 프로세스) | `export::gif::encode_gif`, `export::apng::encode_apng`, `wcr-app::media_export`(프레임 합성·뷰어 버튼) | L | GIF는 GDI+ GIF 인코더 + 옥트리 255색, APNG는 네이티브 — 결과 바이트가 아니라 **팔레트/프레임 지연/루프 플래그**를 기준으로 검증 |
 | EXP-04 | 툴팁 PNG 대량 출력 | `MainForm` 메뉴 "모든/장비/아이템/스킬/몹/NPC/맵/퀘스트/업적 툴팁 저장", `FrmQuickViewSetting` | `wcr-app::batch`(워커·진행률·취소) + `Tab::Batch` | M | 대상 ID 범위, 저장 폴더 규칙 — **문서/폴더 단위**로 좁힌다(두 WZ 동시 비교는 Slice 4) |
 | EXP-05 | 스킬 툴팁 내보내기(seotbeo) | `FrmSkillTooltipExport.cs` | `wcr-app::batch`(Skill 필터) | M | 직업 코드 매핑 — 지금은 **카드 전체**(기준 직업 행 포함)를 저장한다 |
 
