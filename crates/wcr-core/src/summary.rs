@@ -29,8 +29,8 @@
 //! * `#[스킬ID]속성#`(다른 스킬 참조)은 참조 스킬을 찾는 함수를 넘겼을 때만 치환한다.
 //!   없으면 원문을 남긴다. 값은 원본 `SkillPropertyResolver`처럼 **참조 스킬의 마스터 레벨**로
 //!   계산한다(자기 참조만 지금 레벨).
-//! * 인라인 이미지(`#@id/w/h@`)는 [`RichText::dropped_images`]로 세기만 하고 넣지 않는다
-//!   (퀘스트 보상 아이콘은 Slice 3의 퀘스트 렌더러 몫).
+//! * 인라인 이미지(`#@id/w/h@`)는 [`RichText::dropped_images`]로 세기만 한다. 글자 사이에
+//!   그림을 끼우는 쪽은 [`crate::text::markup::parse_inline_with`]·[`crate::chara::tooltip::push_inline`]이다.
 //! * `#t<id>#`(아이템 이름)는 [`NameResolver`]를 넘겼을 때만 치환한다.
 
 use std::fmt::Write as _;

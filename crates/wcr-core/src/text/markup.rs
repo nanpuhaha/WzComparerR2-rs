@@ -1,23 +1,30 @@
 //! 텍스트 마크업 파서 (CHR-09) — 원본 `Common/Text/Parser.cs`, `DocumentElements.cs`.
 //!
-//! 게임 문자열(`desc`, `h`, 세트 효과 …)에는 `#c`·`#fc0xAARRGGBB#`·`#@id/w/h@` 같은 태그가 섞여
-//! 있다. 화면에 그리려면 **색 스택**을 풀어 색이 같은 글자끼리 이어 붙인 조각으로 나눠야 한다.
-//! 이 모듈이 그 일을 하고, [`crate::summary`]가 값 치환 결과를 여기에 넘긴다(파서는 하나만 둔다).
+//! 게임 문자열(`desc`, `h`, 세트 효과, 퀘스트 설명 …)에는 `#c`·`#fc0xAARRGGBB#`·`#@id/w/h@` 같은
+//! 태그가 섞여 있다. 화면에 그리려면 **색 스택**을 풀어 색이 같은 글자끼리 이어 붙인 조각으로
+//! 나눠야 한다. 이 모듈이 그 일을 하고, [`crate::summary`]가 값 치환 결과를 여기에 넘긴다
+//! (파서는 하나만 둔다).
 //!
 //! # 원본과 같은 점
 //!
-//! * 태그: `#c`(주황) · `#$<key>`(색 표) · `#$^<폰트>`/`#$$`(폰트 스택 — 카드에는 폰트가 없어 무시) ·
-//!   `#fc<AARRGGBB>`/`#fc0x<AARRGGBB>`(지정색) · `#k`(색 닫기) · `#@id/width/height@`(인라인 이미지) ·
-//!   `#t<id>#`(아이템 이름) · `#`(스택이 비면 `#c`처럼, 아니면 닫기).
-//! * `\n` 줄바꿈, `\r` 무시, `\\` 역슬래시, 그 밖의 `\x`는 그 글자를 버린다.
+//! * 태그: `#c`(주황) · `#$<key>`(색 표) · `#$^<폰트>`/`#$$`(폰트 스택 — 카드에는 폰트가 하나라
+//!   무시) · `#fc<AARRGGBB>`/`#fc0x<AARRGGBB>`(지정색) · `#k`/`#K`/`#n`/`#l`(색 닫기) ·
+//!   `#@id/width/height@`(인라인 이미지) · `#`(스택이 비면 `#c`처럼, 아니면 닫기).
+//! * `\\n` 줄바꿈, `\\r` 무시, `\\\\` 역슬래시, 그 밖의 `\\x`는 그 글자를 버린다.
+//! * 퀘스트 태그(원본 `QuestTooltipRenderer.ReplaceQuestString`): `#p<n>#`(NPC) · `#o<n>#`(몹) ·
+//!   `#m<n>#`(맵) · `#t<n>#`(아이템) · `#q<n>#`(스킬) · `#y<n>#`(퀘스트) · `#i<n>#`/`#v<n>#`
+//!   (아이템 아이콘) · `#a<n>#`(수집 진행) · `#e`/`#E`/`#b`/`#r`/`#g`(쓰지 않는 태그 — 지운다).
 //! * 색 표: `c`(255,204,0) · `$g`(51,255,255) · `$x`(221,254,1) · `$y`(102,255,255) ·
-//!   `$e`(175,173,255) · `$S`(119,204,255).
+//!   `$S`(119,204,255). 퀘스트 색 표([`ColorScheme::Quest`])는 `$p`·`$o`·`$m`·`$t`·`$e`를 원본
+//!   `QuestTooltipRenderer`의 색으로 푼다.
 //!
 //! # 원본과 다른 점(의도)
 //!
 //! * 폰트 스택(`FontID`)은 조각에 남기지 않는다 — 카드 렌더러는 폰트 하나만 쓴다.
-//! * 인라인 이미지는 [`RichText::images`]에 **자리 정보만** 모으고 그리지는 않는다(퀘스트 렌더러,
-//!   Slice 3).
+//! * `#@id/w/h@`는 [`InlineText`]에 **자리 그대로** 남는다(글자 사이에 낀다). 이미지 표를 아는
+//!   쪽이 [`crate::chara::tooltip::push_inline`]으로 그림을 붙인다.
+//! * `#f<경로>#`·`#W<번호>#`·`#DL<날짜>#`처럼 WZ·리소스를 더 봐야 하는 태그는 해석하지 않고
+//!   글자 그대로 남긴다(부르는 쪽이 값을 넣어 준다).
 
 use crate::tooltip::Color;
 
@@ -33,6 +40,30 @@ pub const GEAR_CYAN: Color = Color::rgb(102, 255, 255);
 pub const SCROLL_ENHANCE: Color = Color::rgb(175, 173, 255);
 /// 판매가 색(원본 `ItemPriceBrush`).
 pub const ITEM_PRICE: Color = Color::rgb(119, 204, 255);
+/// 퀘스트 기본 글자색(원본 `QuestBrushDefault` ARGB 171,181,187).
+pub const QUEST_DEFAULT: Color = Color::rgb(171, 181, 187);
+/// 퀘스트 NPC 이름색(원본 `QuestBrushNpc` ARGB 102,255,255).
+pub const QUEST_NPC: Color = Color::rgb(102, 255, 255);
+/// 퀘스트 몹 이름색(원본 `QuestBrushMob` ARGB 255,0,102).
+pub const QUEST_MOB: Color = Color::rgb(255, 0, 102);
+/// 퀘스트 맵 이름색(원본 `QuestBrushMap` ARGB 221,254,1).
+pub const QUEST_MAP: Color = Color::rgb(221, 254, 1);
+/// 퀘스트 아이템 이름색(원본 `QuestBrushItem` ARGB 204,143,255).
+pub const QUEST_ITEM: Color = Color::rgb(204, 143, 255);
+/// 퀘스트 종료 문구색(원본 `QuestBrushEnd` ARGB 101,117,120).
+pub const QUEST_END: Color = Color::rgb(101, 117, 120);
+/// 맵 배경음 문구색(원본 `MapBgmBrush` ARGB 100,237,46).
+pub const MAP_BGM: Color = Color::rgb(100, 237, 46);
+
+/// 색 표(같은 `#$<key>`라도 어느 문서의 문자열인지에 따라 색이 다르다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColorScheme {
+    /// 장비·아이템·스킬 문자열(기본).
+    #[default]
+    Gear,
+    /// 퀘스트 문자열(원본 `questColorTable`).
+    Quest,
+}
 
 /// 색이 붙은 글자 조각.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +94,74 @@ pub struct InlineImage {
     pub width: u32,
     /// 높이(0이면 원본 크기).
     pub height: u32,
+}
+
+/// 인라인 조각 — 글자 또는 이미지 자리.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InlinePiece {
+    /// 글자 조각.
+    Text(RichSpan),
+    /// 이미지 자리.
+    Image(InlineImage),
+}
+
+/// 여러 줄의 인라인 조각(이미지 자리를 글자 사이에 둔다).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InlineText {
+    /// 줄 목록(빈 줄 포함).
+    pub lines: Vec<Vec<InlinePiece>>,
+    /// 만난 인라인 이미지(자리 순서).
+    pub images: Vec<InlineImage>,
+}
+
+impl InlineText {
+    /// 이미지를 뺀 색 조각 줄들(기존 [`RichText`]와 같은 모양).
+    #[must_use]
+    pub fn to_rich(&self) -> RichText {
+        let mut rich = RichText {
+            lines: Vec::with_capacity(self.lines.len()),
+            images: self.images.clone(),
+        };
+        for line in &self.lines {
+            rich.lines.push(
+                line.iter()
+                    .filter_map(|piece| match piece {
+                        InlinePiece::Text(span) => Some(span.clone()),
+                        InlinePiece::Image(_) => None,
+                    })
+                    .collect(),
+            );
+        }
+        rich
+    }
+
+    /// 평문(골든·로그용). 이미지 자리는 `[이미지 번호]`로 적는다.
+    #[must_use]
+    pub fn plain_text(&self) -> String {
+        self.lines
+            .iter()
+            .map(|line| {
+                line.iter()
+                    .map(|piece| match piece {
+                        InlinePiece::Text(span) => span.text.clone(),
+                        InlinePiece::Image(image) => format!("[이미지 {}]", image.id),
+                    })
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// 글자가 하나도 없는가(이미지만 있는 줄은 글자가 없다).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lines.iter().all(|line| {
+            line.iter().all(|piece| {
+                matches!(piece, InlinePiece::Text(span) if span.text.is_empty())
+                    || matches!(piece, InlinePiece::Image(_))
+            })
+        })
+    }
 }
 
 /// 여러 줄의 색 조각.
@@ -97,17 +196,48 @@ impl RichText {
             .all(|line| line.iter().all(|span| span.text.is_empty()))
     }
 
-    /// 버린 이미지 수(진단용 — `images.len()`과 같다).
+    /// 만난 이미지 수.
     #[must_use]
     pub fn dropped_images(&self) -> usize {
         self.images.len()
     }
 }
 
-/// `#t<id>#`(아이템 이름) 해석기.
+/// 이름을 푸는 해석기.
+///
+/// 원본 `QuestTooltipRenderer.ReplaceQuestString`이 `StringLinker`로 푸는 이름들이다. 쓰이지
+/// 않는 이름은 기본 구현(`None`)이 그대로 숫자를 남긴다.
 pub trait NameResolver {
-    /// 아이템(또는 장비) 이름.
+    /// 아이템(또는 장비) 이름 — `#t<id>#`.
     fn item_name(&self, id: i32) -> Option<String>;
+    /// NPC 이름 — `#p<id>#`.
+    fn npc_name(&self, _id: i32) -> Option<String> {
+        None
+    }
+    /// 몹 이름 — `#o<id>#`.
+    fn mob_name(&self, _id: i32) -> Option<String> {
+        None
+    }
+    /// 맵 이름 — `#m<id>#`.
+    fn map_name(&self, _id: i32) -> Option<String> {
+        None
+    }
+    /// 퀘스트 이름 — `#y<id>#`.
+    fn quest_name(&self, _id: i32) -> Option<String> {
+        None
+    }
+    /// 스킬 이름 — `#q<id>#`.
+    fn skill_name(&self, _id: i32) -> Option<String> {
+        None
+    }
+    /// `#i<id>#`/`#v<id>#`의 아이콘(이미지 표). 없으면 아이템 이름을 대신 쓴다.
+    fn item_icon(&self, _id: i32) -> Option<crate::chara::tooltip::IconImage> {
+        None
+    }
+    /// `#a<index>#`의 수집 진행(현재, 목표) — 원본은 `Check/1`의 `mob<index-1>`을 본다.
+    fn quest_progress(&self, _index: i32) -> Option<(i32, i32)> {
+        None
+    }
 }
 
 /// 이름을 해석하지 않는 기본 구현.
@@ -129,8 +259,25 @@ pub fn parse(input: &str, default_color: Color) -> RichText {
 /// 이름 해석기를 붙인 마크업 파서.
 #[must_use]
 pub fn parse_with(input: &str, default_color: Color, names: &dyn NameResolver) -> RichText {
-    let mut rich = RichText::default();
-    let mut line: Vec<RichSpan> = Vec::new();
+    parse_inline_with(input, default_color, names, ColorScheme::Gear).to_rich()
+}
+
+/// 인라인 이미지 자리를 남기는 마크업 파서(퀘스트 설명용).
+#[must_use]
+pub fn parse_inline(input: &str, default_color: Color, names: &dyn NameResolver) -> InlineText {
+    parse_inline_with(input, default_color, names, ColorScheme::Gear)
+}
+
+/// 색 표까지 고르는 인라인 파서.
+#[must_use]
+pub fn parse_inline_with(
+    input: &str,
+    default_color: Color,
+    names: &dyn NameResolver,
+    scheme: ColorScheme,
+) -> InlineText {
+    let mut text = InlineText::default();
+    let mut line: Vec<InlinePiece> = Vec::new();
     let mut colors = vec![default_color];
     let mut buffer = String::new();
 
@@ -146,7 +293,7 @@ pub fn parse_with(input: &str, default_color: Color, names: &dyn NameResolver) -
                         'r' => {}
                         'n' => {
                             flush(&mut buffer, &colors, &mut line);
-                            rich.lines.push(std::mem::take(&mut line));
+                            text.lines.push(std::mem::take(&mut line));
                         }
                         '\\' => buffer.push('\\'),
                         _ => {}
@@ -169,33 +316,42 @@ pub fn parse_with(input: &str, default_color: Color, names: &dyn NameResolver) -
                         buffer.push_str(&input[tag_start..cursor + consumed]);
                     }
                     cursor += consumed;
-                } else if rest.starts_with('k') {
+                } else if rest.starts_with('k')
+                    || rest.starts_with('K')
+                    || rest.starts_with('n')
+                    || rest.starts_with('l')
+                {
                     flush(&mut buffer, &colors, &mut line);
                     if colors.len() > 1 {
                         colors.pop();
                     }
                     cursor += 1;
+                } else if let Some(consumed) = (scheme == ColorScheme::Quest)
+                    .then(|| drop_unused_tag(rest))
+                    .flatten()
+                {
+                    // `#e`·`#E`·`#b`·`#r`·`#g` — 원본 `ReplaceQuestString`은 글자로 남기지 않는다
+                    // (장비·스킬 문자열에서는 다른 뜻일 수 있어 그대로 둔다).
+                    flush(&mut buffer, &colors, &mut line);
+                    cursor += consumed;
                 } else if let Some((consumed, key)) = parse_dollar_tag(rest) {
                     if key == "$^" || key == "$$" {
                         cursor += consumed;
                     } else {
                         flush(&mut buffer, &colors, &mut line);
-                        colors.push(color_for_key(key, default_color));
+                        colors.push(color_for_key(key, default_color, scheme));
                         cursor += consumed;
                     }
                 } else if let Some((consumed, spec)) = parse_inline_image_tag(rest) {
                     flush(&mut buffer, &colors, &mut line);
                     if let Some(image) = parse_image_spec(spec) {
-                        rich.images.push(image);
+                        line.push(InlinePiece::Image(image.clone()));
+                        text.images.push(image);
                     }
                     cursor += consumed;
-                } else if let Some((consumed, id)) = parse_item_name_tag(rest) {
+                } else if let Some((consumed, tag, id)) = parse_id_tag(rest) {
                     flush(&mut buffer, &colors, &mut line);
-                    if let Some(name) = names.item_name(id) {
-                        buffer.push_str(&name);
-                    } else {
-                        buffer.push_str(&id.to_string());
-                    }
+                    apply_id_tag(&mut buffer, &colors, &mut line, &mut text, names, tag, id);
                     cursor += consumed;
                 } else if colors.len() == 1 {
                     flush(&mut buffer, &colors, &mut line);
@@ -208,16 +364,90 @@ pub fn parse_with(input: &str, default_color: Color, names: &dyn NameResolver) -
             '\r' => {}
             '\n' => {
                 flush(&mut buffer, &colors, &mut line);
-                rich.lines.push(std::mem::take(&mut line));
+                text.lines.push(std::mem::take(&mut line));
             }
             other => buffer.push(other),
         }
     }
     flush(&mut buffer, &colors, &mut line);
-    if !line.is_empty() || rich.lines.is_empty() {
-        rich.lines.push(line);
+    if !line.is_empty() || text.lines.is_empty() {
+        text.lines.push(line);
     }
-    rich
+    text
+}
+
+/// `#p<n>#`처럼 숫자 ID와 닫는 `#`을 갖는 태그를 읽는다.
+fn parse_id_tag(rest: &str) -> Option<(usize, char, i32)> {
+    let mut chars = rest.chars();
+    let tag = chars.next()?;
+    if !matches!(tag, 'p' | 'o' | 'm' | 't' | 'q' | 'i' | 'v' | 'y' | 'a') {
+        return None;
+    }
+    let digits: String = chars.clone().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let after = chars.nth(digits.chars().count())?;
+    if after != '#' {
+        return None;
+    }
+    let id = digits.parse::<i32>().ok()?;
+    Some((1 + digits.len() + 1, tag, id))
+}
+
+fn apply_id_tag(
+    buffer: &mut String,
+    colors: &[Color],
+    line: &mut Vec<InlinePiece>,
+    text: &mut InlineText,
+    names: &dyn NameResolver,
+    tag: char,
+    id: i32,
+) {
+    let resolved = match tag {
+        'p' => names.npc_name(id),
+        'o' => names.mob_name(id),
+        'm' => names.map_name(id),
+        't' => names.item_name(id),
+        'q' => names.skill_name(id),
+        'y' => names.quest_name(id),
+        'i' | 'v' => {
+            // 원본은 아이콘을 끼워 넣고 평문 모드에서만 이름을 쓴다. 아이콘이 없으면 이름을 쓴다.
+            if let Some(icon) = names.item_icon(id) {
+                flush(buffer, colors, line);
+                let image = InlineImage {
+                    id: format!("item:{id}"),
+                    width: icon.width.max(32),
+                    height: icon.height.max(32),
+                };
+                line.push(InlinePiece::Image(image.clone()));
+                text.images.push(image);
+                return;
+            }
+            names.item_name(id)
+        }
+        'a' => {
+            // 원본은 `#$^b#$w<현재># / <목표>#$$`(굵게·흰색)로 쓴다. 폰트는 하나라 색만 맞춘다.
+            let (current, total) = names.quest_progress(id).unwrap_or((0, 0));
+            flush(buffer, colors, line);
+            line.push(InlinePiece::Text(RichSpan::new(
+                format!("{current} / {total}"),
+                Color::WHITE,
+            )));
+            return;
+        }
+        _ => None,
+    };
+    match resolved {
+        Some(name) => buffer.push_str(&name),
+        None => buffer.push_str(&id.to_string()),
+    }
+}
+
+/// 쓰지 않는 태그(`#e`·`#E`·`#b`·`#r`·`#g`)를 읽는다(글자 없이 지운다).
+fn drop_unused_tag(rest: &str) -> Option<usize> {
+    let ch = rest.chars().next()?;
+    matches!(ch, 'e' | 'E' | 'b' | 'r' | 'g').then_some(1)
 }
 
 fn parse_fixed_color_tag(rest: &str) -> Option<(usize, Option<Color>)> {
@@ -258,27 +488,17 @@ fn parse_inline_image_tag(rest: &str) -> Option<(usize, &str)> {
     Some((1 + end + 1, &after_at[..end]))
 }
 
-fn parse_item_name_tag(rest: &str) -> Option<(usize, i32)> {
-    let after_t = rest.strip_prefix('t')?;
-    let digit_len = after_t.bytes().take_while(u8::is_ascii_digit).count();
-    if digit_len == 0 {
-        return None;
-    }
-    if after_t.as_bytes().get(digit_len) != Some(&b'#') {
-        return None;
-    }
-    let id = after_t[..digit_len].parse::<i32>().ok()?;
-    Some((1 + digit_len + 1, id))
-}
-
-fn flush(buffer: &mut String, colors: &[Color], line: &mut Vec<RichSpan>) {
+fn flush(buffer: &mut String, colors: &[Color], line: &mut Vec<InlinePiece>) {
     if buffer.is_empty() {
         return;
     }
     let color = colors.last().copied().unwrap_or(Color::WHITE);
     match line.last_mut() {
-        Some(last) if last.color == color => last.text.push_str(buffer),
-        _ => line.push(RichSpan::new(std::mem::take(buffer), color)),
+        Some(InlinePiece::Text(last)) if last.color == color => last.text.push_str(buffer),
+        _ => line.push(InlinePiece::Text(RichSpan::new(
+            std::mem::take(buffer),
+            color,
+        ))),
     }
     buffer.clear();
 }
@@ -296,14 +516,26 @@ fn parse_argb(hex: &str) -> Option<Color> {
     })
 }
 
-fn color_for_key(key: &str, default_color: Color) -> Color {
+fn color_for_key(key: &str, default_color: Color, scheme: ColorScheme) -> Color {
     match key {
         "c" => SKILL_ORANGE,
         "$g" => SKILL_HIGHLIGHT,
         "$x" => SKILL_EXTRA,
         "$y" => GEAR_CYAN,
-        "$e" => SCROLL_ENHANCE,
         "$S" => ITEM_PRICE,
+        "$e" => match scheme {
+            ColorScheme::Gear => SCROLL_ENHANCE,
+            ColorScheme::Quest => QUEST_END,
+        },
+        "$w" => Color::WHITE,
+        "$d" => match scheme {
+            ColorScheme::Gear => default_color,
+            ColorScheme::Quest => QUEST_DEFAULT,
+        },
+        "$p" if scheme == ColorScheme::Quest => QUEST_NPC,
+        "$o" if scheme == ColorScheme::Quest => QUEST_MOB,
+        "$m" if scheme == ColorScheme::Quest => QUEST_MAP,
+        "$t" if scheme == ColorScheme::Quest => QUEST_ITEM,
         _ => default_color,
     }
 }
@@ -326,7 +558,10 @@ fn parse_image_spec(spec: &str) -> Option<InlineImage> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NameResolver, NoNames, SKILL_ORANGE, parse_with};
+    use super::{
+        ColorScheme, InlinePiece, NameResolver, NoNames, QUEST_NPC, SKILL_ORANGE,
+        parse_inline_with, parse_with,
+    };
     use crate::tooltip::Color;
 
     #[test]
@@ -397,7 +632,6 @@ mod tests {
             rich.lines[0].first().map(|span| span.color),
             Some(Color::WHITE)
         );
-        // 잘못된 태그의 닫는 `#`이 색을 열면 `hi`가 주황이 된다.
         assert!(
             rich.lines[0].iter().all(|span| span.color == Color::WHITE),
             "뒤 글자가 물들었다: {:?}",
@@ -458,5 +692,95 @@ mod tests {
         let input = "#".repeat(100_000);
         let rich = parse_with(&input, Color::WHITE, &NoNames);
         assert_eq!(rich.plain_text(), "");
+    }
+
+    struct QuestNames;
+
+    impl NameResolver for QuestNames {
+        fn item_name(&self, id: i32) -> Option<String> {
+            (id == 4_000_000).then(|| "빨간 포션".to_owned())
+        }
+        fn npc_name(&self, id: i32) -> Option<String> {
+            (id == 9_000_000).then(|| "로저".to_owned())
+        }
+        fn mob_name(&self, id: i32) -> Option<String> {
+            (id == 100_100).then(|| "달팽이".to_owned())
+        }
+        fn map_name(&self, id: i32) -> Option<String> {
+            (id == 100_000_000).then(|| "헤네시스".to_owned())
+        }
+        fn quest_name(&self, id: i32) -> Option<String> {
+            (id == 1).then(|| "첫 걸음".to_owned())
+        }
+        fn skill_name(&self, id: i32) -> Option<String> {
+            (id == 2_000_000).then(|| "스킬".to_owned())
+        }
+        fn quest_progress(&self, index: i32) -> Option<(i32, i32)> {
+            (index == 1).then_some((3, 5))
+        }
+    }
+
+    #[test]
+    fn quest_id_tags_resolve_names() {
+        let text = parse_inline_with(
+            "#p9000000#에게 #o100100# 5마리, #m100000000#으로",
+            QUEST_NPC,
+            &QuestNames,
+            ColorScheme::Quest,
+        );
+        assert_eq!(text.plain_text(), "로저에게 달팽이 5마리, 헤네시스으로");
+        // 이름 뒤의 글자는 기본색으로 돌아오지 않고 같은 색을 이어 쓴다(원본도 그렇다).
+        assert_eq!(text.lines[0].len(), 1);
+    }
+
+    #[test]
+    fn quest_progress_and_unresolved_ids() {
+        let text = parse_inline_with("#a1# / #a2#", Color::WHITE, &QuestNames, ColorScheme::Quest);
+        assert_eq!(text.plain_text(), "3 / 5 / 0 / 0");
+        let text = parse_inline_with("#y1#", Color::WHITE, &QuestNames, ColorScheme::Quest);
+        assert_eq!(text.plain_text(), "첫 걸음");
+        let text = parse_inline_with("#q2000000#", Color::WHITE, &QuestNames, ColorScheme::Quest);
+        assert_eq!(text.plain_text(), "스킬");
+    }
+
+    #[test]
+    fn quest_color_table_differs_from_gear() {
+        let quest = parse_inline_with("$p이름", QUEST_NPC, &NoNames, ColorScheme::Quest);
+        let InlinePiece::Text(span) = &quest.lines[0][0] else {
+            panic!("text");
+        };
+        // `#$p`가 아니라 `$p`는 태그가 아니다 — 앞의 `#$`가 있어야 색이다.
+        assert_eq!(span.text, "$p이름");
+
+        let tagged = parse_inline_with("#$p이름#", QUEST_NPC, &NoNames, ColorScheme::Quest);
+        let InlinePiece::Text(span) = &tagged.lines[0][0] else {
+            panic!("text");
+        };
+        assert_eq!(span.text, "이름");
+        assert_eq!(span.color, QUEST_NPC);
+        let gear = parse_inline_with("#$p이름#", Color::WHITE, &NoNames, ColorScheme::Gear);
+        let InlinePiece::Text(span) = &gear.lines[0][0] else {
+            panic!("text");
+        };
+        assert_eq!(span.color, Color::WHITE, "장비 문자열의 $p는 색 표에 없다");
+        // `#e`/`#g` 같은 쓰지 않는 태그는 글자로 남기지 않는다.
+        let dropped = parse_inline_with("가#e나#g다", Color::WHITE, &NoNames, ColorScheme::Quest);
+        assert_eq!(dropped.plain_text(), "가나다");
+    }
+
+    #[test]
+    fn inline_images_keep_their_place_between_text() {
+        let text = parse_inline_with(
+            "아이템 #@0/32/32@ 을 받는다",
+            Color::WHITE,
+            &NoNames,
+            ColorScheme::Quest,
+        );
+        assert_eq!(text.images.len(), 1);
+        let pieces = &text.lines[0];
+        assert!(matches!(&pieces[0], InlinePiece::Text(span) if span.text.starts_with("아이템")));
+        assert!(matches!(&pieces[1], InlinePiece::Image(image) if image.id == "0"));
+        assert!(matches!(&pieces[2], InlinePiece::Text(span) if span.text.starts_with(" 을")));
+        assert_eq!(text.plain_text(), "아이템 [이미지 0] 을 받는다");
     }
 }
