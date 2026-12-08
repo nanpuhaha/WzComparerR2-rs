@@ -247,6 +247,8 @@ pub struct CharaSimState {
     pub skill_max: i32,
     /// 마지막 스킬 카드가 푼 `#[스킬ID]속성` 참조 수(진단 — 화면·테스트가 확인한다).
     pub cross_refs: usize,
+    /// 퀘스트 카드의 상태(원본 `QuestTooltipRenderer.DefaultState`, 기본 0=시작 가능).
+    pub quest_state: wcr_core::chara::tooltip::QuestState,
 }
 
 impl CharaSimState {

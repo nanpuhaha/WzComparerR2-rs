@@ -330,8 +330,12 @@ pub(crate) fn build(
                 .map(|entry| entry.name.clone())
                 .or_else(|| quest.name.clone())
                 .unwrap_or_else(|| format!("퀘스트 {id}"));
+            let sources = wcr_core::chara::tooltip::QuestSources {
+                state: charsim.quest_state,
+                ..wcr_core::chara::tooltip::QuestSources::default()
+            };
             Ok((
-                wcr_core::chara::tooltip::quest_card(&quest, &charsim.linker),
+                wcr_core::chara::tooltip::quest_card_with(&quest, &charsim.linker, &sources),
                 title,
                 kind,
                 None,
@@ -378,8 +382,18 @@ pub(crate) fn build(
                 .linker
                 .get(wcr_core::string_linker::StringTable::Map, id)
                 .map_or_else(|| format!("맵 {id}"), |entry| entry.name.clone());
+            // 미니맵 그림(원본 `Map.MiniMapNode/canvas`)과 맵 마크를 붙인다.
+            let minimap = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                charsim.icon_at(document_path, root, image, &["miniMap/canvas"])
+            };
+            let sources = wcr_core::chara::tooltip::MapSources {
+                minimap,
+                ..wcr_core::chara::tooltip::MapSources::default()
+            };
             Ok((
-                wcr_core::chara::tooltip::map_card(&map, &charsim.linker),
+                wcr_core::chara::tooltip::map_card_with(&map, &charsim.linker, &sources),
                 title,
                 kind,
                 None,
@@ -396,8 +410,21 @@ pub(crate) fn build(
                 .name
                 .clone()
                 .unwrap_or_else(|| format!("리액터 {id}"));
+            // 첫 클립의 첫 프레임이 원본 `Reactor.Thumbnail`이다.
+            let thumbnail = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                let mut keys = Vec::new();
+                let mut index = 0;
+                while root.find(&index.to_string()).is_some() {
+                    keys.push(format!("{index}/0"));
+                    index += 1;
+                }
+                let borrowed: Vec<&str> = keys.iter().map(String::as_str).collect();
+                charsim.icon_at(document_path, root, image, &borrowed)
+            };
             Ok((
-                wcr_core::chara::tooltip::reactor_card(&reactor),
+                wcr_core::chara::tooltip::reactor_card_with(&reactor, thumbnail),
                 title,
                 kind,
                 None,
@@ -410,8 +437,18 @@ pub(crate) fn build(
                 wcr_core::chara::Morph::from_node(root)
                     .ok_or_else(|| format!("{id}: 모프 모델을 읽지 못했다"))?
             };
+            let image = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                let action = morph
+                    .default_action
+                    .clone()
+                    .unwrap_or_else(|| "stand".to_owned());
+                let key = format!("{action}/0");
+                charsim.icon_at(document_path, root, image, &[key.as_str()])
+            };
             Ok((
-                wcr_core::chara::tooltip::morph_card(&morph),
+                wcr_core::chara::tooltip::morph_card_with(&morph, image),
                 format!("모프 {id}"),
                 kind,
                 None,
@@ -442,8 +479,14 @@ pub(crate) fn build(
                 .linker
                 .mob(familiar.mob_id)
                 .map_or_else(|| format!("패밀리어 {id}"), |entry| entry.name.clone());
+            let cover = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                charsim.icon_at(document_path, root, image, &["portrait", "stand/0"])
+            };
+            let sources = wcr_core::chara::tooltip::FamiliarSources { cover, tier: 0 };
             Ok((
-                wcr_core::chara::tooltip::familiar_card(&familiar, &charsim.linker),
+                wcr_core::chara::tooltip::familiar_card_with(&familiar, &charsim.linker, &sources),
                 title,
                 kind,
                 None,

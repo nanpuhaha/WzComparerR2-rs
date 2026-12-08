@@ -74,6 +74,24 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             }
         });
     }
+    if card_kind == crate::CharaSimKind::Quest {
+        // 원본 `QuestTooltipRenderer`는 한 번에 한 상태의 카드를 그린다(`DefaultState`).
+        use wcr_core::chara::tooltip::QuestState;
+        ui.horizontal(|ui| {
+            ui.label("퀘스트 상태");
+            let current = state.charsim.quest_state;
+            for (label, value) in [
+                ("시작 가능", QuestState::Available),
+                ("진행 중", QuestState::InProgress),
+                ("완료", QuestState::Completed),
+            ] {
+                if ui.selectable_label(current == value, label).clicked() && current != value {
+                    state.charsim.quest_state = value;
+                    state.charsim.invalidate();
+                }
+            }
+        });
+    }
     ui.label(format!("이름: {title}"));
     if state.charsim.cross_refs > 0 {
         ui.weak(format!(
