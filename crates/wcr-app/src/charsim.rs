@@ -975,6 +975,43 @@ mod tests {
             None
         );
         assert_eq!(detect_area("String.wz", None, None), None);
+        // 경로 판별이 `String.wz/QuestInfo.img`를 퀼스트로 먼저 집지 않는다.
+        assert_eq!(
+            detect_area_with_path(
+                "String.wz",
+                Some("String"),
+                "QuestInfo.img/1000",
+                Some("QuestInfo.img")
+            ),
+            None
+        );
+    }
+
+    /// `DATA/Etc/Achievement/…`·`DATA/Character/Familiar/…`처럼 세트 폴더가 경로에 끼여도
+    /// 종류를 잡고, `MAPLE`·`MapleStory` 폴더를 지도로 오판하지 않는다.
+    #[test]
+    fn set_folders_and_install_folders_are_handled() {
+        assert_eq!(
+            detect_area_with_path(
+                "DATA",
+                Some("Etc"),
+                "Etc/Achievement/AchievementData/1234.img",
+                Some("1234.img")
+            ),
+            Some(CharaSimKind::Achievement)
+        );
+        assert_eq!(
+            detect_area_with_path(
+                "DATA",
+                Some("Character"),
+                "Character/Familiar/1000.img",
+                Some("1000.img")
+            ),
+            Some(CharaSimKind::Familiar)
+        );
+        assert_eq!(detect_area("MapleStory", None, None), None);
+        assert_eq!(detect_area("MAPLE", None, None), None);
+        assert_eq!(detect_area("Map.wz", None, None), Some(CharaSimKind::Map));
     }
 
     /// 문서 이름은 대소문자·분할 접미사를 가리지 않는다(`CAP.WZ`, `Cap_000.wz`).

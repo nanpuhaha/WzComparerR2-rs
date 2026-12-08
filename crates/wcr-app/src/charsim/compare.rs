@@ -168,7 +168,11 @@ pub fn snapshot(
         | CharaSimKind::CashPackage
         | CharaSimKind::DamageSkin
         | CharaSimKind::ExclusiveEquip => {
-            return Err(format!("{}는 아직 비교할 수 없다", kind.label()));
+            return Err(format!(
+                "{}{} 아직 비교할 수 없다",
+                kind.label(),
+                topic_particle(kind.label())
+            ));
         }
     };
 
@@ -224,6 +228,18 @@ pub fn diff(left: &Snapshot, right: &Snapshot) -> Result<CharaDiff, String> {
     }
 }
 
+fn topic_particle(word: &str) -> &'static str {
+    // 마지막 글자의 받침 유무로 조사를 고른다(업적→은, 모프→는).
+    let Some(last) = word.chars().next_back() else {
+        return "는";
+    };
+    if !('가'..='힣').contains(&last) {
+        return "는";
+    }
+    let jongseong = (last as u32).saturating_sub('가' as u32) % 28;
+    if jongseong == 0 { "는" } else { "은" }
+}
+
 #[cfg(test)]
 mod tests {
     use wcr_core::chara::Skill;
@@ -231,6 +247,15 @@ mod tests {
     use wcr_wz::WzNode;
 
     use super::{Snapshot, SnapshotModel, diff};
+
+    #[test]
+    fn particles_follow_the_final_consonant() {
+        assert_eq!(super::topic_particle("업적"), "은");
+        assert_eq!(super::topic_particle("맵"), "은");
+        assert_eq!(super::topic_particle("모프"), "는");
+        assert_eq!(super::topic_particle("캐시 패키지"), "는");
+        assert_eq!(super::topic_particle(""), "는");
+    }
 
     /// `common/maxLevel`과 `level/1`~`level/10`(패드 10~100)이 있는 최소 스킬 노드.
     fn skill_node() -> WzNode {

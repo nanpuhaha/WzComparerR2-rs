@@ -79,12 +79,18 @@ fn find_row(state: &AppState, name: &str) -> NodePath {
 
 fn preview(state: &mut AppState) -> (CharaSimKind, String, String) {
     let context = egui::Context::default();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         state.refresh_charsim(&context);
         if let Some(preview) = state.charsim.preview.as_ref() {
             return (preview.kind, preview.title.clone(), preview.plain.clone());
         }
+        // 오류가 정해졌으면 30초를 기다리지 않고 바로 실패한다(스핀 방지).
+        assert!(
+            state.charsim.error.is_none(),
+            "미리보기 오류: {:?}",
+            state.charsim.error
+        );
         assert!(
             Instant::now() < deadline,
             "미리보기가 나오지 않았다: {:?}",
@@ -128,6 +134,27 @@ fn reactor_card_reads_name_and_clips() {
     assert!(plain.contains("클립 1개"), "카드: {plain}");
 }
 
+/// 회귀(교차 리뷰 M13): 리액터 이미지 안 클립(`1000.img/0`)을 골라도 카드가 `리액터 0`이 아니라
+/// 이미지 루트 모델(1000)을 보여 준다.
+#[test]
+fn reactor_subnode_selection_still_uses_the_image_root_model() {
+    let (_fixture, path) = Fixture::new("Reactor.wz", &testkit::sample_reactor_wz_bytes());
+    let mut state = open_state(&path);
+    let clip = state
+        .tree
+        .rows()
+        .iter()
+        .map(|row| row.path.clone())
+        .find(|path| path.name_path().ends_with("1000.img/0"))
+        .expect("클립 행");
+    state.select(&clip);
+    let (kind, title, plain) = preview(&mut state);
+    assert_eq!(kind, CharaSimKind::Reactor, "카드: {plain}");
+    assert_eq!(title, "나무 상자", "카드: {plain}");
+    assert!(plain.contains("클립 1개"), "카드: {plain}");
+    assert!(!plain.contains("리액터 0"), "카드: {plain}");
+}
+
 #[test]
 fn achievement_card_reads_score_and_missions() {
     let (_fixture, path) = Fixture::new(
@@ -154,7 +181,7 @@ fn quest_card_reads_info_check_and_rewards() {
     let (kind, title, plain) = preview(&mut state);
     assert_eq!(kind, CharaSimKind::Quest);
     assert_eq!(title, "첫 퀘스트");
-    assert!(plain.contains("[레벨 10 ~ 0]"), "카드: {plain}");
+    assert!(plain.contains("[레벨 10 이상]"), "카드: {plain}");
     assert!(plain.contains("요약"), "카드: {plain}");
     assert!(plain.contains("세라를 만나자"), "카드: {plain}");
     assert!(plain.contains("[완료 보상]"), "카드: {plain}");

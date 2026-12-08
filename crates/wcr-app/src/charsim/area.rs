@@ -66,9 +66,16 @@ pub fn detect_area_with_path(
     inner_path: &str,
     image_name: Option<&str>,
 ) -> Option<CharaSimKind> {
+    // `String.wz`는 이름 사전이다 — `String.wz/QuestInfo.img`를 훼스트로 만드는 것을 막는다.
+    if document_stem(document_title) == "string" {
+        return None;
+    }
     let lower = inner_path.to_ascii_lowercase();
+    // `DATA/Etc/Achievement/AchievementData/…`처럼 **폴더 세트 이름**이 경로 앞에 하나 붙는
+    // 레이아웃이 있다. 앞의 세트 폴더는 건너뛰고 본다.
+    let path = strip_set_folder(&lower);
     // 경로 **앞**에서만 본다 — 항목 속성 이름(`spec/morph` 같은)과 겹치지 않게.
-    let marker = |needle: &str| lower.starts_with(needle);
+    let marker = |needle: &str| path.starts_with(needle);
     if marker("achievement/") || marker("achievementdata/") {
         return Some(CharaSimKind::Achievement);
     }
@@ -85,6 +92,35 @@ pub fn detect_area_with_path(
         return Some(CharaSimKind::Morph);
     }
     detect_area(document_title, root_name, image_name)
+}
+
+/// 경로 앞에 붙은 배포 세트 폴더(`DATA/Etc/…`, `Character/Familiar/…`)를 하나만 벗긴다.
+fn strip_set_folder(path: &str) -> &str {
+    for folder in [
+        "etc/",
+        "character/",
+        "item/",
+        "map/",
+        "mob/",
+        "npc/",
+        "skill/",
+        "effect/",
+        "data/",
+    ] {
+        if let Some(rest) = path.strip_prefix(folder) {
+            return rest;
+        }
+    }
+    path
+}
+
+/// `map` 또는 `map<숫자>`만 지도 세트다 — 표준 설치 폴더 이름 `MAPLE`·`MapleStory`를
+/// 지도로 오판별하지 않는다.
+fn map_name_is_map(lower: &str) -> bool {
+    let Some(rest) = lower.strip_prefix("map") else {
+        return false;
+    };
+    rest.is_empty() || rest.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// 문서 이름에서 확장자·꼬리표를 떼고 소문자로 만든다(`CAP.WZ` → `cap`, `Mob_00000.ms` → `mob`).
@@ -156,7 +192,7 @@ fn kind_of_set_name(name: &str) -> Option<CharaSimKind> {
     if lower.starts_with("familiar") {
         return Some(CharaSimKind::Familiar);
     }
-    if lower.starts_with("map") {
+    if lower.starts_with("map") && map_name_is_map(lower) {
         return Some(CharaSimKind::Map);
     }
     if lower.starts_with("damageskin") || lower.starts_with("exclusiveequip") {
@@ -220,6 +256,12 @@ pub fn find_model_root(
         candidates.push(current.clone());
     }
     for path in candidates.iter().rev() {
+        // 이미지 루트 전용 모델은 루트만 받는다 — 선택이 `Reactor/1000.img/0/0`처럼 깊어도
+        // 모델은 이미지 루트다. 하위 노드(클립 `0`, 상태 `0`)를 루트로 받으면 ID가 `0`이 되어
+        // 엉동한 카드(`리액터 0`)가 만들어진다.
+        if model_is_image_root_only(kind) && !path.is_empty() {
+            continue;
+        }
         let node = if path.is_empty() {
             image_root
         } else {
@@ -270,6 +312,21 @@ pub fn resolve_model_root(
         return Some((resolved_kind, path, model_id));
     }
     Some((kind, model_path, id))
+}
+
+/// 모델이 이미지 루트 그 자체인 종류인가.
+///
+/// 원본도 이 모델들은 `*::CreateFromNode(이미지 루트 노드)`로만 만든다(`Reactor`·`Map`·
+/// `Morph`·`Achievement`·`Familiar`). 하위 노드를 루트로 받지 않는다.
+fn model_is_image_root_only(kind: CharaSimKind) -> bool {
+    matches!(
+        kind,
+        CharaSimKind::Reactor
+            | CharaSimKind::Map
+            | CharaSimKind::Morph
+            | CharaSimKind::Achievement
+            | CharaSimKind::Familiar
+    )
 }
 
 fn node_id(kind: CharaSimKind, name: &str) -> Option<i32> {

@@ -307,7 +307,13 @@ pub(crate) fn build(
             let quest = {
                 let image = document.open_image_for(path)?;
                 let root = model_root(image, &model_path)?;
-                if root.find("QuestInfo").is_some() {
+                // 원본 `Quest.CreateFromNode(node, findNode, wzf, fromInfoNode: null)`은
+                // `QuestInfo`가 없어도 같은 노드의 `Check`/`Act`를 읽는다. 정보 노드 모드
+                // (`Quest/QuestInfo.img/<ID>`)는 `Check.img`·`Act.img`를 조회기로 찾는 경우뿐이다.
+                if root.find("QuestInfo").is_some()
+                    || root.find("Check").is_some()
+                    || root.find("Act").is_some()
+                {
                     wcr_core::chara::Quest::from_node(root)
                 } else {
                     Some(wcr_core::chara::Quest::from_info_node(
@@ -344,10 +350,18 @@ pub(crate) fn build(
                     .and_then(|info| info.find("link"))
                     .and_then(wcr_core::chara::value::read_int_ex)
             };
-            if let Some(link) = link {
+            if let Some(link) = link
+                && link != id
+                && (0..=999_999_999).contains(&link)
+            {
                 let name = format!("{link:09}.img");
-                if let Some(linked_path) =
-                    find_image_node(document.root(), &NodePath::root(), &name, 3)
+                // 배포본은 `Map/Map0/…`이지만 `Map` 폴더 이름이 다를 수 있으므로 같은 이름의
+                // 폴더를 먼저 찾고(깊이 4) 없으면 문서 전체를 본다. 맵이 아닌 이미지를 훑지 않게
+                // `Map` 폴더를 우선한다.
+                let found = map_folder(document.root())
+                    .and_then(|(node, folder_path)| find_image_node(node, &folder_path, &name, 4))
+                    .or_else(|| find_image_node(document.root(), &NodePath::root(), &name, 3));
+                if let Some(linked_path) = found
                     && let Ok(linked) = document.open_image_by_path(&linked_path.name_path())
                 {
                     link_bag
@@ -634,6 +648,16 @@ fn find_image_in_folder(
             if let Some(found) = find_image_node(child, &folder_path, image_name, depth) {
                 return Some(found);
             }
+        }
+    }
+    None
+}
+
+/// 문서 루트의 `Map` 폴더(노드, 경로).
+fn map_folder(root: &WzNode) -> Option<(&WzNode, NodePath)> {
+    for (index, child) in root.children.iter().enumerate() {
+        if child.name.eq_ignore_ascii_case("Map") {
+            return Some((child, NodePath::root().join(index, child.name.clone())));
         }
     }
     None
