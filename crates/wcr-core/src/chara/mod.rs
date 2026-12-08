@@ -5,13 +5,15 @@
 //!
 //! # 지금 있는 것
 //!
-//! * Slice 1: [`gear`]·[`item`]·[`text`]·[`tooltip`].
+//! * Slice 1: [`gear`]·[`item`]·[`text`](=[`item_string`] 재수출)·[`tooltip`].
 //! * Slice 2: [`skill`]·[`mob`]·[`npc`]·[`setitem`] 모델, `potential`(잠재)·`addition`(플레임),
 //!   그리고 그 네 종류의 툴팁 카드(같은 [`tooltip`] 모듈).
 //! * CHR-06(이슈 #31): [`achievement`]·[`quest`]·[`map`]·[`reactor`]·[`morph`]·[`recipe`]·
 //!   [`familiar`]·[`cashpackage`]·[`damageskin`]·[`equip`](전용 장비·에일리언 스톤·아스트라)·
 //!   [`gear_level`](성장·봉인)·[`npc_quote`]·[`world_archive`]·[`tooltip_help`]·[`string_tag`],
 //!   그리고 [`gear::Gear`]의 성장/봉인/한시 속성/`Upgrade`/데스티니·아스트라 최대 별.
+//! * 이슈 #32: [`item_string`]이 원본 `ItemStringHelper.cs`의 static 26종을 전부 옮겼고,
+//!   [`tooltip`]이 렌더러 17종(장비·아이템 포함 23종)과 인라인 이미지를 갖는다.
 //!
 //! # 다른 이미지 조회
 //!
@@ -35,6 +37,7 @@ pub mod gear_prop;
 pub mod gear_type;
 pub mod item;
 pub mod item_prop;
+pub mod item_string;
 pub mod link;
 pub mod map;
 pub mod mob;

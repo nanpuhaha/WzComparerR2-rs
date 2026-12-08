@@ -330,8 +330,12 @@ pub(crate) fn build(
                 .map(|entry| entry.name.clone())
                 .or_else(|| quest.name.clone())
                 .unwrap_or_else(|| format!("퀘스트 {id}"));
+            let sources = wcr_core::chara::tooltip::QuestSources {
+                state: charsim.quest_state,
+                ..wcr_core::chara::tooltip::QuestSources::default()
+            };
             Ok((
-                wcr_core::chara::tooltip::quest_card(&quest, &charsim.linker),
+                wcr_core::chara::tooltip::quest_card_with(&quest, &charsim.linker, &sources),
                 title,
                 kind,
                 None,
@@ -343,6 +347,7 @@ pub(crate) fn build(
             // `findNode`로 연결 이미지를 찾으므로, 같은 문서에서 그 이미지를 열어 모델이 묻는
             // 경로(`Map/Map/Map<구역>/<ID>.img`)로 넘긴다. 원본도 링크는 **한 단계만** 푼다.
             let mut link_bag = wcr_core::chara::NodeBag::new();
+            let mut linked_minimap = None;
             let link = {
                 let image = document.open_image_for(path)?;
                 let root = model_root(image, &model_path)?;
@@ -361,9 +366,12 @@ pub(crate) fn build(
                 let found = map_folder(document.root())
                     .and_then(|(node, folder_path)| find_image_node(node, &folder_path, &name, 4))
                     .or_else(|| find_image_node(document.root(), &NodePath::root(), &name, 3));
-                if let Some(linked_path) = found
-                    && let Ok(linked) = document.open_image_by_path(&linked_path.name_path())
+                if let Some(linked_path_found) = found
+                    && let Ok(linked) = document.open_image_by_path(&linked_path_found.name_path())
                 {
+                    // 미니맵 그림도 연결 맵의 `miniMap/canvas`다(껍데기 맵에는 없다).
+                    linked_minimap =
+                        charsim.icon_at(document_path, &linked.root, &linked, &["miniMap/canvas"]);
                     link_bag
                         .insert_image(format!("Map/Map/Map{}/{name}", link / 100_000_000), linked);
                 }
@@ -378,26 +386,88 @@ pub(crate) fn build(
                 .linker
                 .get(wcr_core::string_linker::StringTable::Map, id)
                 .map_or_else(|| format!("맵 {id}"), |entry| entry.name.clone());
+            // 미니맵 그림(원본 `Map.MiniMapNode/canvas`)과 맵 마크를 붙인다.
+            //
+            // 껍데기 맵은 자기 이미지에 `miniMap`이 없다(실데이터 링크 맵 155건 전부). 원본은
+            // 연결 맵에서 읽은 `MiniMapNode`를 그리므로 여기서도 연결 이미지를 본다.
+            let minimap = {
+                let own = {
+                    let image = document.open_image_for(path)?;
+                    let root = model_root(image, &model_path)?;
+                    charsim.icon_at(document_path, root, image, &["miniMap/canvas"])
+                };
+                own.or(linked_minimap)
+            };
+            let sources = wcr_core::chara::tooltip::MapSources {
+                minimap,
+                ..wcr_core::chara::tooltip::MapSources::default()
+            };
             Ok((
-                wcr_core::chara::tooltip::map_card(&map, &charsim.linker),
+                wcr_core::chara::tooltip::map_card_with(&map, &charsim.linker, &sources),
                 title,
                 kind,
                 None,
             ))
         }
         CharaSimKind::Reactor => {
+            // 원본 `Reactor.InnerCreateFromNode`은 `info/link`가 있으면 `Reactor/{linkID}.img`를
+            // 찾아 그 내용을 자기 것으로 쓴다(썸네일·클립 수·이름까지).
+            let mut link_bag = wcr_core::chara::NodeBag::new();
+            let link = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                root.find("info")
+                    .and_then(|info| info.find("link"))
+                    .and_then(wcr_core::chara::value::read_int_ex)
+            };
+            if let Some(link) = link
+                && link != id
+                && (0..=99_999_999).contains(&link)
+            {
+                // 모델이 묻는 두 이름(0패딩·그대로) 중 있는 것을 넣는다.
+                for name in [format!("{link:07}.img"), format!("{link}.img")] {
+                    let found = find_image_node(document.root(), &NodePath::root(), &name, 3);
+                    if let Some(found) = found
+                        && let Ok(linked) = document.open_image_by_path(&found.name_path())
+                    {
+                        link_bag.insert_image(format!("Reactor/{name}"), linked);
+                        break;
+                    }
+                }
+            }
             let reactor = {
                 let image = document.open_image_for(path)?;
                 let root = model_root(image, &model_path)?;
-                wcr_core::chara::Reactor::from_node(root)
+                wcr_core::chara::Reactor::from_node_with(root, &link_bag)
                     .ok_or_else(|| format!("{id}: 리액터 모델을 읽지 못했다"))?
             };
             let title = reactor
                 .name
                 .clone()
                 .unwrap_or_else(|| format!("리액터 {id}"));
+            // 썸네일은 첫 클립 중 `1×1` 플레이스홀더가 **아닌** 무대의 첫 프레임이다
+            // (원본 `Reactor.InnerCreateFromNode`의 `Thumbnail`).
+            let thumbnail = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                let mut keys = Vec::new();
+                let mut index = 0;
+                while let Some(clip) = root.find(&index.to_string()) {
+                    if let Some(frame) = clip.find("0")
+                        && let WzValue::Canvas(canvas) = &frame.value
+                        && (canvas.width > 1 || canvas.height > 1)
+                    {
+                        keys.push(format!("{index}/0"));
+                        break;
+                    }
+                    index += 1;
+                }
+                // 그림을 하나도 못 찾으면 원본처럼 그림 없이 둔다.
+                let borrowed: Vec<&str> = keys.iter().map(String::as_str).collect();
+                charsim.icon_at(document_path, root, image, &borrowed)
+            };
             Ok((
-                wcr_core::chara::tooltip::reactor_card(&reactor),
+                wcr_core::chara::tooltip::reactor_card_with(&reactor, thumbnail),
                 title,
                 kind,
                 None,
@@ -410,8 +480,18 @@ pub(crate) fn build(
                 wcr_core::chara::Morph::from_node(root)
                     .ok_or_else(|| format!("{id}: 모프 모델을 읽지 못했다"))?
             };
+            let image = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                let action = morph
+                    .default_action
+                    .clone()
+                    .unwrap_or_else(|| "stand".to_owned());
+                let key = format!("{action}/0");
+                charsim.icon_at(document_path, root, image, &[key.as_str()])
+            };
             Ok((
-                wcr_core::chara::tooltip::morph_card(&morph),
+                wcr_core::chara::tooltip::morph_card_with(&morph, image),
                 format!("모프 {id}"),
                 kind,
                 None,
@@ -442,8 +522,18 @@ pub(crate) fn build(
                 .linker
                 .mob(familiar.mob_id)
                 .map_or_else(|| format!("패밀리어 {id}"), |entry| entry.name.clone());
+            let cover = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                // 원본은 `stand/0`으로 먼저 잡고 `info/portrait`가 있으면 그것으로 덮는다.
+                charsim.icon_at(document_path, root, image, &["stand/0", "info/portrait"])
+            };
+            // 등급(`FamiliarTier`)은 원본에서 **패밀리어 아이템의** `Grade`다
+            // (`ItemTooltipRender2`가 `item.Grade`를 넘긴다). 노드 자체를 열 때는 아이템이 없어
+            // 등급을 알 수 없으므로 0(보석 없음)이 원본과 같다.
+            let sources = wcr_core::chara::tooltip::FamiliarSources { cover, tier: 0 };
             Ok((
-                wcr_core::chara::tooltip::familiar_card(&familiar, &charsim.linker),
+                wcr_core::chara::tooltip::familiar_card_with(&familiar, &charsim.linker, &sources),
                 title,
                 kind,
                 None,

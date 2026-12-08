@@ -115,10 +115,10 @@ fn morph_card_reads_info_and_default_picture() {
     state.select(&morph);
     let (kind, title, plain) = preview(&mut state);
     assert_eq!(kind, CharaSimKind::Morph);
+    // 원본 `MorphTooltipRenderer`는 **그림 한 장과 ID**만 그린다(이슈 #32).
     assert_eq!(title, "모프 1");
-    assert!(plain.contains("이동 80"), "카드: {plain}");
-    assert!(plain.contains("피격 유지"), "카드: {plain}");
-    assert!(plain.contains("그림 2×2"), "카드: {plain}");
+    assert!(plain.contains("모프 0001"), "카드: {plain}");
+    assert!(plain.contains("2×2"), "카드: {plain}");
 }
 
 #[test]
@@ -130,8 +130,10 @@ fn reactor_card_reads_name_and_clips() {
     let (kind, title, plain) = preview(&mut state);
     assert_eq!(kind, CharaSimKind::Reactor);
     assert_eq!(title, "나무 상자");
-    assert!(plain.contains("동작 hit"), "카드: {plain}");
-    assert!(plain.contains("클립 1개"), "카드: {plain}");
+    // 원본 `ReactorTooltipRenderer`: 이름·클립 수·액션(이슈 #32).
+    assert!(plain.contains("이름: 나무 상자"), "카드: {plain}");
+    assert!(plain.contains("클립: 1개"), "카드: {plain}");
+    assert!(plain.contains("액션: hit"), "카드: {plain}");
 }
 
 /// 회귀(교차 리뷰 M13): 리액터 이미지 안 클립(`1000.img/0`)을 골라도 카드가 `리액터 0`이 아니라
@@ -151,7 +153,7 @@ fn reactor_subnode_selection_still_uses_the_image_root_model() {
     let (kind, title, plain) = preview(&mut state);
     assert_eq!(kind, CharaSimKind::Reactor, "카드: {plain}");
     assert_eq!(title, "나무 상자", "카드: {plain}");
-    assert!(plain.contains("클립 1개"), "카드: {plain}");
+    assert!(plain.contains("클립: 1개"), "카드: {plain}");
     assert!(!plain.contains("리액터 0"), "카드: {plain}");
 }
 
@@ -181,11 +183,10 @@ fn quest_card_reads_info_check_and_rewards() {
     let (kind, title, plain) = preview(&mut state);
     assert_eq!(kind, CharaSimKind::Quest);
     assert_eq!(title, "첫 퀘스트");
-    assert!(plain.contains("[레벨 10 이상]"), "카드: {plain}");
-    assert!(plain.contains("요약"), "카드: {plain}");
+    // 원본 `QuestTooltipRenderer.RenderBase`: 권장 레벨·설명(0)·상태(이슈 #32).
+    assert!(plain.contains("권장 레벨 : 10 ~ 14"), "카드: {plain}");
     assert!(plain.contains("세라를 만나자"), "카드: {plain}");
-    assert!(plain.contains("[완료 보상]"), "카드: {plain}");
-    assert!(plain.contains("경험치 500"), "카드: {plain}");
+    assert!(plain.contains("상태: 시작 가능"), "카드: {plain}");
 }
 
 /// 링크 맵(`info/link`만 있는 껍데기) 카드가 연결 맵의 내용을 보여 줘야 한다.
@@ -201,7 +202,11 @@ fn map_link_card_resolves_linked_map() {
     let (kind, title, plain) = preview(&mut state);
     assert_eq!(kind, CharaSimKind::Map);
     assert_eq!(title, "맵 100020501");
-    assert!(plain.contains("미니맵 40×30"), "카드: {plain}");
-    assert!(plain.contains("[몹 1종]"), "카드: {plain}");
-    assert!(plain.contains("100100"), "카드: {plain}");
+    // 연결 맵의 몹이 카드에 나온다(이슈 #32: 원본 `MapTooltipRenderer` 순서).
+    // BGM은 껍데기 맵의 `info`에 없어 모델이 읽지 않는다(`Map::from_node`의 남은 것).
+    assert!(plain.contains("ID:100020501"), "카드: {plain}");
+    assert!(plain.contains("100100"), "몹이 없다: {plain}");
+    // 미니맵 그림도 연결 맵에서 온다(껍데기 맵에는 `miniMap`이 없다). 가져오지 못하면
+    // 그림 자리가 통째로 빠져 `[그림:`이 없다.
+    assert!(plain.contains("[그림:"), "연결 맵의 미니맵이 없다: {plain}");
 }

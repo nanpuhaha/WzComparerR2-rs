@@ -30,5 +30,10 @@ symphonia.workspace = true
 ab_glyph.workspace = true
 cpal = { workspace = true, optional = true }
 
+[dev-dependencies]
+# 툴팁 렌더러 골든(이슈 #32): 카드 픽스처를 `WzNode`로 만든다. 테스트 전용이며 라이브러리는
+# 여전히 `wcr-wz`를 모른다(경계 규칙 `xtask/src/arch.rs`에 같은 이유를 적었다).
+wcr-wz.workspace = true
+
 [lints]
 workspace = true
