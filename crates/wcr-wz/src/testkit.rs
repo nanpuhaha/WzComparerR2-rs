@@ -3709,6 +3709,17 @@ fn build_link_map_target() -> Vec<u8> {
                 ("height", ImgValue::Int(30)),
                 ("centerX", ImgValue::Int(0)),
                 ("centerY", ImgValue::Int(0)),
+                (
+                    "canvas",
+                    ImgValue::Canvas {
+                        width: 2,
+                        height: 2,
+                        format: 2,
+                        scale: 0,
+                        pages: 0,
+                        pixels: &ITEM_ICON_PIXELS,
+                    },
+                ),
             ]),
         ),
         (

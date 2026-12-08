@@ -347,6 +347,7 @@ pub(crate) fn build(
             // `findNode`로 연결 이미지를 찾으므로, 같은 문서에서 그 이미지를 열어 모델이 묻는
             // 경로(`Map/Map/Map<구역>/<ID>.img`)로 넘긴다. 원본도 링크는 **한 단계만** 푼다.
             let mut link_bag = wcr_core::chara::NodeBag::new();
+            let mut linked_minimap = None;
             let link = {
                 let image = document.open_image_for(path)?;
                 let root = model_root(image, &model_path)?;
@@ -365,9 +366,12 @@ pub(crate) fn build(
                 let found = map_folder(document.root())
                     .and_then(|(node, folder_path)| find_image_node(node, &folder_path, &name, 4))
                     .or_else(|| find_image_node(document.root(), &NodePath::root(), &name, 3));
-                if let Some(linked_path) = found
-                    && let Ok(linked) = document.open_image_by_path(&linked_path.name_path())
+                if let Some(linked_path_found) = found
+                    && let Ok(linked) = document.open_image_by_path(&linked_path_found.name_path())
                 {
+                    // 미니맵 그림도 연결 맵의 `miniMap/canvas`다(껍데기 맵에는 없다).
+                    linked_minimap =
+                        charsim.icon_at(document_path, &linked.root, &linked, &["miniMap/canvas"]);
                     link_bag
                         .insert_image(format!("Map/Map/Map{}/{name}", link / 100_000_000), linked);
                 }
@@ -383,10 +387,16 @@ pub(crate) fn build(
                 .get(wcr_core::string_linker::StringTable::Map, id)
                 .map_or_else(|| format!("맵 {id}"), |entry| entry.name.clone());
             // 미니맵 그림(원본 `Map.MiniMapNode/canvas`)과 맵 마크를 붙인다.
+            //
+            // 껍데기 맵은 자기 이미지에 `miniMap`이 없다(실데이터 링크 맵 155건 전부). 원본은
+            // 연결 맵에서 읽은 `MiniMapNode`를 그리므로 여기서도 연결 이미지를 본다.
             let minimap = {
-                let image = document.open_image_for(path)?;
-                let root = model_root(image, &model_path)?;
-                charsim.icon_at(document_path, root, image, &["miniMap/canvas"])
+                let own = {
+                    let image = document.open_image_for(path)?;
+                    let root = model_root(image, &model_path)?;
+                    charsim.icon_at(document_path, root, image, &["miniMap/canvas"])
+                };
+                own.or(linked_minimap)
             };
             let sources = wcr_core::chara::tooltip::MapSources {
                 minimap,

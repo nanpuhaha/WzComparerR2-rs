@@ -206,4 +206,7 @@ fn map_link_card_resolves_linked_map() {
     // BGM은 껍데기 맵의 `info`에 없어 모델이 읽지 않는다(`Map::from_node`의 남은 것).
     assert!(plain.contains("ID:100020501"), "카드: {plain}");
     assert!(plain.contains("100100"), "몹이 없다: {plain}");
+    // 미니맵 그림도 연결 맵에서 온다(껍데기 맵에는 `miniMap`이 없다). 가져오지 못하면
+    // 그림 자리가 통째로 빠져 `[그림:`이 없다.
+    assert!(plain.contains("[그림:"), "연결 맵의 미니맵이 없다: {plain}");
 }
