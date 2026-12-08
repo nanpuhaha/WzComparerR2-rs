@@ -120,6 +120,15 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         {
             state.status = format!("비교 PNG 저장 실패: {error}");
         }
+        let cards_ready =
+            state.easycompare.left_card.is_some() && state.easycompare.right_card.is_some();
+        if ui
+            .add_enabled(cards_ready, egui::Button::new("A|B 나란히 PNG 저장"))
+            .clicked()
+            && let Err(error) = state.export_compare_side_by_side_png()
+        {
+            state.status = format!("좌우 합성 PNG 저장 실패: {error}");
+        }
         ui.weak(format!("저장 폴더: {}", state.export_dir.display()));
     });
 

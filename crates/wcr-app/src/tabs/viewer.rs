@@ -16,6 +16,44 @@ const MAX_ZOOM: f32 = 8.0;
 /// 미리보기 영역의 최대 높이.
 const MAX_PREVIEW_HEIGHT: f32 = 360.0;
 
+/// XML 덤프(EXP-01)와 애니메이션 GIF/APNG(EXP-03) 버튼.
+///
+/// XML은 원본처럼 **이미지 안쪽**(또는 이미지 노드 자체)만 내보낸다. 애니메이션은
+/// `stand/0`,`stand/1`,… 처럼 프레임이 2장 이상인 노드에서만 나온다(아니면 상태 줄에 이유).
+fn image_exports(ui: &mut Ui, state: &mut AppState) {
+    let Some(path) = state.selected.clone() else {
+        return;
+    };
+    let Some(document) = state.document.as_ref() else {
+        return;
+    };
+    let inside_image = document.image_ancestor(&path).is_some();
+    if !inside_image {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui.button("XML로 저장").clicked()
+            && let Err(error) = state.export_selected_xml()
+        {
+            state.status = format!("XML 내보내기 실패: {error}");
+        }
+        if ui.button("GIF로 저장").clicked()
+            && let Err(error) =
+                state.export_selected_animation(crate::media_export::AnimationFormat::Gif)
+        {
+            state.status = format!("GIF 내보내기 실패: {error}");
+        }
+        if ui.button("APNG로 저장").clicked()
+            && let Err(error) =
+                state.export_selected_animation(crate::media_export::AnimationFormat::Apng)
+        {
+            state.status = format!("APNG 내보내기 실패: {error}");
+        }
+        ui.weak(format!("저장 폴더: {}", state.export_dir.display()));
+    });
+}
+
 /// 뷰어 탭 내용.
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     ui.heading("뷰어");
@@ -62,6 +100,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     }
                 });
             }
+
+            image_exports(ui, state);
 
             if let Some(sound) = &info.sound {
                 ui.add_space(6.0);

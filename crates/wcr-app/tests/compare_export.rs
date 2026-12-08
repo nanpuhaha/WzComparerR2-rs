@@ -1,0 +1,328 @@
+//! 비교·내보내기 통합 테스트 (CMP-01~03 · EXP-01 · EXP-03).
+//!
+//! 합성 WZ 두 벌을 **파일로 써서** 사용자가 하는 순서대로 구동한다:
+//! 문서 열기 → 구버전 경로에 A 넣고 `A 열기` → `비교 실행` → 차이 확인 → `HTML 리포트 내보내기`.
+//! XML 덤프·GIF/APNG 저장도 뷰어 버튼으로 누른다.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use egui_kittest::Harness;
+use kittest::Queryable as _;
+use wcr_app::{AppState, NodePath};
+use wcr_core::compare::tree::PngComparison;
+use wcr_wz::testkit;
+
+/// 임시 폴더(테스트가 끝나면 지운다).
+struct TempDir {
+    dir: PathBuf,
+}
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "wcr-compare-{name}-{}-{sequence}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("임시 폴더");
+        Self { dir }
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.dir.join(name);
+        std::fs::write(&path, bytes).expect("픽스처 쓰기");
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+fn pair() -> (TempDir, PathBuf, PathBuf) {
+    let dir = TempDir::new("pair");
+    let (new_bytes, old_bytes) = testkit::sample_compare_pair_bytes();
+    let new_path = dir.write("Cap.wz", &new_bytes);
+    let old_path = dir.write("Cap_old.wz", &old_bytes);
+    (dir, new_path, old_path)
+}
+
+fn harness(state: AppState) -> Harness<'static, AppState> {
+    Harness::builder()
+        .with_size(egui::vec2(1000.0, 900.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut AppState| wcr_app::tabs::compare::show(ui, state),
+            state,
+        )
+}
+
+fn state_with_pair(new_path: &std::path::Path, old_path: &std::path::Path) -> AppState {
+    let mut state = AppState::empty();
+    state.open_path(new_path).expect("신버전 열기");
+    state.compare.old_path_input = old_path.display().to_string();
+    state
+}
+
+#[test]
+fn comparing_two_real_documents_lists_the_expected_differences() {
+    let (_dir, new_path, old_path) = pair();
+    let mut app = harness(state_with_pair(&new_path, &old_path));
+
+    app.run();
+    app.get_by_label("A 열기").click();
+    app.run();
+    assert!(
+        app.state().compare.old.is_some(),
+        "구버전 문서가 열려야 한다: {:?}",
+        app.state().compare.old_error
+    );
+
+    app.get_by_label("차이 계산").click();
+    app.run();
+
+    let state = app.state();
+    let result = state.compare.result.as_ref().expect("비교 결과");
+    let paths: Vec<(&str, &str)> = result
+        .differences
+        .iter()
+        .map(|difference| (difference.path.as_str(), difference.kind.label()))
+        .collect();
+
+    // 값 변경 — 이미지 노드 자체가 바뀐다(크기·체크섬).
+    assert!(
+        paths.contains(&("Mob.img", "changed")),
+        "Mob.img 변경: {paths:?}"
+    );
+    // 추가·제거된 이미지.
+    assert!(
+        paths.contains(&("Added.img", "added")),
+        "Added.img 추가: {paths:?}"
+    );
+    assert!(
+        paths.contains(&("Removed.img", "removed")),
+        "Removed.img 제거: {paths:?}"
+    );
+    // 이미지 노드는 크기·체크섬으로 비교하므로 픽셀이 다르면 컨테이너 수준에서 잡힌다.
+    assert!(
+        paths.contains(&("Icon.img", "changed")),
+        "Icon.img 변경: {paths:?}"
+    );
+    assert!(
+        state.compare.status.contains("비교 완료"),
+        "{}",
+        state.compare.status
+    );
+}
+
+#[test]
+fn pixel_mode_detects_a_canvas_with_equal_length_but_different_pixels() {
+    let (_dir, new_path, old_path) = pair();
+    let mut state = state_with_pair(&new_path, &old_path);
+    state.open_compare_old().expect("구버전 열기");
+
+    // 이미지 **안쪽** 비교 — 같은 크기·같은 압축 길이, 픽셀만 다르다.
+    let mut settings = wcr_app::CompareSettings {
+        png: PngComparison::SizeAndDataLength,
+        ..wcr_app::CompareSettings::default()
+    };
+    let by_length = wcr_app::compare::compare_image_contents(
+        state.document.as_ref().expect("신버전"),
+        state.compare.old.as_ref().expect("구버전"),
+        "Icon.img",
+        &settings,
+    )
+    .expect("이미지 비교");
+    assert!(
+        by_length.differences.is_empty(),
+        "데이터 길이 모드에서는 픽셀 차이를 보지 않는다: {:?}",
+        by_length.differences
+    );
+
+    settings.png = PngComparison::Pixel;
+    let by_pixel = wcr_app::compare::compare_image_contents(
+        state.document.as_ref().expect("신버전"),
+        state.compare.old.as_ref().expect("구버전"),
+        "Icon.img",
+        &settings,
+    )
+    .expect("이미지 비교");
+    assert!(
+        by_pixel
+            .differences
+            .iter()
+            .any(|difference| difference.path == "icon"),
+        "픽셀 모드에서 icon이 잡혀야 한다: {:?}",
+        by_pixel.differences
+    );
+}
+
+#[test]
+fn report_button_builds_index_and_image_tables_with_png_files() {
+    let (dir, new_path, old_path) = pair();
+    let export_dir = dir.dir.join("out");
+    let mut app = harness(state_with_pair(&new_path, &old_path));
+    app.state_mut().export_dir = export_dir.clone();
+    app.state_mut().compare.settings.png = PngComparison::Pixel;
+    app.state_mut().compare.settings.report_png = true;
+
+    app.run();
+    app.get_by_label("A 열기").click();
+    app.run();
+    app.get_by_label("HTML 리포트 내보내기").click();
+
+    // 워커가 끝날 때까지 프레임을 돌린다(최대 ~20초).
+    for _ in 0..400 {
+        app.run();
+        if !app.state().compare.report_running() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        !app.state().compare.report_running(),
+        "리포트가 끝나야 한다: {}",
+        app.state().compare.report_status
+    );
+
+    let report = app
+        .state()
+        .compare
+        .last_report
+        .clone()
+        .expect("리포트 폴더");
+    assert_eq!(
+        report,
+        export_dir.join(report.file_name().expect("폴더 이름"))
+    );
+    let index = std::fs::read_to_string(report.join("index.html")).expect("index.html");
+    assert!(index.contains("Cap.html"), "{index}");
+    assert!(index.contains("style.css"), "{index}");
+
+    let page = std::fs::read_to_string(report.join("Cap.html")).expect("Cap.html");
+    assert!(page.contains("m_0") && page.contains("a_0_0"), "{page}");
+    assert!(page.contains("<img src=\"Cap_files/"), "{page}");
+    // 픽셀 모드에서 Icon.img는 바뀐 이미지 표에 들어 있다.
+    assert!(page.contains("Icon.img"), "{page}");
+
+    let files_dir = report.join("Cap_files");
+    let png_count = std::fs::read_dir(&files_dir)
+        .expect("Cap_files")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "png")
+        })
+        .count();
+    assert!(png_count >= 2, "PNG 파일 {png_count}개 — {page}");
+
+    // 대표 PNG 하나는 실제 PNG 시그니처다.
+    let first_png = std::fs::read_dir(&files_dir)
+        .expect("Cap_files")
+        .filter_map(Result::ok)
+        .find(|entry| entry.path().extension().is_some_and(|ext| ext == "png"))
+        .map(|entry| entry.path())
+        .expect("PNG 하나");
+    let bytes = std::fs::read(&first_png).expect("PNG 읽기");
+    assert_eq!(&bytes[..8], &wcr_core::export::PNG_SIGNATURE);
+}
+
+#[test]
+fn xml_export_from_the_viewer_writes_the_selected_image() {
+    let (_dir, new_path, _old_path) = pair();
+    let mut state = AppState::empty();
+    state.open_path(&new_path).expect("문서 열기");
+    // `Mob.img` 이미지 노드로 점프해 연다.
+    let image_path = find_image_path(&mut state, "Mob.img").expect("Mob.img");
+    state.jump_to(&image_path);
+    state
+        .document
+        .as_mut()
+        .expect("문서")
+        .ensure_open(&image_path)
+        .expect("이미지 열기");
+    state.selected = Some(image_path);
+
+    let path = state.export_selected_xml().expect("XML 저장");
+    let xml = std::fs::read_to_string(&path).expect("XML 읽기");
+    assert!(xml.starts_with("<?xml version=\"1.0\""), "{xml}");
+    assert!(xml.contains("<dir name=\"Mob.img\">"), "{xml}");
+    assert!(xml.contains("<string name=\"name\""), "{xml}");
+    assert!(xml.contains("<dir name=\"info\">"), "{xml}");
+}
+
+#[test]
+fn animation_export_writes_gif_and_apng_with_two_frames() {
+    let dir = TempDir::new("animation");
+    let path = dir.write("Mob.wz", &testkit::sample_animation_wz_bytes());
+    let mut state = AppState::empty();
+    state.open_path(&path).expect("문서 열기");
+    state.export_dir = dir.dir.join("out");
+    let image_path = find_image_path(&mut state, "0100100.img").expect("이미지");
+    state.jump_to(&image_path);
+    state
+        .document
+        .as_mut()
+        .expect("문서")
+        .ensure_open(&image_path)
+        .expect("이미지 열기");
+
+    // `stand` 디렉터리를 고른다(이미지 안 첫 자식).
+    let stand_index = {
+        let image = state
+            .document
+            .as_mut()
+            .expect("문서")
+            .open_image_for(&image_path)
+            .expect("이미지 열기");
+        image
+            .root
+            .children
+            .iter()
+            .position(|child| child.name == "stand")
+            .expect("stand 노드")
+    };
+    let stand = image_path.join(stand_index, "stand".to_owned());
+    state.selected = Some(stand);
+
+    let gif = state
+        .export_selected_animation(wcr_app::AnimationFormat::Gif)
+        .expect("GIF 저장");
+    let bytes = std::fs::read(&gif).expect("GIF 읽기");
+    assert_eq!(&bytes[..6], b"GIF89a");
+    assert_eq!(*bytes.last().expect("꼬리"), 0x3B);
+
+    let apng = state
+        .export_selected_animation(wcr_app::AnimationFormat::Apng)
+        .expect("APNG 저장");
+    let bytes = std::fs::read(&apng).expect("APNG 읽기");
+    let info = wcr_core::export::decode_apng(&bytes).expect("APNG 해석");
+    assert_eq!(info.frames.len(), 2);
+    assert_eq!(info.frames[0].1, 100);
+    assert_eq!(info.frames[1].1, 250);
+}
+
+/// 문서 트리에서 이미지 노드 경로를 찾는다(이미지 열기 전이므로 컨테이너 수준에서).
+fn find_image_path(state: &mut AppState, name: &str) -> Option<NodePath> {
+    state.ensure_tree_rows();
+    state
+        .tree
+        .rows()
+        .iter()
+        .find(|row| {
+            row.path.last().is_some_and(|step| step.name == name)
+                && state
+                    .document
+                    .as_ref()
+                    .is_some_and(|document| document.is_image_node(&row.path))
+        })
+        .map(|row| row.path.clone())
+}

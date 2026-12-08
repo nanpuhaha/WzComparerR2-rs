@@ -223,6 +223,52 @@ fn clip(glyphs: &dyn GlyphSource, text: &str, size: f32, width: u32) -> String {
     clipped
 }
 
+/// 두 카드를 좌우로 붙인다(원본 `EasyComparer.SaveTooltip`의 "구 | 신" 합성).
+///
+/// 배경은 투명하고, 카드 사이에 `gap`픽셀을 둔다. 원본은 왼쪽이 구버전·오른쪽이 신버전이다.
+#[must_use]
+pub fn paint_side_by_side(left: &Rgba8Image, right: &Rgba8Image, gap: u32) -> Rgba8Image {
+    let width = left.width.saturating_add(gap).saturating_add(right.width);
+    let height = left.height.max(right.height);
+    let max_width = (Rgba8Image::MAX_PIXELS / height.max(1) as usize).max(1) as u32;
+    if width == 0 || height == 0 || width > max_width {
+        return Rgba8Image::new(width.min(max_width).max(1), height.max(1));
+    }
+    let mut image = Rgba8Image::new(width, height);
+    image.fill_rect(
+        0,
+        0,
+        width,
+        height,
+        Color {
+            a: 255,
+            ..BACKGROUND
+        },
+    );
+    copy_into(&mut image, left, 0);
+    copy_into(&mut image, right, left.width.saturating_add(gap));
+    image
+}
+
+/// `source`를 `target`의 (`offset_x`, 0)에 알파 그대로 복사한다.
+fn copy_into(target: &mut Rgba8Image, source: &Rgba8Image, offset_x: u32) {
+    for y in 0..source.height.min(target.height) {
+        for x in 0..source.width {
+            let target_x = offset_x.saturating_add(x);
+            if target_x >= target.width {
+                continue;
+            }
+            let from = ((y * source.width + x) * 4) as usize;
+            let to = ((y * target.width + target_x) * 4) as usize;
+            let alpha = source.pixels[from + 3];
+            if alpha == 0 {
+                continue;
+            }
+            target.pixels[to..to + 4].copy_from_slice(&source.pixels[from..from + 4]);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use wcr_core::compare::{CharaKind, Field, diff_fields};
@@ -310,6 +356,11 @@ mod tests {
         assert_eq!(image.width, super::MAX_COMPARE_WIDTH);
         assert_eq!(image.height, 8 + 20 + 14 + 14 + 8);
 
+        assert!(
+            !super::paint_side_by_side(&image, &image, 4)
+                .pixels
+                .is_empty()
+        );
         // `..`조차 들어가지 않는 폭이면 빈 문자열을 돌려주어야 한다.
         assert_eq!(super::clip(&StubGlyphSource, "abcdef", 50.0, 20), "");
         assert!(super::clip(&StubGlyphSource, &"x".repeat(20_000), 10.0, 200).ends_with(".."));

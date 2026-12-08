@@ -163,6 +163,7 @@ const UI_TESTS: &[&str] = &[
     "maprender_slice3",
     "maprender_slice4",
     "stage2_regressions",
+    "compare_export",
 ];
 
 /// 오디오 장치 출력(cpal)을 이 환경에서 빌드할 수 있는가.
