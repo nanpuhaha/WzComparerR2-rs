@@ -15,6 +15,9 @@
 //!
 //! * 픽셀은 디코드하지 않는다 — 썸네일 크기만 기록하고 디코드는 앱이 한다.
 //! * 연결 ID를 [`Reactor::link`]에 남긴다(원본은 지역 변수라 버린다 — 진단·테스트용).
+//! * 링크 경로는 `Reactor/{id:07}.img`를 먼저 묻고 원래 표기(`Reactor/{id}.img`)로 한 번 더
+//!   묻는다. 원본은 패딩 없이 묻는데, 실제 배포본은 `Reactor/0002000.img`처럼 7자리다.
+//! * 링크 재귀 깊이에 상한(64)을 둔다 — 원본은 제한이 없어 비정상 데이터에서 스택이 넘칠 수 있다.
 
 use std::collections::BTreeSet;
 
@@ -41,6 +44,12 @@ pub struct Reactor {
 }
 
 impl Reactor {
+    /// 연결 링크를 따라가는 최대 깊이 — 순화은 `visited`가 끊으므로 이 값은 방어용이다.
+    ///
+    /// 원본 C#도 깊이 제한이 없지만, 재귀는 스택에 쌓이므로 비정상 데이터(수천 단계 체인)에서
+    /// 프로세스가 죽지 않도록 상한을 둔다.
+    const MAX_LINK_DEPTH: usize = 64;
+
     /// `.img` 이름에서 리액터 ID를 꺼낸다(원본 `^(\d+)\.img$`).
     #[must_use]
     pub fn id_from_name(name: &str) -> Option<i32> {
@@ -63,13 +72,14 @@ impl Reactor {
     #[must_use]
     pub fn from_node_with<L: NodeLookup + ?Sized>(node: &WzNode, find: &L) -> Option<Self> {
         let mut visited = BTreeSet::new();
-        Self::inner(node, find, &mut visited)
+        Self::inner(node, find, &mut visited, 0)
     }
 
     fn inner<L: NodeLookup + ?Sized>(
         node: &WzNode,
         find: &L,
         visited: &mut BTreeSet<i32>,
+        depth: usize,
     ) -> Option<Self> {
         let reactor_id = Self::id_from_name(&node.name)?;
         let mut reactor = Self::default();
@@ -80,10 +90,14 @@ impl Reactor {
                 && link_id >= 0
             {
                 link = Some(link_id);
-                if visited.insert(reactor_id) {
-                    let path = format!("Reactor/{link_id}.img");
-                    if let Some(linked) =
-                        lookup(find, &path).and_then(|linked| Self::inner(linked, find, visited))
+                if visited.insert(reactor_id) && depth < Self::MAX_LINK_DEPTH {
+                    // 원본은 `Reactor/{linkID}.img`로 그대로 묻지만, 실제 배포본은
+                    // `Reactor/0002000.img`처럼 7자리 0패딩이다(`{link_id:07}`는 7자리 이상이면
+                    // 그대로라 큰 ID도 안전하다).
+                    let path = format!("Reactor/{link_id:07}.img");
+                    if let Some(linked) = lookup(find, &path)
+                        .or_else(|| lookup(find, &format!("Reactor/{link_id}.img")))
+                        .and_then(|linked| Self::inner(linked, find, visited, depth + 1))
                     {
                         reactor = linked;
                     }
@@ -218,6 +232,53 @@ mod tests {
         let reactor = Reactor::from_node_with(&first, &bag).expect("reactor");
         assert_eq!(reactor.id, 1);
         assert_eq!(reactor.name.as_deref(), Some("첫째"));
+    }
+
+    /// 7자리 0패딩 링크(실제 배포본 모양) 해석.
+    #[test]
+    fn link_lookup_is_zero_padded() {
+        let mut linked = WzNode::directory("2000.img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::string("name", "연결"));
+        linked.push(info);
+        let mut clip = WzNode::directory("0");
+        clip.push(clip_canvas(12, 8));
+        linked.push(clip);
+
+        let mut node = WzNode::directory("1000.img");
+        let mut own_info = WzNode::directory("info");
+        own_info.push(WzNode::int("link", 2000));
+        node.push(own_info);
+
+        let mut nodes = BTreeMap::new();
+        nodes.insert("Reactor/0002000.img".to_owned(), &linked);
+        let bag = Bag { nodes };
+        let reactor = Reactor::from_node_with(&node, &bag).expect("reactor");
+        assert_eq!(reactor.link, Some(2000));
+        assert_eq!(reactor.clip_count, 1);
+        assert_eq!(reactor.thumbnail_size, Some((12, 8)));
+    }
+
+    /// 긴 링크 사슬도 깊이 상한에서 멈춘다(무한 재귀·스택 고갈 없음).
+    #[test]
+    fn long_link_chains_stop_at_the_depth_cap() {
+        let images: Vec<WzNode> = (0..200)
+            .map(|index| {
+                let mut node = WzNode::directory(format!("{}.img", index + 1));
+                let mut info = WzNode::directory("info");
+                info.push(WzNode::int("link", index + 2));
+                node.push(info);
+                node
+            })
+            .collect();
+        let mut nodes = BTreeMap::new();
+        for (index, node) in images.iter().enumerate() {
+            nodes.insert(format!("Reactor/{:07}.img", index + 1), node);
+        }
+        let bag = Bag { nodes };
+        let reactor = Reactor::from_node_with(&images[0], &bag).expect("reactor");
+        assert_eq!(reactor.id, 1);
+        assert!(reactor.link.is_some());
     }
 
     #[test]

@@ -101,7 +101,12 @@ impl Familiar {
                         familiar.skill_effect_after = child_int(Some(prop), "effectAfter", 0);
                     }
                     "portrait" => {
-                        familiar.cover_size = canvas_size(Some(prop));
+                        // 원본은 `portrait` 노드로 그림을 무조건 덮어쓴다. 다만 그 노드가
+                        // 캐버스가 아니면(UOL·Null·Dir) 크기를 잃어 `stand/0`의 크기를
+                        // 지우므로, 크기를 얻었을 때만 바꿔 둔다.
+                        if let Some(size) = canvas_size(Some(prop)) {
+                            familiar.cover_size = Some(size);
+                        }
                         familiar.portrait = true;
                     }
                     _ => {}
@@ -179,6 +184,24 @@ mod tests {
         assert_eq!(familiar.skill_effect_after, 12);
         assert_eq!(familiar.cover_size, Some((48, 48)));
         assert!(!familiar.portrait);
+    }
+
+    /// 회귀(교차 리뷰 M11): 캐버스가 아닌 `info/portrait`(UOL·Null)가 `stand/0`의 크기를 지우지 않는다.
+    #[test]
+    fn non_canvas_portrait_keeps_the_stand_size() {
+        let mut node = WzNode::directory("1000.img");
+        let mut stand = WzNode::directory("stand");
+        stand.push(canvas(48, 48));
+        node.push(stand);
+        let mut info = WzNode::directory("info");
+        let mut portrait = WzNode::directory("portrait");
+        portrait.value = WzValue::String("../../stand/0".to_owned());
+        info.push(portrait);
+        node.push(info);
+
+        let familiar = Familiar::from_node(&node).expect("familiar");
+        assert!(familiar.portrait);
+        assert_eq!(familiar.cover_size, Some((48, 48)));
     }
 
     #[test]

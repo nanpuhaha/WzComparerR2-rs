@@ -43,7 +43,6 @@ impl NpcQuote {
     pub fn from_linker(npc_id: i32, linker: &StringLinker) -> Option<Self> {
         let entry = linker.get(StringTable::Npc, npc_id)?;
         let mut quote = Self::default();
-        let mut n_index = -1_i32;
         for kind in ["n", "f", "w", "d"] {
             for index in 0..100 {
                 let key = format!("{kind}{index}");
@@ -54,7 +53,6 @@ impl NpcQuote {
                 match kind {
                     "n" => {
                         quote.n_quote.insert(index, text);
-                        n_index = index;
                     }
                     "f" => {
                         quote.f_quote.insert(index, text);
@@ -69,7 +67,6 @@ impl NpcQuote {
                 }
             }
         }
-        let _ = n_index;
         Some(quote)
     }
 
@@ -149,15 +146,20 @@ pub fn parse_string(text: &str, linker: &StringLinker) -> String {
     // 미사용 태그 제거(원본 `stringParse` 뒷부분).
     //
     // 원본은 `#es`를 `#ＥＳ`로 피신시킨 뒤 `#e`를 지우고 `ＥＳ`를 `es`로 되돌리는데, 피신시킬 때
-    // `#`를 남기므로 결과가 `#es`(샵 포함)로 되돌아온다 — 영어 복수 접미사가 그대로 노출된다.
-    // 여기서는 `#e`를 먼저 지워 `item#es` → `items`가 되게 한다(태그의 의도대로, 원본보다 낫다).
+    // `#`를 남기므로 결과가 `#es`(샵 포함)로 돌아온다 — 영어 복수 접미사가 그대로 노출된다.
+    // 여기서는 **먼저** `#es`를 다른 문자로 바꿔 두고 `#e`를 지운 뒤 `es`로 되돌려
+    // `item#es` → `items`가 되게 한다(태그의 의도대로, 원본보다 낫다).
+    //
+    // 피신 자리에 원본처럼 전각 `ＥＳ`를 쓰면, 대사 안의 정상적인 전각 글자 `ＥＳ`까지
+    // `es`로 손상되므로 단어 중간에 나올 수 없는 제어 문자를 표지로 쓴다.
+    const ES_MARK: char = '\u{1}';
+    out = out.replace("#es", &format!("{ES_MARK}s"));
     for tag in [
         "#b", "#k", "#kk", "#K", "#r", "#g", "#l", "#eqp#", "#e", "#E",
     ] {
         out = out.replace(tag, "");
     }
-    out = out.replace("#es", "#ＥＳ");
-    out = out.replace("ＥＳ", "es");
+    out = out.replace(ES_MARK, "");
     out.replace("#n", " ")
 }
 
@@ -270,6 +272,8 @@ mod tests {
         let linker = linker();
         assert_eq!(parse_string("item#es", &linker), "items");
         assert_eq!(parse_string("#E아이템", &linker), "아이템");
+        // 회귀(교차 리뷰 M6): 대사 안의 정상 전각 `ＥＳ`는 손상되지 않는다.
+        assert_eq!(parse_string("ＴＥＳＴ", &linker), "ＴＥＳＴ");
     }
 
     #[test]

@@ -54,31 +54,32 @@ fn section(card: &mut TooltipCard, text: impl Into<String>) {
 }
 
 fn item_name(linker: &StringLinker, id: i32) -> String {
-    linker
-        .item(id)
-        .or_else(|| linker.eqp(id))
-        .map_or_else(|| format!("{id}"), |entry| entry.name.clone())
+    entry_name(linker.item(id).or_else(|| linker.eqp(id))).unwrap_or_else(|| format!("{id}"))
 }
 
 fn mob_name(linker: &StringLinker, id: i32) -> String {
-    linker
-        .mob(id)
-        .map_or_else(|| format!("{id}"), |entry| entry.name.clone())
+    entry_name(linker.mob(id)).unwrap_or_else(|| format!("{id}"))
 }
 
 fn npc_name(linker: &StringLinker, id: i32) -> String {
-    linker
-        .npc(id)
-        .map_or_else(|| format!("{id}"), |entry| entry.name.clone())
+    entry_name(linker.npc(id)).unwrap_or_else(|| format!("{id}"))
+}
+
+/// 사전 항목의 이름 — 빈 문자열은 "이름 없음"으로 본다.
+///
+/// 실제 `String.wz`에는 이름이 빈 항목이 있고, 빈 문자열을 그대로 쓰면 `Some("")`이
+/// 폴백 이름(`맵 100000000` 등)을 가린다.
+fn entry_name(entry: Option<&crate::string_linker::StringResult>) -> Option<String> {
+    entry
+        .map(|entry| entry.name.clone())
+        .filter(|name| !name.is_empty())
 }
 
 /// 업적 카드.
 #[must_use]
 pub fn achievement_card(achievement: &Achievement, linker: &StringLinker) -> TooltipCard {
     let mut card = TooltipCard::new();
-    let name = linker
-        .get(StringTable::Achievement, achievement.id)
-        .map_or_else(String::new, |entry| entry.name.clone());
+    let name = entry_name(linker.get(StringTable::Achievement, achievement.id)).unwrap_or_default();
     title(&mut card, name, &format!("업적 {}", achievement.id));
     line(&mut card, format!("[{}점]", achievement.score));
     let mut category = Vec::new();
@@ -120,15 +121,21 @@ pub fn achievement_card(achievement: &Achievement, linker: &StringLinker) -> Too
 #[must_use]
 pub fn quest_card(quest: &Quest, linker: &StringLinker) -> TooltipCard {
     let mut card = TooltipCard::new();
-    let name = linker
-        .get(StringTable::Quest, quest.id)
-        .map(|entry| entry.name.clone())
-        .or_else(|| quest.name.clone())
+    let name = entry_name(linker.get(StringTable::Quest, quest.id))
+        .or_else(|| quest.name.clone().filter(|name| !name.is_empty()))
         .unwrap_or_default();
     title(&mut card, name, &format!("퀘스트 {}", quest.id));
     if quest.lv_min > 0 || quest.lv_max > 0 {
+        // 원본 툴팁은 `[레벨 N]`/`[레벨 N 이상]`처럼 한쪽만 있는 경우를 따로 쓴다.
+        // 예전에는 `lvmax = 0`일 때도 `[레벨 10 ~ 0]`처럼 역전된 범위를 찍었다.
+        let text = match (quest.lv_min > 0, quest.lv_max > 0) {
+            (true, true) => format!("[레벨 {} ~ {}]", quest.lv_min, quest.lv_max),
+            (true, false) => format!("[레벨 {} 이상]", quest.lv_min),
+            (false, true) => format!("[레벨 {} 이하]", quest.lv_max),
+            (false, false) => String::new(),
+        };
         card.blocks.push(CardBlock::Centered {
-            text: format!("[레벨 {} ~ {}]", quest.lv_min, quest.lv_max),
+            text,
             color: TEXT_COLOR,
         });
     }
@@ -324,13 +331,12 @@ fn recipe_prop_label(prop: crate::chara::recipe::RecipePropType) -> &'static str
 #[must_use]
 pub fn familiar_card(familiar: &Familiar, linker: &StringLinker) -> TooltipCard {
     let mut card = TooltipCard::new();
-    let name = linker
-        .get(StringTable::FamiliarSkill, familiar.skill_id)
-        .map_or_else(String::new, |entry| entry.name.clone());
-    title(&mut card, name, &format!("패밀리어 {}", familiar.id));
-    line(
+    // 제목은 패밀리어(몹) 이름이다. 예전에는 `FamiliarSkill` 이름을 제목에 써서
+    // "HP 회복"이 패밀리어 이름이 됐다. 스킬 이름은 스킬 줄에 붙인다.
+    title(
         &mut card,
-        format!("몹 {}", mob_name(linker, familiar.mob_id)),
+        mob_name(linker, familiar.mob_id),
+        &format!("패밀리어 {}", familiar.id),
     );
     line(
         &mut card,
@@ -339,8 +345,16 @@ pub fn familiar_card(familiar: &Familiar, linker: &StringLinker) -> TooltipCard 
             familiar.category, familiar.attribute, familiar.range
         ),
     );
+    muted(&mut card, format!("패밀리어 {}", familiar.id));
     if familiar.skill_id != 0 {
-        line(&mut card, format!("스킬 {}", familiar.skill_id));
+        let skill_name = entry_name(linker.get(StringTable::FamiliarSkill, familiar.skill_id));
+        line(
+            &mut card,
+            match skill_name {
+                Some(name) => format!("스킬 {name} ({})", familiar.skill_id),
+                None => format!("스킬 {}", familiar.skill_id),
+            },
+        );
     }
     if let Some((width, height)) = familiar.cover_size {
         muted(&mut card, format!("그림 {width}×{height}"));
@@ -415,10 +429,12 @@ mod tests {
     use wcr_wz::WzNode;
 
     use super::{
-        achievement_card, damageskin_card, map_card, morph_card, quest_card, reactor_card,
+        achievement_card, damageskin_card, familiar_card, map_card, morph_card, quest_card,
+        reactor_card,
     };
     use crate::chara::achievement::Achievement;
     use crate::chara::damageskin::DamageSkin;
+    use crate::chara::familiar::Familiar;
     use crate::chara::map::Map;
     use crate::chara::morph::Morph;
     use crate::chara::quest::Quest;
@@ -493,6 +509,46 @@ mod tests {
         let plain = quest_card(&quest, &linker()).plain_text();
         assert!(plain.contains("첫 퀘스트"));
         assert!(plain.contains("요약"));
+    }
+
+    /// 회귀(교차 리뷰 Minor): 한쪽 레벨만 있을 때 `[레벨 10 ~ 0]`처럼 역전해 찍지 않는다.
+    #[test]
+    fn quest_card_does_not_print_reversed_level_range() {
+        let mut node = WzNode::directory("2.img");
+        let mut check = WzNode::directory("Check");
+        let mut check0 = WzNode::directory("0");
+        check0.push(WzNode::int("lvmin", 10));
+        check.push(check0);
+        node.push(check);
+        let quest = Quest::from_node(&node).expect("quest");
+        let plain = quest_card(&quest, &linker()).plain_text();
+        assert!(plain.contains("[레벨 10 이상]"), "카드: {plain}");
+        assert!(!plain.contains("~ 0]"), "카드: {plain}");
+    }
+
+    /// 회귀(교차 리뷰 M8): 패밀리어 카드 제목은 몹 이름이고 스킬 줄에 스킬 이름이 붙는다.
+    #[test]
+    fn familiar_card_titles_with_the_mob_and_names_the_skill() {
+        let mut linker = linker();
+        linker.insert(
+            StringTable::FamiliarSkill,
+            800_000,
+            StringResult {
+                name: "HP 회복".to_owned(),
+                ..StringResult::default()
+            },
+        );
+        let mut node = WzNode::directory("1000.img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::int("MobID", 100_100));
+        let mut skill = WzNode::directory("skill");
+        skill.push(WzNode::int("id", 800_000));
+        info.push(skill);
+        node.push(info);
+        let familiar = Familiar::from_node(&node).expect("familiar");
+        let plain = familiar_card(&familiar, &linker).plain_text();
+        assert!(plain.starts_with("달팽이"), "카드: {plain}");
+        assert!(plain.contains("스킬 HP 회복 (800000)"), "카드: {plain}");
     }
 
     #[test]

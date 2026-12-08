@@ -37,6 +37,17 @@ pub fn path_segments(path: &str) -> Vec<&str> {
         .collect()
 }
 
+/// 경로를 비교용 정규형으로 만든다(`\`→`/`, 빈 조각·중복 구분자 제거).
+///
+/// [`NodeBag::insert_image`]·[`NodeBag::contains`]·[`NodeBag::find`]가 **같은 규칙**을 쓴다.
+/// 예전에는 넣을 때는 `\`를 그대로 두고 찾을 때만 바꿔서, `Map\\Map\\Map1\\a.img`로 넣은
+/// 이미지를 어떤 경로로도 찾지 못했다(`if !bag.contains(p) { bag.insert_image(p, …) }`가
+/// 매번 다시 넣어 메모리가 샜다).
+#[must_use]
+pub fn normalize_path(path: &str) -> String {
+    path_segments(path).join("/")
+}
+
 /// 이미 열어 둔 이미지들로 만든 조회기(원본 `findNode`의 실물).
 ///
 /// 경로는 `이미지까지의 경로/이미지.img[/안쪽/경로]` 꼴이고, `\`도 받는다.
@@ -55,25 +66,18 @@ impl NodeBag {
         Self::default()
     }
 
-    /// 이미지를 넣는다(키는 `Set/분류/이름.img` 꼴).
+    /// 이미지를 넣는다(키는 `Set/분류/이름.img` 꼴, `\`도 받는다).
+    ///
+    /// 같은 키를 다시 넣으면 **덮어쓴다**(중복 항목을 쌓지 않는다). 정규형이 빈 경로는
+    /// 받지 않는다 — 빈 키는 모든 경로의 접두사가 되어 엉뚱한 이미지를 돌려준다.
     pub fn insert_image(&mut self, path: impl Into<String>, image: wcr_wz::WzImage) {
-        let mut key = path.into();
-        while key.ends_with('/') {
-            key.pop();
-        }
-        self.entries.push((key, image));
+        upsert(&mut self.entries, &path.into(), image);
     }
 
     /// 경로의 이미지가 있는가(열지 않고 확인).
     #[must_use]
     pub fn contains(&self, path: &str) -> bool {
-        let normalized = path.replace('\\', "/");
-        self.entries.iter().any(|(key, _)| {
-            normalized == *key
-                || normalized
-                    .strip_prefix(key.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
+        contains_path(&self.entries, path)
     }
 
     /// 넣은 이미지 수.
@@ -91,33 +95,67 @@ impl NodeBag {
 
 impl NodeLookup for NodeBag {
     fn find(&self, path: &str) -> Option<&WzNode> {
-        let normalized = path.replace('\\', "/");
-        let mut best: Option<&WzNode> = None;
-        let mut best_len = 0_usize;
-        for (key, image) in &self.entries {
-            if key.len() < best_len {
-                continue;
-            }
-            if normalized == *key {
-                best = Some(&image.root);
-                best_len = key.len();
-                continue;
-            }
-            let Some(rest) = normalized.strip_prefix(key.as_str()) else {
-                continue;
-            };
-            let Some(rest) = rest.strip_prefix('/') else {
-                continue;
-            };
-            if let Some(node) = image.root.find_path(rest)
-                && key.len() >= best_len
-            {
-                best = Some(node);
-                best_len = key.len();
-            }
+        let normalized = normalize_path(path);
+        if normalized.is_empty() {
+            return None;
         }
-        best
+        let (key, image) = best_entry(&self.entries, &normalized)?;
+        if normalized == key {
+            return Some(&image.root);
+        }
+        let rest = normalized.strip_prefix(key)?.strip_prefix('/')?;
+        image.root.find_path(rest)
     }
+}
+
+/// 이미지 목록에 키를 넣는다(정규형 키, 같은 키는 덮어쓰기) — [`NodeBag::insert_image`]의 본체.
+///
+/// `WzImage`를 만들 수 없는 곳(단위 테스트)에서도 같은 규칙을 검사하도록 이미지 타입을
+/// 일반화해 둔다.
+fn upsert<T>(entries: &mut Vec<(String, T)>, path: &str, value: T) {
+    let key = normalize_path(path);
+    if key.is_empty() {
+        return;
+    }
+    if let Some((_, existing)) = entries.iter_mut().find(|(stored, _)| *stored == key) {
+        *existing = value;
+        return;
+    }
+    entries.push((key, value));
+}
+
+/// 경로가 어느 이미지의 키와 같거나 그 아래인가 — [`NodeBag::contains`]의 본체.
+fn contains_path<T>(entries: &[(String, T)], path: &str) -> bool {
+    let normalized = normalize_path(path);
+    if normalized.is_empty() {
+        return false;
+    }
+    entries.iter().any(|(key, _)| {
+        normalized == *key
+            || normalized
+                .strip_prefix(key.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+/// 가장 긴 이미지 키가 이긴다(`Map/Map0/a.img`와 `Map/Map0/a.img/b`가 둘 다 있을 때).
+fn best_entry<'a, T>(entries: &'a [(String, T)], normalized: &str) -> Option<(&'a str, &'a T)> {
+    let mut best: Option<(&str, &T)> = None;
+    let mut best_len = 0_usize;
+    for (key, value) in entries {
+        if key.len() < best_len {
+            continue;
+        }
+        let matches = normalized == key
+            || normalized
+                .strip_prefix(key.as_str())
+                .is_some_and(|rest| rest.starts_with('/'));
+        if matches {
+            best = Some((key.as_str(), value));
+            best_len = key.len();
+        }
+    }
+    best
 }
 
 /// 조회기로 노드를 찾는다(원본 `findNode(...)`).
@@ -153,7 +191,10 @@ mod tests {
 
     use wcr_wz::WzNode;
 
-    use super::{NoLookup, NodeLookup, child_flag, child_int, child_string, path_segments};
+    use super::{
+        NoLookup, NodeLookup, child_flag, child_int, child_string, contains_path, normalize_path,
+        path_segments, upsert,
+    };
 
     struct Bag<'a> {
         nodes: BTreeMap<String, &'a WzNode>,
@@ -190,6 +231,46 @@ mod tests {
         let bag = Bag { nodes: bag_nodes };
         assert!(bag.find("Npc/0100000.img/info").is_some());
         assert!(bag.find("Npc/0100000.img").is_none());
+    }
+
+    /// 회귀(교차 리뷰 B5): `\`로 넣고 `/`로 묻는 경로가 같은 키로 취급되어야 한다.
+    #[test]
+    fn node_bag_normalizes_and_dedupes_keys() {
+        assert_eq!(
+            normalize_path(r"Map\Map\Map1\100000000.img"),
+            "Map/Map/Map1/100000000.img"
+        );
+        assert_eq!(normalize_path("Npc/0100000.img//"), "Npc/0100000.img");
+        assert_eq!(normalize_path("/"), "");
+
+        let mut entries: Vec<(String, i32)> = Vec::new();
+        upsert(&mut entries, r"Map\Map\Map1\100000000.img", 1);
+        assert_eq!(entries.len(), 1);
+        assert!(contains_path(&entries, "Map/Map/Map1/100000000.img"));
+        assert!(contains_path(&entries, "Map/Map/Map1/100000000.img/life"));
+        assert!(!contains_path(&entries, "Map/Map/Map1/100000000.imgx"));
+        assert!(!contains_path(&entries, ""));
+
+        // 같은 키를 다시 넣으면 늘지 않고 값만 바뀐다(메모리 누수 방지).
+        upsert(&mut entries, "Map/Map/Map1/100000000.img", 2);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].1, 2);
+
+        // 빈 정규형 키는 버린다(모든 경로에 매칭되는 것을 막는다).
+        upsert(&mut entries, "/", 3);
+        assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn node_bag_longest_key_wins() {
+        let mut entries: Vec<(String, i32)> = Vec::new();
+        upsert(&mut entries, "Map/Map0/a.img", 1);
+        upsert(&mut entries, "Map/Map0/a.img/b", 2);
+        let best = super::best_entry(&entries, "Map/Map0/a.img/b/c").expect("best");
+        assert_eq!(best.0, "Map/Map0/a.img/b");
+        assert_eq!(*best.1, 2);
+        let best = super::best_entry(&entries, "Map/Map0/a.img/info").expect("best");
+        assert_eq!(best.0, "Map/Map0/a.img");
     }
 
     #[test]

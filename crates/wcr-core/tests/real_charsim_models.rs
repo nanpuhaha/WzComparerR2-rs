@@ -36,12 +36,18 @@ fn real_root() -> Option<PathBuf> {
 }
 
 /// 폴더 세트를 연다(없으면 `None`).
+///
+/// 폴더는 있는데 열지 못하면 **테스트를 실패**시킨다 — 예전에는 `.ok()`로 삼커서
+/// 깨진 데이터를 건너뛰고 통과했다(교차 리뷰 Minor).
 fn open_set(root: &Path, name: &str) -> Option<WzPackage> {
     let folder = root.join(name);
     if !folder.is_dir() {
         return None;
     }
-    WzPackage::open_folder(&folder, FolderOptions::default()).ok()
+    Some(
+        WzPackage::open_folder(&folder, FolderOptions::default())
+            .unwrap_or_else(|error| panic!("{name} 세트를 열지 못했다: {error}")),
+    )
 }
 
 /// 컨테이너 트리에서 이름 경로의 노드.
@@ -139,9 +145,8 @@ fn morph_models_parse_samples() {
     assert!(names.len() >= 3, "모프가 3개 미만이다");
     let mut parsed = 0;
     for name in names.iter().take(10) {
-        let Some(image) = image_of(&package, name) else {
-            continue;
-        };
+        let image =
+            image_of(&package, name).unwrap_or_else(|| panic!("{name} 이미지를 열지 못했다"));
         let morph =
             Morph::from_node(&image.root).unwrap_or_else(|| panic!("{name}를 모프로 읽지 못했다"));
         println!(
@@ -189,9 +194,8 @@ fn map_models_parse_samples() {
     let mut link_checked = 0_usize;
     let mut link_resolved = 0_usize;
     for name in names.iter().take(200) {
-        let Some(image) = image_of(&package, &format!("Map/Map0/{name}")) else {
-            continue;
-        };
+        let image = image_of(&package, &format!("Map/Map0/{name}"))
+            .unwrap_or_else(|| panic!("Map/Map0/{name} 이미지를 열지 못했다"));
         let map = Map::from_node_with(&image.root, &bag)
             .unwrap_or_else(|| panic!("{name}를 맵으로 읽지 못했다"));
         let plain = Map::from_node(&image.root).expect("맵");
@@ -243,9 +247,8 @@ fn gear_growth_and_max_star_on_real_gear() {
     let mut checked = 0;
     let mut with_tuc = 0;
     for name in names.iter().take(60) {
-        let Some(image) = image_of(&package, name) else {
-            continue;
-        };
+        let image =
+            image_of(&package, name).unwrap_or_else(|| panic!("{name} 이미지를 열지 못했다"));
         let Some(id) = Gear::id_from_name(name) else {
             continue;
         };
@@ -293,4 +296,8 @@ fn gear_growth_and_max_star_on_real_gear() {
     }
     println!("장비 표본 {checked}건(그중 tuc {with_tuc}건) 확인");
     assert!(checked >= 3, "장비 표본이 3건 미만이다: {checked}");
+    assert!(
+        with_tuc > 0,
+        "tuc 있는 장비가 하나도 없다 — 표본이 큰 장비를 못 만졌다"
+    );
 }

@@ -13,7 +13,7 @@
 
 use wcr_wz::WzNode;
 
-use crate::chara::value::{read_int, value_text};
+use crate::chara::value::{read_int_ex, value_text};
 
 /// 레시피 속성(원본 `RecipePropType`, 값 그대로).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -132,7 +132,8 @@ fn numbered_children(node: &WzNode) -> Vec<&WzNode> {
 }
 
 fn child_int(node: &WzNode, name: &str) -> i32 {
-    node.find(name).and_then(read_int).unwrap_or(0)
+    // 원본은 `GetValueEx<int>` — 숫자 문자열로 인코딩된 `item`/`count`도 읽는다.
+    node.find(name).and_then(read_int_ex).unwrap_or(0)
 }
 
 #[cfg(test)]

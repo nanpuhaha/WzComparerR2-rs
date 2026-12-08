@@ -69,7 +69,15 @@ impl DateTime12 {
         let day: u32 = text.get(6..8)?.parse().ok()?;
         let hour: u32 = text.get(8..10)?.parse().ok()?;
         let minute: u32 = text.get(10..12)?.parse().ok()?;
-        if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        // 원본은 `DateTime.TryParseExact("yyyyMMddHHmm")` — 달력에 없는 날짜는 거부한다
+        // (`202602312359`·`000001010000`). 예전에는 "1~31일"만 보아 통과시겼다.
+        if !(1..=12).contains(&month)
+            || day == 0
+            || day > days_in_month(year, month)
+            || hour > 23
+            || minute > 59
+            || year < 1
+        {
             return None;
         }
         Some(Self {
@@ -87,11 +95,27 @@ impl DateTime12 {
         while let Some(start) = rest.find('{') {
             out.push_str(rest.get(..start).unwrap_or(""));
             let after = rest.get(start..).unwrap_or("");
+            // `{{`는 원본처럼 그대로 둔다(닫는 괄호도 없는 것으로 본다).
+            if let Some(escaped) = after.strip_prefix("{{") {
+                out.push_str("{{");
+                rest = escaped;
+                continue;
+            }
             let Some(end) = after.find('}') else {
                 out.push_str(after);
                 return out;
             };
             let token = after.get(1..end).unwrap_or("");
+            // 미닫힘 `{`가 뒤쪽 토큰을 통째로 삼키지 않도록, 사이에 `{`가 또 있으면
+            // 마지막 `{`로 다시 맞춘다(`{안내: {YYYY}년 {MM}월` 같은 문구).
+            if token.contains('{')
+                && let Some(inner) = after.get(..end).and_then(|head| head.rfind('{'))
+                && inner > 0
+            {
+                out.push_str(after.get(..inner).unwrap_or(""));
+                rest = after.get(inner..).unwrap_or("");
+                continue;
+            }
             match token {
                 "YYYY" => out.push_str(&format!("{:04}", self.year)),
                 "YY" => out.push_str(&format!("{:02}", self.year.rem_euclid(100))),
@@ -109,6 +133,19 @@ impl DateTime12 {
         }
         out.push_str(rest);
         out
+    }
+}
+
+/// 그 달의 일수(윤년 포함) — `DateTime.TryParseExact`가 하는 달력 검사의 대응.
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            if leap { 29 } else { 28 }
+        }
+        _ => 0,
     }
 }
 
@@ -185,11 +222,42 @@ mod tests {
         let mut date_list = WzNode::directory("DateList");
         let mut group = WzNode::directory("1");
         group.push(WzNode::string("2", "202613312359"));
+        // 달력에 없는 날짜(2월 31일·년도 0)도 원본 `TryParseExact`처럼 거부한다.
+        group.push(WzNode::string("3", "202602312359"));
+        group.push(WzNode::string("4", "000001010000"));
+        // 윤년은 맞는다.
+        group.push(WzNode::string("5", "202402292359"));
         date_list.push(group);
         image.push(date_list);
         let bag = Bag {
             nodes: BTreeMap::from([("Etc/DateListWZ2.img".to_owned(), &image)]),
         };
         assert_eq!(convert_date_wz2("1|2", &bag), "1|2");
+        assert_eq!(convert_date_wz2("1|3", &bag), "1|3", "2월 31일");
+        assert_eq!(convert_date_wz2("1|4", &bag), "1|4", "년도 0");
+        assert_eq!(convert_date_wz2("1|5", &bag), "2024년 02월 29일 23시 59분");
+    }
+
+    /// 미닫힘 `{`가 뒤쪽 토큰을 삼키지 않는다.
+    #[test]
+    fn unclosed_braces_do_not_swallow_later_tokens() {
+        let mut image = date_list();
+        if let Some(return_type) = image
+            .children
+            .iter_mut()
+            .find(|child| child.name == "returnType")
+        {
+            return_type.push(WzNode::string("B", "{안내: {YYYY}년 {MM}월"));
+            return_type.push(WzNode::string("C", "{{YYYY}}"));
+        }
+        let bag = Bag {
+            nodes: BTreeMap::from([("Etc/DateListWZ2.img".to_owned(), &image)]),
+        };
+        assert_eq!(
+            convert_date_wz2("1|2|B", &bag),
+            "{안내: 2026년 12월",
+            "앞의 미닫힘 `{{`가 `{{YYYY}}`를 막지 않는다"
+        );
+        assert_eq!(convert_date_wz2("1|2|C", &bag), "{{YYYY}}");
     }
 }

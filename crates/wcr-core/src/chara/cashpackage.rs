@@ -71,12 +71,16 @@ impl CashPackage {
 }
 
 /// `CashPackage`의 ID 규칙 — 정수 이름 또는 `<정수>.img`.
+///
+/// `.img` 뒤에 다른 글자가 붙은 이름(`900.img.bak`)·음수 ID는 받지 않는다.
 fn parse_item_id(name: &str) -> Option<i32> {
-    if let Ok(id) = name.parse::<i32>() {
-        return Some(id);
-    }
-    let position = name.find(".img")?;
-    name.get(..position)?.parse().ok()
+    let id = if let Ok(id) = name.parse::<i32>() {
+        id
+    } else {
+        let stem = name.strip_suffix(".img")?;
+        stem.parse().ok()?
+    };
+    (id > 0).then_some(id)
 }
 
 /// `Convert.ToString` → `Int32.TryParse`(실패는 0).

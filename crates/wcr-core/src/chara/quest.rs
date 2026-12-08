@@ -30,7 +30,10 @@ use crate::chara::npc::Npc;
 use crate::chara::value::{read_int_ex as read_int, read_string};
 
 /// 퀘스트 보상 아이템(원본 `QuestReward.ItemIDnCount`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+///
+/// `Default`는 원본 구조체 기본값(`0`)이 아니라 **성별 제한 없음(2)**이다 — `reward` 갈래에는
+/// `gender`가 없고, 카드가 이를 보고 남성/여성 전용 문구를 붙이면 안 되기 때문이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuestItem {
     /// 아이템 ID.
     pub id: i32,
@@ -42,6 +45,18 @@ pub struct QuestItem {
     pub job: i32,
     /// 성별 제한(`Act/1`만, 기본 2).
     pub gender: i32,
+}
+
+impl Default for QuestItem {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            count: 0,
+            prob: None,
+            job: 0,
+            gender: 2,
+        }
+    }
 }
 
 /// SP 보상(원본 `QuestReward.SPnJob`).
@@ -94,13 +109,17 @@ impl QuestReward {
     ///
     /// 항목별 절댓값이 아니라 **합의 절댓값**이다(원본 그대로). 확률이 음수인 항목이 섞이면
     /// 두 값이 달라진다(`-30`·`+20` → 10).
+    ///
+    /// 합은 `i64`로 넓힌 뒤 포화해 `i32`로 돌려준다 — 원본 C#은 `Math.Abs(int.MinValue)`에서
+    /// 예외를 던지고 합이 넘치면 감싸는데, 라이브러리에서 패닉을 내지 않는다.
     #[must_use]
     pub fn total_prob(&self) -> i32 {
-        self.items
+        let sum = self
+            .items
             .iter()
             .filter_map(|item| item.prob)
-            .sum::<i32>()
-            .abs()
+            .fold(0_i64, |sum, prob| sum.saturating_add(i64::from(prob)));
+        i32::try_from(sum.unsigned_abs()).unwrap_or(i32::MAX)
     }
 
     /// `reward` 노드에서 만든다(원본 `CreateFromNode` — exp·meso·item).
@@ -602,6 +621,36 @@ mod tests {
         });
         // 원본은 합(-10)의 절댓값 10이다(항목별 절댓값의 합 50이 아니다).
         assert_eq!(reward.total_prob(), 10);
+    }
+
+    /// 회귀(교차 리뷰 B3): 큰 확률에서도 디버그 빌드 패닉·음수가 나오지 않는다.
+    #[test]
+    fn total_prob_saturates_instead_of_panicking() {
+        let mut reward = QuestReward::default();
+        reward.items.push(super::QuestItem {
+            prob: Some(i32::MIN),
+            ..super::QuestItem::default()
+        });
+        assert_eq!(reward.total_prob(), i32::MAX, "i32::MIN.abs() 패닉 방지");
+
+        let mut reward = QuestReward::default();
+        for _ in 0..3 {
+            reward.items.push(super::QuestItem {
+                prob: Some(i32::MAX),
+                ..super::QuestItem::default()
+            });
+        }
+        assert_eq!(reward.total_prob(), i32::MAX, "합 오버플로 포화");
+    }
+
+    /// 회귀(교차 리뷰 M4): `reward`(성장 보상) 갈래 아이템은 성별 제한이 없다(2).
+    #[test]
+    fn reward_items_have_no_gender_restriction() {
+        let quest = Quest::from_node(&quest_image()).expect("quest");
+        let item = quest.reward.items.first().expect("보상 아이템");
+        assert_eq!(item.gender, 2);
+        assert_eq!(item.job, 0);
+        assert_eq!(item.prob, None);
     }
 
     #[test]

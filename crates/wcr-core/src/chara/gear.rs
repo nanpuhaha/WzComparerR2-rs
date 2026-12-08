@@ -238,7 +238,7 @@ impl Gear {
                         let mut prob_total = 0_i32;
                         for case in &cases.children {
                             let prob = child_int(Some(case), "prob", 0);
-                            prob_total += prob;
+                            prob_total = prob_total.saturating_add(prob);
                             for info in &mut gear.levels {
                                 let Some(case_level) = case.find(&info.level.to_string()) else {
                                     continue;
@@ -286,9 +286,25 @@ impl Gear {
                             gear.ability_time_limited.insert(prop, value);
                         }
                     }
+                    // 원본은 자식만 훑으므로 스칼라 `abilityTimeLimited = 1`을 놓친다(플래그가
+                    // 서지 않아 `attribute_strings()`에 한시 속성 문구가 빠진다). 스칼라로
+                    // 인코딩된 데이터에서 의도가 분명하므로 값이 있으면 플래그로 받는다.
+                    if gear.ability_time_limited.is_empty()
+                        && let Some(value) = read_int(sub)
+                    {
+                        gear.props.insert(GearPropType::AbilityTimeLimited, value);
+                    }
                 }
                 "onlyUpgrade" => {
+                    // 원본 `subNode.Nodes["0"]?.GetValueEx(0)` — `onlyUpgrade/0`이 강화 아이템
+                    // ID다. 스칼라 정수로 인코딩된 노드(자식 없음)에서 원본은 0을 넣어
+                    // `max_star()`가 30을 돌려주는 오판이 생기므로, 그때는 값 자체를 ID로 본다.
                     let item_id = child_int(Some(sub), "0", 0);
+                    let item_id = if item_id != 0 {
+                        item_id
+                    } else {
+                        read_int(sub).unwrap_or(0)
+                    };
                     gear.props.insert(GearPropType::OnlyUpgrade, item_id);
                 }
                 "epic" => {
@@ -606,7 +622,7 @@ impl Gear {
     /// 자식 이름이 정수가 아니고 [`GearPropType`]이며 **값이 100 미만**인 속성만 더하고,
     /// `tuc`가 있으면 `count`만큼 줄인다.
     pub fn upgrade(&mut self, info_node: &WzNode, count: i32) {
-        self.scroll_up += count;
+        self.scroll_up = self.scroll_up.saturating_add(count);
         for sub in &info_node.children {
             if sub.name.trim().parse::<i32>().is_ok() {
                 continue;
@@ -620,10 +636,11 @@ impl Gear {
             let Some(value) = read_int(sub) else {
                 continue;
             };
-            *self.props.entry(prop).or_insert(0) += value * count;
+            let entry = self.props.entry(prop).or_insert(0);
+            *entry = entry.saturating_add(value.saturating_mul(count));
         }
         if let Some(tuc) = self.props.get_mut(&GearPropType::Tuc) {
-            *tuc -= count;
+            *tuc = tuc.saturating_sub(count);
         }
     }
 
@@ -635,7 +652,8 @@ impl Gear {
             return;
         }
         for (prop, value) in self.ability_time_limited.clone() {
-            *self.props.entry(prop).or_insert(0) += value;
+            let entry = self.props.entry(prop).or_insert(0);
+            *entry = entry.saturating_add(value);
         }
         self.props.insert(GearPropType::AbilityTimeLimited, 1);
     }
@@ -810,7 +828,9 @@ fn combine_impl(
                         continue;
                     }
                     if let Some(mhp) = other(GearPropType::IncMhp)
-                        && mhp == int_value() * 25
+                        && int_value()
+                            .checked_mul(25)
+                            .is_some_and(|all_stat_x25| mhp == all_stat_x25)
                         && !cache.contains_key(&GearPropType::IncMmp)
                     {
                         combined.insert(GearPropType::IncAllStatIncMhp25, value.clone());
@@ -818,8 +838,9 @@ fn combine_impl(
                     }
                     if let (Some(mhp), Some(mmp)) =
                         (other(GearPropType::IncMhp), other(GearPropType::IncMmp))
-                        && mhp == int_value() * 50
-                        && mmp == int_value() * 50
+                        && int_value()
+                            .checked_mul(50)
+                            .is_some_and(|half| mhp == half && mmp == half)
                     {
                         combined.insert(GearPropType::IncAllStatIncMhp50IncMmp50, value.clone());
                         continue;
@@ -827,40 +848,38 @@ fn combine_impl(
                 }
                 combined.insert(*prop, value.clone());
             }
-            GearPropType::IncMhp => {
-                if combined.contains_key(&GearPropType::IncAllStatIncMhp25)
-                    || combined.contains_key(&GearPropType::IncAllStatIncMhp)
-                {
+            // 원본은 `incMHP`에서 자기 검사를 하고 `incMMP` 갈래로 그대로 넘어간다(`goto case`).
+            //   * V1: `incAllStat_incMHP25`(합계 25배)
+            //   * V2: `incAllStat_incMHP`(목록)
+            // 그 뒤 `incMHP_incMMP`·`incAllStat_incMHP50_incMMP50`(V2는 `incAllStat_incMHP_incMMP`)
+            // 검사를 공유한다. 예전에는 `incMHP` 갈래에 50배 검사가 빠져 있어
+            // `incAllStat=1, incMHP=50, incMMP=50`이 `incAllStat_incMHP50_incMMP50`과
+            // `incMHP_incMMP`를 **둘 다** 내보냈다(HP/MP 이중 표시).
+            GearPropType::IncMhp | GearPropType::IncMmp => {
+                let all_stat_hp = if v2 {
+                    GearPropType::IncAllStatIncMhp
+                } else {
+                    GearPropType::IncAllStatIncMhp25
+                };
+                let all_stat_both = if v2 {
+                    GearPropType::IncAllStatIncMhpIncMmp
+                } else {
+                    GearPropType::IncAllStatIncMhp50IncMmp50
+                };
+                if *prop == GearPropType::IncMhp && combined.contains_key(&all_stat_hp) {
                     continue;
                 }
                 if combined.contains_key(&GearPropType::IncMhpIncMmp)
-                    || combined.contains_key(&GearPropType::IncAllStatIncMhpIncMmp)
+                    || combined.contains_key(&all_stat_both)
                 {
                     continue;
                 }
-                if let Some(mmp) = other(GearPropType::IncMmp)
-                    && mmp == int_value()
-                {
-                    combined.insert(GearPropType::IncMhpIncMmp, value.clone());
-                    continue;
-                }
-                combined.insert(*prop, value.clone());
-            }
-            GearPropType::IncMmp => {
-                if combined.contains_key(&GearPropType::IncMhpIncMmp)
-                    || combined.contains_key(&GearPropType::IncAllStatIncMhp50IncMmp50)
-                    || combined.contains_key(&GearPropType::IncAllStatIncMhpIncMmp)
-                {
-                    continue;
-                }
-                if combined.contains_key(&GearPropType::IncAllStatIncMhp25)
-                    || combined.contains_key(&GearPropType::IncAllStatIncMhp)
-                {
-                    continue;
-                }
-                if let Some(mhp) = other(GearPropType::IncMhp)
-                    && mhp == int_value()
-                {
+                let twin = if *prop == GearPropType::IncMhp {
+                    GearPropType::IncMmp
+                } else {
+                    GearPropType::IncMhp
+                };
+                if other(twin) == Some(int_value()) {
                     combined.insert(GearPropType::IncMhpIncMmp, value.clone());
                     continue;
                 }
@@ -966,19 +985,28 @@ pub fn diff_props(
     let mut diff = 0_i32;
     for (prop, value) in props {
         let old = standard.get(prop).copied().unwrap_or(0);
-        diff += round_half_away((value - old) as f64 / f64::from(prop_type_weight(*prop)));
+        // `i32` 뺄셈은 `f64`로 바꾸기 전에 넘칠 수 있다(디버그 빌드 패닉). 실수로 뺀다.
+        diff = diff.saturating_add(round_ties_even(
+            (f64::from(*value) - f64::from(old)) / f64::from(prop_type_weight(*prop)),
+        ));
     }
     for (prop, value) in standard {
         if !props.contains_key(prop) {
-            diff -= round_half_away(*value as f64 / f64::from(prop_type_weight(*prop)));
+            diff = diff.saturating_sub(round_ties_even(
+                f64::from(*value) / f64::from(prop_type_weight(*prop)),
+            ));
         }
     }
     diff
 }
 
-/// `Math.Round`(은행가 반올림이 아니라 기본 `ToEven`) — C# `Math.Round(double)`는 짝수 반올림이다.
-fn round_half_away(value: f64) -> i32 {
-    value.round_ties_even() as i32
+/// C# `Math.Round(double)` — 짝수 반올림(`ToEven`, `round_ties_even`와 같다).
+///
+/// 예전 이름(`round_half_away`)은 반대 뜻이라 고쳤다(동작은 그대로 짝수 반올림).
+fn round_ties_even(value: f64) -> i32 {
+    value
+        .round_ties_even()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
 fn push_prop(tags: &mut Vec<String>, gear: &Gear, prop: GearPropType) {
@@ -1393,7 +1421,6 @@ mod tests {
 
     #[test]
     fn combine_properties_matches_upstream_rules() {
-        // incAllStat + incMHP(×25) → incAllStat_incMHP25.
         let combined = combine_properties([
             (GearPropType::IncAllStat, 1_i64),
             (GearPropType::IncMhp, 25),
@@ -1417,6 +1444,119 @@ mod tests {
                 CombinedProp::List(vec![2, 50])
             )]
         );
+    }
+
+    /// 회귀(교차 리뷰 B1): `incAllStat`·`incMHP`·`incMMP`가 한 장비에 다 있을 때 원본은
+    /// `incAllStat_incMHP50_incMMP50`만 넣는다. 예전에는 `incMHP_incMMP`까지 같이 나와
+    /// HP·MP가 두 번 표시됐다.
+    #[test]
+    fn combine_properties_do_not_emit_hp_and_mp_twice() {
+        let combined = combine_properties([
+            (GearPropType::IncAllStat, 1_i64),
+            (GearPropType::IncMhp, 50),
+            (GearPropType::IncMmp, 50),
+        ]);
+        assert_eq!(
+            combined,
+            vec![(GearPropType::IncAllStatIncMhp50IncMmp50, 1)]
+        );
+
+        // V2도 마찬가지로 `incAllStat_incMHP_incMMP` 하나만 낸다.
+        let combined = combine_properties_v2([
+            (GearPropType::IncAllStat, CombinedProp::Int(1)),
+            (GearPropType::IncMhp, CombinedProp::Int(50)),
+            (GearPropType::IncMmp, CombinedProp::Int(50)),
+        ]);
+        assert_eq!(
+            combined,
+            vec![(
+                GearPropType::IncAllStatIncMhpIncMmp,
+                CombinedProp::List(vec![1, 50])
+            )]
+        );
+
+        // `incAllStat`이 없으면 `incMHP`+`incMMP`는 그대로 합쳐진다(원본).
+        let combined =
+            combine_properties([(GearPropType::IncMhp, 7_i64), (GearPropType::IncMmp, 7)]);
+        assert_eq!(combined, vec![(GearPropType::IncMhpIncMmp, 7)]);
+    }
+
+    /// 회귀(교차 리뷰 B1): `incAllStat`×25 합계 규칙은 25배가 **정확히** 같을 때만이다.
+    #[test]
+    fn combine_properties_all_stat_only_combines_exact_multiples() {
+        let combined = combine_properties([
+            (GearPropType::IncAllStat, 2_i64),
+            (GearPropType::IncMhp, 51),
+        ]);
+        assert_eq!(
+            combined,
+            vec![(GearPropType::IncAllStat, 2), (GearPropType::IncMhp, 51)]
+        );
+    }
+
+    #[test]
+    fn scalar_only_upgrade_and_ability_time_limited_are_read() {
+        // 회귀(교차 리뷰 B2): 스칼라 정수 노드는 자식이 없어 예전에는 0/무시였다.
+        let mut node = WzNode::directory("01002000.img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::int("tuc", 5));
+        info.push(WzNode::int("onlyUpgrade", 1));
+        info.push(WzNode::int("abilityTimeLimited", 1));
+        node.push(info);
+        let gear = Gear::from_node(1_002_000, &node).expect("gear");
+        assert!(gear.flag(GearPropType::OnlyUpgrade), "onlyUpgrade 플래그");
+        assert_eq!(gear.value(GearPropType::OnlyUpgrade), 1);
+        assert_eq!(gear.max_star(), 0, "강화 불가 장비의 최대 별은 0");
+        assert!(
+            gear.flag(GearPropType::AbilityTimeLimited),
+            "한시 속성 플래그"
+        );
+        let tags = gear.attribute_strings();
+        assert!(
+            tags.iter().any(|tag| tag.contains("기간 한정")),
+            "한시 속성 문구: {tags:?}"
+        );
+    }
+
+    #[test]
+    fn only_upgrade_child_zero_wins_over_scalar_value() {
+        // `onlyUpgrade/0`(원본 인코딩)이 있으면 그 값이 ID다.
+        let mut node = WzNode::directory("01002000.img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::int("tuc", 5));
+        let mut only = WzNode::directory("onlyUpgrade");
+        only.push(WzNode::int("0", 2_000_000));
+        info.push(only);
+        node.push(info);
+        let gear = Gear::from_node(1_002_000, &node).expect("gear");
+        assert_eq!(gear.value(GearPropType::OnlyUpgrade), 2_000_000);
+        assert_eq!(gear.max_star(), 0);
+    }
+
+    /// 회귀(교차 리뷰 B3·B4): 큰 확률·속성 값에서 디버그 빌드 산술 패닉이 나지 않는다.
+    #[test]
+    fn extreme_values_do_not_panic() {
+        let mut node = WzNode::directory("01002000.img");
+        let mut info = WzNode::directory("info");
+        info.push(WzNode::int("tuc", i32::MAX));
+        info.push(WzNode::int("incSTR", i32::MAX));
+        let mut ability = WzNode::directory("abilityTimeLimited");
+        ability.push(WzNode::int("incSTR", i32::MAX));
+        info.push(ability);
+        node.push(info);
+        let mut gear = Gear::from_node(1_002_000, &node).expect("gear");
+        let mut scroll = WzNode::directory("scroll");
+        scroll.push(WzNode::int("incPAD", i32::MAX));
+        gear.upgrade(&scroll, 3);
+        assert_eq!(gear.value(GearPropType::IncPad), i32::MAX);
+        assert_eq!(gear.value(GearPropType::Tuc), i32::MAX - 3);
+        let _ = gear.diff();
+        // `i32::MIN`과 `i32::MAX`를 가진 속성 차이도 패닉 없이 계산된다.
+        let mut standard = std::collections::BTreeMap::new();
+        standard.insert(GearPropType::IncStr, i32::MIN);
+        let mut props = std::collections::BTreeMap::new();
+        props.insert(GearPropType::IncStr, i32::MAX);
+        let _ = super::diff_props(&props, &standard);
     }
 
     #[test]
