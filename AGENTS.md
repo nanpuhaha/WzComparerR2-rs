@@ -160,7 +160,7 @@ let _ = ui.button("🔁");
 | `cargo doc --workspace --no-deps` | 깨진 인트라독 링크·코드블록(`gate`는 `RUSTDOCFLAGS=-D warnings`로 돌린다) | 문서·public 항목 수정 시 |
 | `cargo clippy/test -p wcr-render --no-default-features` | GPU 비의존 빌드(§4.3 불변식) | `wcr-render` 수정 시 |
 | `cargo xtask verify-arch` | 크레이트 경계 | 매니페스트/`use` 수정 시 |
-| `cargo xtask verify-ui` | `egui_kittest` UI 테스트 대상 전부(`ui_smoke`·`charsim_ui`·`charsim_slice2/3/4`·`maprender_slice1~4`·`stage2_regressions`) | 위젯 추가·변경 시 |
+| `cargo xtask verify-ui` | 카드·UI 대상을 `egui` 컨텍스트로 도는 테스트 전부(`ui_smoke`·`charsim_ui`·`charsim_slice2/3/4`·`maprender_slice1~4`·`stage2_regressions` — `charsim_slice4`는 `egui_kittest` 없이 `egui::Context`를 직접 돌린다) | 위젯 추가·변경 시 |
 | `cargo test -p wcr-app --test formal_state_model` | 문서 캐시·pin·트리 세대·점프 불변식(길이 k 전수) | `document.rs`·`state.rs`·`tree.rs` 수정 시 |
 | `cargo test -p wcr-app --test stage2_regressions` | 2단계 리뷰에서 실제로 났던 결함 9건 | 트리·검색·점프·내보내기 수정 시 |
 | `cargo xtask verify-golden` | 골든 체크섬 | 파서/렌더 출력 변경 시 |
