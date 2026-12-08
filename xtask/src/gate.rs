@@ -157,6 +157,7 @@ const UI_TESTS: &[&str] = &[
     "charsim_slice2",
     "charsim_slice3",
     "charsim_slice4",
+    "charsim_slice5",
     "maprender_slice1",
     "maprender_slice2",
     "maprender_slice3",

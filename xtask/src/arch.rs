@@ -31,6 +31,11 @@ struct Rule {
     allowed_deps: &'static [&'static str],
     /// 소스에서 등장하면 안 되는 식별자(모듈 경로 접두).
     forbidden_source: &'static [&'static str],
+    /// **라이브러리 소스(`src/`)에서만** 등장하면 안 되는 식별자.
+    ///
+    /// 개발 의존성은 테스트 코드에서만 쓰여야 한다(`wcr-render`의 `wcr-wz`). `tests/`까지 같이
+    /// 보는 [`forbidden_source`](Self::forbidden_source)로는 구분할 수 없어 따로 둔다.
+    forbidden_lib_source: &'static [&'static str],
 }
 
 const RULES: &[Rule] = &[
@@ -47,6 +52,14 @@ const RULES: &[Rule] = &[
             "wcr_render",
             "wcr_app",
         ],
+        forbidden_lib_source: &[
+            "egui",
+            "eframe",
+            "wgpu",
+            "wcr_core",
+            "wcr_render",
+            "wcr_app",
+        ],
     },
     Rule {
         // 도메인 계층: 파서만 안다.
@@ -54,6 +67,14 @@ const RULES: &[Rule] = &[
         at_root: false,
         allowed_deps: &["wcr-wz"],
         forbidden_source: &[
+            "egui",
+            "eframe",
+            "egui_dock",
+            "wgpu",
+            "wcr_render",
+            "wcr_app",
+        ],
+        forbidden_lib_source: &[
             "egui",
             "eframe",
             "egui_dock",
@@ -81,6 +102,8 @@ const RULES: &[Rule] = &[
             "ab_glyph",
         ],
         forbidden_source: &["egui", "eframe", "egui_dock", "wcr_app"],
+        // `wcr-wz`는 개발 의존성뿐이다 — 라이브러리 소스가 들여오면 경계 위반이다.
+        forbidden_lib_source: &["egui", "eframe", "egui_dock", "wcr_app", "wcr_wz"],
     },
     Rule {
         // 앱: 창·이벤트·설정·UI를 아는 유일한 계층.
@@ -97,6 +120,7 @@ const RULES: &[Rule] = &[
             "kittest",
         ],
         forbidden_source: &[],
+        forbidden_lib_source: &[],
     },
     Rule {
         // 검증 CLI: 검증 대상 라이브러리를 쓰지 않는다(서로를 가려 주지 않게).
@@ -104,6 +128,15 @@ const RULES: &[Rule] = &[
         at_root: true,
         allowed_deps: &[],
         forbidden_source: &[
+            "wcr_wz",
+            "wcr_core",
+            "wcr_render",
+            "wcr_app",
+            "egui",
+            "eframe",
+            "wgpu",
+        ],
+        forbidden_lib_source: &[
             "wcr_wz",
             "wcr_core",
             "wcr_render",
@@ -150,12 +183,29 @@ pub(crate) fn run() -> ExitCode {
             )),
         }
 
+        let src_dir = crate_dir(&root, rule).join("src");
         for (path, text) in crate_sources(&root, rule) {
             for forbidden in rule.forbidden_source {
                 for (line_no, line) in text.lines().enumerate() {
                     if references_crate(line, forbidden) {
                         violations.push(format!(
                             "{}: `{}` 참조 — {}:{}",
+                            rule.krate,
+                            forbidden,
+                            path.display(),
+                            line_no + 1
+                        ));
+                    }
+                }
+            }
+            if !path.starts_with(&src_dir) {
+                continue;
+            }
+            for forbidden in rule.forbidden_lib_source {
+                for (line_no, line) in text.lines().enumerate() {
+                    if references_crate(line, forbidden) {
+                        violations.push(format!(
+                            "{}: 라이브러리 소스가 `{}`를 참조 — {}:{}",
                             rule.krate,
                             forbidden,
                             path.display(),
@@ -527,7 +577,34 @@ fn collect(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{dependency_section, inline_package, parse_dependencies, references_crate};
+    use super::{RULES, dependency_section, inline_package, parse_dependencies, references_crate};
+
+    /// `wcr-render`의 라이브러리 소스는 `wcr_wz`(개발 의존성)를 모른다 — 규칙이 사라지면
+    /// `verify-arch`가 다시 그 경계를 놓친다(PR #44 교차 리뷰 M5).
+    #[test]
+    fn render_rule_forbids_wcr_wz_in_library_sources() {
+        let rule = RULES
+            .iter()
+            .find(|rule| rule.krate == "wcr-render")
+            .expect("wcr-render 규칙");
+        assert!(
+            rule.allowed_deps.contains(&"wcr-wz"),
+            "개발 의존성은 허용된다"
+        );
+        assert!(
+            rule.forbidden_lib_source.contains(&"wcr_wz"),
+            "라이브러리 소스의 wcr_wz 참조를 막아야 한다: {:?}",
+            rule.forbidden_lib_source
+        );
+        // 이 파일 자신이 검사 대상이라 식별자를 문자열로 조립해 둔다.
+        let crate_name = "wcr_wz";
+        let use_line = format!("use {crate_name}::WzNode;");
+        assert!(references_crate(&use_line, crate_name));
+        assert!(!references_crate(
+            &format!("// {crate_name}는 개발 의존성"),
+            crate_name
+        ));
+    }
 
     #[test]
     fn flags_game_assets_and_upstream_paths() {
