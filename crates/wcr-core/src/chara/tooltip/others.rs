@@ -737,6 +737,7 @@ mod tests {
     #[test]
     fn skill_card_falls_back_to_job_id_when_job_name_unknown() {
         use crate::chara::Skill;
+        // 이슈 #32에서 `ItemStringHelper.GetJobName` 표를 전부 옮겨 11212도 이름이 있다.
         let mut skill = Skill {
             id: 112_120_000,
             ..Skill::default()
@@ -749,7 +750,21 @@ mod tests {
         );
         let card = super::skill_card(&skill, None, 1, &StringLinker::new());
         let plain = card.plain_text();
-        assert!(plain.contains("[기준 직업] 11212"), "{plain}");
+        assert!(plain.contains("[기준 직업] 비스트테이머(4차)"), "{plain}");
         assert!(!plain.contains("직업 코드"), "{plain}");
+
+        // 표에 없는 코드는 숫자를 그대로 보여 준다.
+        let mut unknown = Skill {
+            id: 999_990_000,
+            ..Skill::default()
+        };
+        unknown.per_job_attack_info.insert(
+            99_999,
+            [("attackCount".to_owned(), "2".to_owned())]
+                .into_iter()
+                .collect(),
+        );
+        let plain = super::skill_card(&unknown, None, 1, &StringLinker::new()).plain_text();
+        assert!(plain.contains("[기준 직업] 99999"), "{plain}");
     }
 }
