@@ -1,0 +1,125 @@
+== GetGearPropString ==
+IncStr(10) = Some("STR : +10")
+IncPaDr(12) = Some("공격력 : +12%")
+BdR(30) = Some("보스 몬스터 공격 시 데미지 +30%")
+ReduceReq(3) = Some("착용 레벨 감소 : - 3")
+CuttableCount(2) = Some("가위 사용 가능 횟수：2회")
+TradeBlock(1) = Some("교환 불가")
+TradeBlock(0) = None
+
+== GetGearPropString22 ==
+IncPad = [Some("공격력"), Some("+3")]
+IncAllStatIncMhp25 = [Some("올스탯  +3, 최대 HP  +75"), None]
+Knockback = [Some("직접 타격시 3%의 확률로 넉백"), None]
+CuttableCount = [Some(" #$r(가위 사용 잔여 횟수：3 / 3)#"), None]
+
+== GetGearPropDiffString ==
+incPAD 12/10 = Some("#$y공격력 : +12# (10 #$e+2#)")
+bdR 30/20 = Some("#$y보스 몬스터 공격 시 데미지 +30%# (20% #$y+10%#)")
+incPAD 10/10 = Some("공격력 : +10")
+
+== GetGearPropDiffString22 ==
+incPAD 12/10 = [Some("공격력"), Some("+12"), Some("(10 #$e+2#)")]
+
+== GetGearGradeString ==
+C = None
+B = Some("(레어 아이템)")
+A = Some("(에픽 아이템)")
+S = Some("(유니크 아이템)")
+Ss = Some("(레전드리 아이템)")
+Special = Some("(스페셜 아이템)")
+
+== GetGearTypeString / GetSetItemGearTypeString ==
+GearType(100) = Some("모자") / Some("모자")
+GearType(130) = Some("한손검") / Some("한손검")
+GearType(140) = Some("두손검") / Some("두손검")
+GearType(109) = Some("방패") / Some("방패")
+
+== GetAttackSpeedString ==
+2 = 매우빠름
+3 = 매우빠름
+4 = 빠름
+5 = 빠름
+6 = 보통
+7 = 느림
+8 = 느림
+9 = 매우느림
+10 = 10
+
+== GetExtraJobReqString ==
+GearType(135220) = Some("히어로 직업군 착용 가능")
+GearType(134) = Some("듀얼블레이드 직업군 착용 가능")
+GearType(135293) = Some("아란 착용 가능")
+GearType(109) = None
+spec 172 = Some("린 착용 가능")
+list [1,2] = Some(["히어로", "팔라딘", "아크메이지(썬,콜)", "아크메이지(불,독)", "비숍"])
+astra = Some("소울마스터 착용 가능")
+
+== GetItemPropString ==
+TradeBlock = Some("교환 불가")
+UseTradeBlock = Some("사용시 교환 불가")
+MultiPet = Some("멀티펫 (다른 펫과 최대 3개 중복 사용가능)")
+Quest = Some("퀘스트 아이템")
+Price = None
+
+== GetItemCoreSpecString ==
+CtrlMobLv = Some("몬스터 레벨 200 증가")
+CtrlMobHpRate = Some("몬스터 HP 50% 증가")
+CtrlChangeMob = Some("슬라임으로 몬스터 이미지 변경")
+CtrlChangeBgm = Some("헤네시스로 배경 음악 변경")
+CtrlAddMob = Some("달팽이, 링크3 지역에 추가")
+
+== GetSkillReqAmount ==
+[需要巨熊技能点: 3]
+[需要？？技能点: 3]
+
+== GetJobName / GetFifthJobName ==
+0 = Some("초보자")
+112 = Some("히어로")
+232 = Some("비숍")
+1112 = Some("소울마스터(4차)")
+40000 = Some("5차")
+50006 = Some("6차(강화코어)")
+123456 = None
+5차 112,122 = 5차(모험가)
+5차 1112 = 소울마스터(5차)
+
+== ToCJKNumberExpr ==
+0 = 0 / 0
+9999 = 9999 / 9천9백9십9
+10000 = 1만 / 1만
+12345 = 1만 2345 / 1만2천3백4십5
+123456789 = 1억 2345만 6789 / 1억2천3백4십5만6천7백8십9
+-12345 = -1만 2345 / -1만2천3백4십5
+
+== ToThousandsNumberExpr ==
+0 = 0 / 0
+999 = 999 / 999
+1500 = 1.5K / 1K 500
+1250000 = 1.2M / 1M 250K
+2000000000 = 2B / 2B
+
+== GetMobSkillName ==
+100 = Some("물리 공격력 증가")
+120 = Some("봉인")
+146 = Some("무적")
+999 = None
+
+== GetMobCategoryName ==
+0 = Some("无形态")
+1 = Some("동물형")
+7 = Some("불사형")
+9 = None
+
+== GetItemCategoryName ==
+Consume = Some("소비")
+Install = Some("설치")
+Etc = Some("기타")
+Cash = Some("캐시")
+Pet = Some("펫")
+Unknown = None
+
+== 장비 분류 문구(gear_type_text) ==
+GearType(100) = Some("장비분류 : 모자")
+GearType(130) = Some("무기분류 : 한손검 (한손무기)")
+GearType(140) = Some("무기분류 : 두손검 (두손무기)")
