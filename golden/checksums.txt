@@ -20,7 +20,7 @@ d1cf1ca04772b471  golden/charasim/npc_card.txt
 d24568b13cb338b0  golden/charasim/quest_card.txt
 981047482bcd0789  golden/charasim/reactor_card.txt
 a9c6072de5411b89  golden/charasim/recipe_card.txt
-1c3be572e4e6e7ea  golden/charasim/renderer_checksums.txt
+ee42701c24524b44  golden/charasim/renderer_checksums.txt
 3d504ae219fb60ad  golden/charasim/setitem_card.txt
 c83a4249c9f2d6fd  golden/charasim/skill_card.txt
 fa7893e4ab9a1c27  golden/charasim/world_archive_card.txt

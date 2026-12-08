@@ -14,6 +14,8 @@
 //! * 퀘스트 태그(원본 `QuestTooltipRenderer.ReplaceQuestString`): `#p<n>#`(NPC) · `#o<n>#`(몹) ·
 //!   `#m<n>#`(맵) · `#t<n>#`(아이템) · `#q<n>#`(스킬) · `#y<n>#`(퀘스트) · `#i<n>#`/`#v<n>#`
 //!   (아이템 아이콘) · `#a<n>#`(수집 진행) · `#e`/`#E`/`#b`/`#r`/`#g`(쓰지 않는 태그 — 지운다).
+//!   원본은 `#p<id>#`를 `#$p{이름}#`으로 바꾸므로 이름은 **자기 태그 색**(NPC 청록·몹 분홍·
+//!   맵 연두·아이템 보라)으로 그리고, 닫는 `#` 뒤 글자는 기본색으로 돌아간다. `#q`·`#y`는 이름만 넣는다.
 //! * 색 표: `c`(255,204,0) · `$g`(51,255,255) · `$x`(221,254,1) · `$y`(102,255,255) ·
 //!   `$S`(119,204,255). 퀘스트 색 표([`ColorScheme::Quest`])는 `$p`·`$o`·`$m`·`$t`·`$e`를 원본
 //!   `QuestTooltipRenderer`의 색으로 푼다.
@@ -351,7 +353,7 @@ pub fn parse_inline_with(
                     cursor += consumed;
                 } else if let Some((consumed, tag, id)) = parse_id_tag(rest) {
                     flush(&mut buffer, &colors, &mut line);
-                    apply_id_tag(&mut buffer, &colors, &mut line, &mut text, names, tag, id);
+                    apply_id_tag(&mut buffer, &mut line, &mut text, names, scheme, tag, id);
                     cursor += consumed;
                 } else if colors.len() == 1 {
                     flush(&mut buffer, &colors, &mut line);
@@ -395,12 +397,13 @@ fn parse_id_tag(rest: &str) -> Option<(usize, char, i32)> {
     Some((1 + digits.len() + 1, tag, id))
 }
 
+/// 태그를 적용한다. 부르는 쪽이 이미 `buffer`를 비운 상태로 넘긴다.
 fn apply_id_tag(
     buffer: &mut String,
-    colors: &[Color],
     line: &mut Vec<InlinePiece>,
     text: &mut InlineText,
     names: &dyn NameResolver,
+    scheme: ColorScheme,
     tag: char,
     id: i32,
 ) {
@@ -414,7 +417,6 @@ fn apply_id_tag(
         'i' | 'v' => {
             // 원본은 아이콘을 끼워 넣고 평문 모드에서만 이름을 쓴다. 아이콘이 없으면 이름을 쓴다.
             if let Some(icon) = names.item_icon(id) {
-                flush(buffer, colors, line);
                 let image = InlineImage {
                     id: format!("item:{id}"),
                     width: icon.width.max(32),
@@ -429,7 +431,6 @@ fn apply_id_tag(
         'a' => {
             // 원본은 `#$^b#$w<현재># / <목표>#$$`(굵게·흰색)로 쓴다. 폰트는 하나라 색만 맞춘다.
             let (current, total) = names.quest_progress(id).unwrap_or((0, 0));
-            flush(buffer, colors, line);
             line.push(InlinePiece::Text(RichSpan::new(
                 format!("{current} / {total}"),
                 Color::WHITE,
@@ -438,6 +439,23 @@ fn apply_id_tag(
         }
         _ => None,
     };
+    // 원본 `ReplaceQuestString`은 `#p<id>#`를 `#$p{이름}#`으로 바꾼다 — 이름이 자기 색(NPC 청록·
+    // 몹 분홍·맵 연두·아이템 보라)으로 물들고, 닫는 `#` 뒤 글자는 기본색으로 돌아온다.
+    // 장비·아이템 설명의 `#t<id>#`는 이름만 그대로 넣으므로(원본 `ReplaceDescTags`) 퀘스트에서만
+    // 태그 색을 쓴다.
+    if scheme == ColorScheme::Quest
+        && let Some(color) = match tag {
+            'p' => Some(QUEST_NPC),
+            'o' => Some(QUEST_MOB),
+            'm' => Some(QUEST_MAP),
+            't' => Some(QUEST_ITEM),
+            _ => None,
+        }
+    {
+        let name = resolved.unwrap_or_else(|| id.to_string());
+        line.push(InlinePiece::Text(RichSpan::new(name, color)));
+        return;
+    }
     match resolved {
         Some(name) => buffer.push_str(&name),
         None => buffer.push_str(&id.to_string()),
@@ -559,8 +577,8 @@ fn parse_image_spec(spec: &str) -> Option<InlineImage> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ColorScheme, InlinePiece, NameResolver, NoNames, QUEST_NPC, SKILL_ORANGE,
-        parse_inline_with, parse_with,
+        ColorScheme, InlinePiece, NameResolver, NoNames, QUEST_DEFAULT, QUEST_ITEM, QUEST_MAP,
+        QUEST_MOB, QUEST_NPC, SKILL_ORANGE, parse_inline_with, parse_with,
     };
     use crate::tooltip::Color;
 
@@ -724,13 +742,51 @@ mod tests {
     fn quest_id_tags_resolve_names() {
         let text = parse_inline_with(
             "#p9000000#에게 #o100100# 5마리, #m100000000#으로",
-            QUEST_NPC,
+            QUEST_DEFAULT,
             &QuestNames,
             ColorScheme::Quest,
         );
         assert_eq!(text.plain_text(), "로저에게 달팽이 5마리, 헤네시스으로");
-        // 이름 뒤의 글자는 기본색으로 돌아오지 않고 같은 색을 이어 쓴다(원본도 그렇다).
-        assert_eq!(text.lines[0].len(), 1);
+        // 원본 `ReplaceQuestString`은 `#p<id>#`를 `#$p{이름}#`으로 바꾼다 — 이름은 자기 색,
+        // 이름 뒤 글자는 기본색으로 돌아온다(퀘스트 카드에서 NPC 이름이 청록이던 이유).
+        let pieces = &text.lines[0];
+        let colors: Vec<(String, Color)> = pieces
+            .iter()
+            .map(|piece| match piece {
+                InlinePiece::Text(span) => (span.text.clone(), span.color),
+                InlinePiece::Image(_) => panic!("그림이 끼었다"),
+            })
+            .collect();
+        assert_eq!(
+            colors,
+            vec![
+                ("로저".to_owned(), QUEST_NPC),
+                ("에게 ".to_owned(), QUEST_DEFAULT),
+                ("달팽이".to_owned(), QUEST_MOB),
+                (" 5마리, ".to_owned(), QUEST_DEFAULT),
+                ("헤네시스".to_owned(), QUEST_MAP),
+                ("으로".to_owned(), QUEST_DEFAULT),
+            ]
+        );
+        // `#t`는 아이템 이름색(보라)이다.
+        let text = parse_inline_with("#t4000000#", QUEST_DEFAULT, &QuestNames, ColorScheme::Quest);
+        let InlinePiece::Text(span) = &text.lines[0][0] else {
+            panic!("text");
+        };
+        assert_eq!(span.text, "빨간 포션");
+        assert_eq!(span.color, QUEST_ITEM);
+    }
+
+    #[test]
+    fn gear_item_tag_keeps_default_color() {
+        // 장비·아이템 설명은 `ReplaceDescTags`가 이름만 넣는다(색 태그 없음).
+        let rich = parse_with("#t4000000#을 사용한다", Color::WHITE, &QuestNames);
+        assert_eq!(rich.plain_text(), "빨간 포션을 사용한다");
+        assert!(
+            rich.lines[0].iter().all(|span| span.color == Color::WHITE),
+            "장비 설명의 이름이 물들었다: {:?}",
+            rich.lines[0]
+        );
     }
 
     #[test]

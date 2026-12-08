@@ -1,6 +1,6 @@
 achievement 261x88 fnv1a64=c235a1bf8b8f2a3d
-quest_available 322x101 fnv1a64=ac6210527543ca15
-quest_progress 322x131 fnv1a64=1b84ea71b684e05d
+quest_available 322x101 fnv1a64=d9579e0130110cdd
+quest_progress 322x131 fnv1a64=057effba0668688d
 quest_completed 322x71 fnv1a64=00d4801a41e61f65
 map 322x116 fnv1a64=43dabdafbddc0289
 familiar 261x71 fnv1a64=b131686f0fd21b7d

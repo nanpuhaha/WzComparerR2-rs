@@ -454,8 +454,10 @@ pub fn quest_card_with(
         }
         if quest.check1_npc_id > 0 {
             let prefix = if demand.is_some() { "> " } else { "" };
+            // 원본은 `#$p{GetNpcName}#에게 가자`를 만든다 — NPC 이름만 청록으로 물들고
+            // `에게 가자`는 기본색으로 돌아온다.
             second.push(format!(
-                "{prefix}{}에게 가자",
+                "{prefix}#$p{}#에게 가자",
                 npc_name(linker, quest.check1_npc_id)
             ));
         }
