@@ -78,7 +78,7 @@ fn quest() -> Quest {
         "0",
         "#p9000000#에게 가서 #t2000000#을 받아라.\\n#o100100# 처치",
     ));
-    info.push(wcr_wz::WzNode::string("1", "#a1# 마리를 잡았다."));
+    info.push(wcr_wz::WzNode::string("1", "#a12341# 마리를 잡았다."));
     node.push(info);
     let mut check = wcr_wz::WzNode::directory("Check");
     let mut zero = wcr_wz::WzNode::directory("0");
@@ -166,7 +166,9 @@ fn renderer_cards() -> Vec<(&'static str, TooltipCard)> {
     ));
 
     let mut skin_node = wcr_wz::WzNode::directory("7");
-    skin_node.push(wcr_wz::WzNode::string("customType", "hangul"));
+    let mut no_custom = wcr_wz::WzNode::directory("NoCustom");
+    no_custom.push(wcr_wz::WzNode::string("customType", "hangul"));
+    skin_node.push(no_custom);
     let skin = DamageSkin::from_node(&skin_node).expect("skin");
     cards.push((
         "damageskin",

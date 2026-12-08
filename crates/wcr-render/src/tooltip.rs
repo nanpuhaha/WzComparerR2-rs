@@ -429,6 +429,27 @@ fn inner_width(width: u32) -> f32 {
     width.saturating_sub(PADDING_X * 2).max(1) as f32
 }
 
+/// px 길이(음수·비유한 값이 섮여도 랩어라운드 없이 픽셀 정수로).
+fn px(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// 픽셀 좌표(비유한·범위 밖 값은 0 또는 최대값으로).
+fn px_of_f32(value: f32) -> i32 {
+    if !value.is_finite() {
+        return 0;
+    }
+    value.clamp(0.0, i32::MAX as f32) as i32
+}
+
+/// 글자 앞진폭을 다음 글자 위치로 쓰는 값 — 음수·비유한 값은 움직이지 않는다(원본은 항상 전진).
+fn advance_px(advance: f32) -> i32 {
+    if !advance.is_finite() || advance <= 0.0 {
+        return 0;
+    }
+    px_of_f32(advance.ceil())
+}
+
 /// 한 블록의 줄 목록(색 유지). 원본처럼 폭을 넘으면 낱말 단위로 접는다.
 fn block_lines(
     block: &CardBlock,
@@ -688,13 +709,21 @@ fn paint_block(
             let size = options.font_size;
             let line_h = effective_line_height(glyphs, size);
             let glyph_h = glyphs.line_height(size);
-            let v_pad = if glyph_h.is_finite() {
-                ((line_h as f32 - glyph_h) / 2.0).round().max(0.0) as i32
-            } else {
-                0
-            };
             let mut line_top = y;
             for line in &layout.lines {
+                // 원본 `DrawString`는 인라인 그림에 `ImageVerticalAlignment.Center`를 쓴다 —
+                // 그림이 줄을 늘렸으면 그 줄의 글자도 세로 가운데에 놓는다.
+                let line_height = px(line.height);
+                let glyph_height = if glyph_h.is_finite() {
+                    px_of_f32(glyph_h)
+                } else {
+                    px(line_h)
+                };
+                let v_pad = if line_height > glyph_height {
+                    (line_height.saturating_sub(glyph_height)) / 2
+                } else {
+                    0
+                };
                 let mut x = PADDING_X as i32;
                 for item in &line.items {
                     match item {
@@ -711,22 +740,21 @@ fn paint_block(
                                 size,
                                 *color,
                             );
-                            x = x.saturating_add(*advance as i32);
+                            x = x.saturating_add(advance_px(*advance));
                         }
                         InlineItem::Image {
                             image: icon,
                             width: draw_width,
                             height: draw_height,
                         } => {
-                            let top = line_top.saturating_add(
-                                ((line.height as i32) - (*draw_height as i32)).max(0) / 2,
-                            );
+                            let top = line_top
+                                .saturating_add(line_height.saturating_sub(px(*draw_height)) / 2);
                             blit_icon(image, icon, x, top, *draw_width, *draw_height);
-                            x = x.saturating_add(*draw_width as i32 + 2);
+                            x = x.saturating_add(px(*draw_width).saturating_add(2));
                         }
                     }
                 }
-                line_top = line_top.saturating_add(line.height as i32);
+                line_top = line_top.saturating_add(line_height);
             }
         }
     }
@@ -825,13 +853,17 @@ fn layout_inline(
                     let mut candidate = buffer.clone();
                     candidate.push(ch);
                     let advance = glyphs.measure(&candidate, size);
-                    if advance.is_finite() && x + advance > max && !buffer.is_empty() {
-                        let advance = glyphs.measure(&buffer, size);
-                        current.items.push(InlineItem::Text {
-                            text: std::mem::take(&mut buffer),
-                            color: *color,
-                            advance,
-                        });
+                    // 새 span의 첫 글자도 줄 끝에서 줄바꾸기한다(앞 span이 줄을 다 쳐운 경우
+                    // `buffer`가 비어 있다). 원본 `DrawString`도 그렇게 접는다.
+                    if advance.is_finite() && x + advance > max && (!buffer.is_empty() || x > 0.0) {
+                        if !buffer.is_empty() {
+                            let advance = glyphs.measure(&buffer, size);
+                            current.items.push(InlineItem::Text {
+                                text: std::mem::take(&mut buffer),
+                                color: *color,
+                                advance,
+                            });
+                        }
                         new_line(&mut lines, &mut current, &mut x);
                         // 줄 첫머리의 공백은 버린다(원본 `DrawString`도 그렇게 접는다).
                         if ch == ' ' {
@@ -883,7 +915,12 @@ fn layout_inline(
     InlineLayout { lines, height }
 }
 
-/// 인라인 그림의 그리기 크기(요청 상자 안, 원본 크기 이하, 카드 폭 이하).
+/// 인라인 그림의 그리기 크기(요청 상자 안, 원본 크기 이하, 카드 폭·높이 이하).
+///
+/// 높이에도 상한을 둔다. `#@id@`처럼 요청 높이가 0이면 원본 높이에 배율을 곱하는데,
+/// 세로로 긴 그림·큰 배율 입력이 수만 px 이미지를 만들면 안 된다(카드 픽셀 폭발).
+const MAX_INLINE_IMAGE_HEIGHT: u32 = 240;
+
 fn inline_image_size(
     image: &wcr_core::chara::tooltip::IconImage,
     requested_width: u32,
@@ -904,8 +941,9 @@ fn inline_image_size(
         requested_height
     };
     let limit_w = box_w.min(max_width.max(1.0) as u32).max(1);
+    let limit_h = box_h.clamp(1, MAX_INLINE_IMAGE_HEIGHT);
     let factor = (limit_w as f64 / natural_w as f64)
-        .min(box_h as f64 / natural_h as f64)
+        .min(limit_h as f64 / natural_h as f64)
         .min(1.0);
     (
         ((natural_w as f64 * factor) as u32).max(1),
@@ -1453,6 +1491,108 @@ mod tests {
         });
         let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
         assert_eq!(image.height, 9 + 2 * 15 + 9);
+    }
+
+    /// 앞 span이 줄을 다 채운 뒤 새 span이 시작해도 첫 글자가 줄바꾸기된다(오른쪽 여백 침범 금지).
+    #[test]
+    fn inline_new_span_wraps_at_the_right_edge() {
+        use wcr_core::chara::tooltip::TooltipSpan;
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::InlineLine {
+            spans: vec![
+                TooltipSpan::text("a".repeat(35), wcr_core::tooltip::Color::WHITE),
+                TooltipSpan::text("Z", wcr_core::tooltip::Color::rgb(255, 0, 0)),
+            ],
+        });
+        let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        assert_eq!(image.height, 9 + 2 * 15 + 9, "줄을 바꾸지 않았다");
+        let mut stray = 0;
+        for y in 0..image.height {
+            for x in (image.width.saturating_sub(13))..image.width {
+                if let Some([r, _, _, a]) = image.pixel(x, y)
+                    && a > 200
+                    && r > 200
+                {
+                    stray += 1;
+                }
+            }
+        }
+        assert_eq!(stray, 0, "오른쪽 여백으로 글자가 샜다");
+    }
+
+    /// 인라인 그림 높이에 상한이 있다 — 큰 배율·세로로 긴 그림이 수만 px 카드를 만들면 안 된다.
+    #[test]
+    fn inline_image_height_is_capped() {
+        use wcr_core::chara::tooltip::TooltipSpan;
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::InlineLine {
+            spans: vec![TooltipSpan::Image {
+                image: IconImage {
+                    width: 1,
+                    height: 500,
+                    scale: 100,
+                    rgba: [0, 255, 0, 255].repeat(500),
+                    alt: "세로로 긴 그림".to_owned(),
+                },
+                width: 0,
+                height: 0,
+            }],
+        });
+        let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        assert!(
+            image.height < 400,
+            "인라인 그림이 카드를 터뜨렸다: {}x{}",
+            image.width,
+            image.height
+        );
+        assert!(image.pixels.len() < 1_000_000, "{}", image.pixels.len());
+    }
+
+    /// 음수·비유한 앞진폭을 주는 글리프 원천에서도 캐럿이 왼쪽으로 후퇴하지 않는다.
+    #[test]
+    fn negative_advance_keeps_the_caret_moving_right() {
+        use std::cell::RefCell;
+
+        use wcr_core::chara::tooltip::TooltipSpan;
+
+        struct NegativeAdvance(RefCell<Vec<i32>>);
+
+        impl GlyphSource for NegativeAdvance {
+            fn measure(&self, _text: &str, _size: f32) -> f32 {
+                -10.0
+            }
+            fn line_height(&self, size: f32) -> f32 {
+                size
+            }
+            fn draw(
+                &self,
+                target: &mut Rgba8Image,
+                x: i32,
+                y: i32,
+                _text: &str,
+                _size: f32,
+                color: wcr_core::tooltip::Color,
+            ) {
+                self.0.borrow_mut().push(x);
+                target.fill_rect(x, y, 2, 2, color);
+            }
+        }
+
+        let glyphs = NegativeAdvance(RefCell::new(Vec::new()));
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::InlineLine {
+            spans: vec![
+                TooltipSpan::text("A", wcr_core::tooltip::Color::WHITE),
+                TooltipSpan::text("B", wcr_core::tooltip::Color::WHITE),
+            ],
+        });
+        let _ = paint_card(&card, &glyphs, &PaintOptions::default());
+        let draws = glyphs.0.borrow().clone();
+        assert_eq!(draws.len(), 2, "{draws:?}");
+        assert!(
+            draws[1] >= draws[0] && draws[0] >= 13,
+            "두 번째 span이 왼쪽으로 후퇴했다: {draws:?}"
+        );
     }
 
     #[test]
