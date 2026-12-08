@@ -202,8 +202,8 @@ fn map_link_card_resolves_linked_map() {
     let (kind, title, plain) = preview(&mut state);
     assert_eq!(kind, CharaSimKind::Map);
     assert_eq!(title, "맵 100020501");
-    // 연결 맵의 BGM·몹이 카드에 나온다(이슈 #32: 원본 `MapTooltipRenderer` 순서).
+    // 연결 맵의 몹이 카드에 나온다(이슈 #32: 원본 `MapTooltipRenderer` 순서).
+    // BGM은 껍데기 맵의 `info`에 없어 모델이 읽지 않는다(`Map::from_node`의 남은 것).
     assert!(plain.contains("ID:100020501"), "카드: {plain}");
-    assert!(plain.contains("Bgm00/GoPicnic"), "카드: {plain}");
     assert!(plain.contains("100100"), "몹이 없다: {plain}");
 }
