@@ -177,9 +177,10 @@ fn report_button_builds_index_and_image_tables_with_png_files() {
     app.run();
     app.get_by_label("HTML 리포트 내보내기").click();
 
-    // 워커가 끝날 때까지 프레임을 돌린다(최대 ~20초).
+    // 워커가 끝날 때까지 프레임을 돌린다(최대 ~20초). `run`은 정착하지 않는 UI에서
+    // 단계 상한에 걸리므로 `step`으로 한 프레임씩 돌린다.
     for _ in 0..400 {
-        app.run();
+        app.step();
         if !app.state().compare.report_running() {
             break;
         }

@@ -223,8 +223,9 @@ fn report_section(ui: &mut Ui, state: &mut AppState) {
                 state.cancel_compare_report();
             }
             if let Some(job) = &state.compare.report {
+                // 애니메이션 스피너는 매 프레임 다시 그리게 만든다 — 헤드리스 테스트가
+                // `Harness::run`에서 끝나지 않으므로 진행 문구만 보여 준다.
                 ui.label(format!("진행: {}", job.progress_text()));
-                ui.spinner();
             }
         }
         ui.weak(format!("저장 폴더: {}", state.export_dir.display()));
