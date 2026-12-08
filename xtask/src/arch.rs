@@ -70,6 +70,9 @@ const RULES: &[Rule] = &[
         krate: "wcr-render",
         at_root: false,
         allowed_deps: &[
+            // `wcr-wz`는 **개발 의존성**뿐이다(툴팁 렌더러 골든이 `WzNode` 픽스처를 만든다).
+            // 라이브러리 소스는 여전히 `wcr_wz`를 쓰지 않는다 — 아래 `forbidden_source`가 본다.
+            "wcr-wz",
             "wcr-core",
             "wgpu",
             "pollster",
