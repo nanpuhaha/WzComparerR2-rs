@@ -457,6 +457,7 @@ fn block_lines(
             options.font_size,
             max,
         ),
+        // 인라인 줄은 글자·그림을 섞어 배치하므로 [`layout_inline`]이 따로 계산한다.
         _ => Vec::new(),
     }
 }
@@ -511,6 +512,7 @@ fn block_height(
         // 그리기 루프도 유한해야 하므로 그릴 수 있는 별 수를 120개(8줄)로 묶는다.
         CardBlock::Stars { total, .. } => (*total).min(120).div_ceil(15).max(1).saturating_mul(18),
         CardBlock::Hero { .. } => HERO_HEIGHT,
+        CardBlock::InlineLine { spans } => layout_inline(spans, glyphs, options, width).height,
     }
 }
 
@@ -681,7 +683,234 @@ fn paint_block(
             }
             draw_req(image, req, 97, y.saturating_add(56), glyphs, options);
         }
+        CardBlock::InlineLine { spans } => {
+            let layout = layout_inline(spans, glyphs, options, width);
+            let size = options.font_size;
+            let line_h = effective_line_height(glyphs, size);
+            let glyph_h = glyphs.line_height(size);
+            let v_pad = if glyph_h.is_finite() {
+                ((line_h as f32 - glyph_h) / 2.0).round().max(0.0) as i32
+            } else {
+                0
+            };
+            let mut line_top = y;
+            for line in &layout.lines {
+                let mut x = PADDING_X as i32;
+                for item in &line.items {
+                    match item {
+                        InlineItem::Text {
+                            text,
+                            color,
+                            advance,
+                        } => {
+                            glyphs.draw(
+                                image,
+                                x,
+                                line_top.saturating_add(v_pad),
+                                text,
+                                size,
+                                *color,
+                            );
+                            x = x.saturating_add(*advance as i32);
+                        }
+                        InlineItem::Image {
+                            image: icon,
+                            width: draw_width,
+                            height: draw_height,
+                        } => {
+                            let top = line_top.saturating_add(
+                                ((line.height as i32) - (*draw_height as i32)).max(0) / 2,
+                            );
+                            blit_icon(image, icon, x, top, *draw_width, *draw_height);
+                            x = x.saturating_add(*draw_width as i32 + 2);
+                        }
+                    }
+                }
+                line_top = line_top.saturating_add(line.height as i32);
+            }
+        }
     }
+}
+
+/// 인라인 한 줄에 놓인 것.
+enum InlineItem {
+    /// 글자 조각과 그 앞진폭(px).
+    Text {
+        /// 글자.
+        text: String,
+        /// 색.
+        color: Color,
+        /// 앞진폭(px).
+        advance: f32,
+    },
+    /// 그림.
+    Image {
+        /// 그림.
+        image: wcr_core::chara::tooltip::IconImage,
+        /// 그릴 폭.
+        width: u32,
+        /// 그릴 높이.
+        height: u32,
+    },
+}
+
+/// 인라인 줄의 배치 결과.
+struct InlineLayout {
+    /// 시각적 줄들.
+    lines: Vec<InlineVisualLine>,
+    /// 전체 높이(px).
+    height: u32,
+}
+
+/// 인라인 한 줄.
+struct InlineVisualLine {
+    /// 놓인 것들.
+    items: Vec<InlineItem>,
+    /// 줄 높이(px).
+    height: u32,
+}
+
+/// 인라인 글자·그림을 폭에 맞춰 접는다(원본 `GearGraphics.DrawString`의 인라인 이미지 처리).
+///
+/// 글자는 **글자 단위**로 접고(한글·CJK), 그림은 쪼개지 않는다. 그림이 줄 높이보다 크면 그 줄이
+/// 높아진다(원본도 아이콘 32px만큼 줄이 늘어난다).
+fn layout_inline(
+    spans: &[wcr_core::chara::tooltip::TooltipSpan],
+    glyphs: &dyn GlyphSource,
+    options: &PaintOptions,
+    width: u32,
+) -> InlineLayout {
+    use wcr_core::chara::tooltip::TooltipSpan;
+
+    let max = inner_width(width);
+    let size = options.font_size;
+    let line_h = effective_line_height(glyphs, size);
+    let mut lines: Vec<InlineVisualLine> = Vec::new();
+    let mut current = InlineVisualLine {
+        items: Vec::new(),
+        height: line_h,
+    };
+    let mut x = 0.0_f32;
+
+    let new_line =
+        |lines: &mut Vec<InlineVisualLine>, current: &mut InlineVisualLine, x: &mut f32| {
+            lines.push(std::mem::replace(
+                current,
+                InlineVisualLine {
+                    items: Vec::new(),
+                    height: line_h,
+                },
+            ));
+            *x = 0.0;
+        };
+
+    for span in spans {
+        match span {
+            TooltipSpan::Text { text, color } => {
+                let mut buffer = String::new();
+                for ch in text.chars() {
+                    if ch == '\n' {
+                        if !buffer.is_empty() {
+                            let advance = glyphs.measure(&buffer, size);
+                            current.items.push(InlineItem::Text {
+                                text: std::mem::take(&mut buffer),
+                                color: *color,
+                                advance,
+                            });
+                            x += advance.max(0.0);
+                        }
+                        new_line(&mut lines, &mut current, &mut x);
+                        continue;
+                    }
+                    let mut candidate = buffer.clone();
+                    candidate.push(ch);
+                    let advance = glyphs.measure(&candidate, size);
+                    if advance.is_finite() && x + advance > max && !buffer.is_empty() {
+                        let advance = glyphs.measure(&buffer, size);
+                        current.items.push(InlineItem::Text {
+                            text: std::mem::take(&mut buffer),
+                            color: *color,
+                            advance,
+                        });
+                        new_line(&mut lines, &mut current, &mut x);
+                        // 줄 첫머리의 공백은 버린다(원본 `DrawString`도 그렇게 접는다).
+                        if ch == ' ' {
+                            continue;
+                        }
+                    }
+                    buffer.push(ch);
+                }
+                if !buffer.is_empty() {
+                    let advance = glyphs.measure(&buffer, size);
+                    current.items.push(InlineItem::Text {
+                        text: buffer,
+                        color: *color,
+                        advance,
+                    });
+                    x += advance.max(0.0);
+                }
+            }
+            TooltipSpan::Image {
+                image,
+                width: requested_width,
+                height: requested_height,
+            } => {
+                if image.is_empty() {
+                    continue;
+                }
+                let (draw_width, draw_height) =
+                    inline_image_size(image, *requested_width, *requested_height, max);
+                if draw_width == 0 || draw_height == 0 {
+                    continue;
+                }
+                if x > 0.0 && x + draw_width as f32 > max {
+                    new_line(&mut lines, &mut current, &mut x);
+                }
+                current.height = current.height.max(draw_height);
+                current.items.push(InlineItem::Image {
+                    image: image.clone(),
+                    width: draw_width,
+                    height: draw_height,
+                });
+                x += draw_width as f32 + 2.0;
+            }
+        }
+    }
+    lines.push(current);
+    let height = lines
+        .iter()
+        .fold(0_u32, |sum, line| sum.saturating_add(line.height));
+    InlineLayout { lines, height }
+}
+
+/// 인라인 그림의 그리기 크기(요청 상자 안, 원본 크기 이하, 카드 폭 이하).
+fn inline_image_size(
+    image: &wcr_core::chara::tooltip::IconImage,
+    requested_width: u32,
+    requested_height: u32,
+    max_width: f32,
+) -> (u32, u32) {
+    let scale = image.scale.max(1);
+    let natural_w = image.width.saturating_mul(scale).max(1);
+    let natural_h = image.height.saturating_mul(scale).max(1);
+    let box_w = if requested_width == 0 {
+        natural_w
+    } else {
+        requested_width
+    };
+    let box_h = if requested_height == 0 {
+        natural_h
+    } else {
+        requested_height
+    };
+    let limit_w = box_w.min(max_width.max(1.0) as u32).max(1);
+    let factor = (limit_w as f64 / natural_w as f64)
+        .min(box_h as f64 / natural_h as f64)
+        .min(1.0);
+    (
+        ((natural_w as f64 * factor) as u32).max(1),
+        ((natural_h as f64 * factor) as u32).max(1),
+    )
 }
 
 /// 초상 그림의 카드 폭 제한을 반영한 그리기 크기(1패스 높이와 2패스 그리기가 함께 쓴다).
@@ -1167,6 +1396,63 @@ mod tests {
         // 위 여백 9 + Hero 시작. 아이콘은 Hero의 (13, +8)에 놓인다.
         let pixel = image.pixel(13, 9 + 8).expect("pixel");
         assert!(pixel[0] > 200 && pixel[1] < 60, "아이콘 빨강: {pixel:?}");
+    }
+
+    /// 인라인 줄은 글자와 그림을 섞어 그리고, 그림이 큰 줄은 줄 높이가 늘어난다.
+    #[test]
+    fn inline_line_paints_text_and_images_together() {
+        use wcr_core::chara::tooltip::TooltipSpan;
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::InlineLine {
+            spans: vec![
+                TooltipSpan::text("아이콘", wcr_core::tooltip::Color::WHITE),
+                TooltipSpan::Image {
+                    image: IconImage {
+                        width: 20,
+                        height: 20,
+                        scale: 1,
+                        rgba: [0, 255, 0, 255].repeat(400),
+                        alt: "초록 네모".to_owned(),
+                    },
+                    width: 32,
+                    height: 32,
+                },
+                TooltipSpan::text("뒤 글자", wcr_core::tooltip::Color::WHITE),
+            ],
+        });
+        let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        // 20px 그림이 든 줄은 15px보다 높다(위 9 + 20 + 아래 9).
+        assert_eq!(image.height, 38, "그림만큼 줄이 늘어나지 않았다");
+        // 그림은 줄 첫머리 글자(6글자×6.6≈39.6px) 뒤, 세로 가운데에 놓인다.
+        let mut green = 0;
+        for y in 0..image.height {
+            for x in 0..image.width {
+                if let Some([r, g, b, a]) = image.pixel(x, y)
+                    && a > 200
+                    && g > 200
+                    && r < 60
+                    && b < 60
+                {
+                    green += 1;
+                }
+            }
+        }
+        assert_eq!(green, 20 * 20, "20×20 초록 그림이 그려져야 한다: {green}");
+    }
+
+    /// 인라인 글자도 카드 폭을 넘으면 접힌다.
+    #[test]
+    fn inline_line_wraps_long_text() {
+        use wcr_core::chara::tooltip::TooltipSpan;
+        let mut card = TooltipCard::new();
+        card.blocks.push(CardBlock::InlineLine {
+            spans: vec![TooltipSpan::text(
+                "가".repeat(40),
+                wcr_core::tooltip::Color::WHITE,
+            )],
+        });
+        let image = paint_card(&card, &StubGlyphSource, &PaintOptions::default());
+        assert_eq!(image.height, 9 + 2 * 15 + 9);
     }
 
     #[test]

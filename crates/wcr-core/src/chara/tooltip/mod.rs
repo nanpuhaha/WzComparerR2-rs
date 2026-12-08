@@ -19,6 +19,11 @@
 //!
 //! * 직업 아이콘 줄(`DrawJobReq`)은 문구 한 줄로 대신한다(아래 [`CardBlock::Job`]).
 //!
+//! 이슈 #32: 원본 렌더러 23종을 모두 옮겼다 — 장비·아이템·스킬·몹·NPC·세트(기존)와
+//! [`models`]의 퀘스트·업적·맵·패밀리어·데미지 스킨·캐시 패키지·레시피·리액터·모프·도움말·
+//! 월드 아카이브. 인라인 이미지(`#@id/w/h@`)는 [`CardBlock::InlineLine`]으로 글자 사이에 그대로
+//! 남고, `wcr-render`가 [`IconImage`]를 끼워 그린다.
+//!
 //! Slice 2: 교환 제한 요약 줄([`Gear::attribute_strings`]), 잠재/에디셔널 잠재, 플레임(추가 속성),
 //! 스크롤 `+n` 이름, 별 채움 수, 그리고 스킬·몹·NPC·세트 카드([`others`]).
 //! 마크업은 [`crate::summary`]/[`crate::text::markup`]이 색 조각으로 풀고, 카드는
@@ -32,15 +37,22 @@ use crate::chara::item_prop::ItemPropType;
 use crate::chara::potential::Potential;
 use crate::chara::text;
 use crate::string_linker::StringLinker;
-use crate::text::markup::{RichText, parse as parse_markup};
+use crate::text::markup::{
+    ColorScheme as MarkupColorScheme, InlinePiece, InlineText, NameResolver, RichText,
+    parse as parse_markup, parse_inline_with,
+};
 use crate::tooltip::Color;
 
 pub mod models;
 pub mod others;
 
 pub use models::{
-    achievement_card, cashpackage_card, damageskin_card, exclusive_equip_card, familiar_card,
-    map_card, morph_card, quest_card, reactor_card, recipe_card,
+    AchievementSources, CashPackageIcons, CashPackageSources, DamageSkinSources, FamiliarSources,
+    LinkerNames, MapSources, QuestNames, QuestSources, QuestState, WorldArchiveLines,
+    achievement_card, achievement_card_with, cashpackage_card, cashpackage_card_with,
+    damageskin_card, damageskin_card_with, exclusive_equip_card, familiar_card, familiar_card_with,
+    help_card, map_card, map_card_with, morph_card, morph_card_with, quest_card, quest_card_with,
+    reactor_card, reactor_card_with, recipe_card, world_archive_card,
 };
 pub use others::{mob_card, npc_card, setitem_card, skill_card, skill_card_with_cross};
 
@@ -144,6 +156,38 @@ impl ReqStats {
     }
 }
 
+/// 인라인 한 칸 — 글자 또는 그림(원본 `TextBlock`의 조각).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TooltipSpan {
+    /// 글자.
+    Text {
+        /// 글자.
+        text: String,
+        /// 색.
+        color: Color,
+    },
+    /// 그림(퀘스트 보상 아이콘·`#@id/w/h@`).
+    Image {
+        /// 그림.
+        image: IconImage,
+        /// 요청된 폭(0이면 그림 크기).
+        width: u32,
+        /// 요청된 높이(0이면 그림 크기).
+        height: u32,
+    },
+}
+
+impl TooltipSpan {
+    /// 글자 조각.
+    #[must_use]
+    pub fn text(text: impl Into<String>, color: Color) -> Self {
+        Self::Text {
+            text: text.into(),
+            color,
+        }
+    }
+}
+
 /// 카드 블록.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CardBlock {
@@ -179,6 +223,11 @@ pub enum CardBlock {
         filled: u32,
         /// 전체 별.
         total: u32,
+    },
+    /// 글자와 그림이 섞인 줄(퀘스트 설명·보상).
+    InlineLine {
+        /// 조각 목록.
+        spans: Vec<TooltipSpan>,
     },
     /// 구분선(점선).
     Divider,
@@ -279,6 +328,15 @@ impl TooltipCard {
                 CardBlock::Stars { filled, total } => {
                     lines.push(format!("[별 {filled}/{total}]"));
                 }
+                CardBlock::InlineLine { spans } => lines.push(
+                    spans
+                        .iter()
+                        .map(|span| match span {
+                            TooltipSpan::Text { text, .. } => text.clone(),
+                            TooltipSpan::Image { image, .. } => format!("[그림: {}]", image.alt),
+                        })
+                        .collect(),
+                ),
                 CardBlock::Divider => lines.push("---".to_owned()),
                 CardBlock::Hero { icon, req } => {
                     let alt = icon.as_ref().map_or("없음", |icon| icon.alt.as_str());
@@ -388,6 +446,72 @@ pub fn push_rich(card: &mut TooltipCard, rich: &RichText) {
                 .collect(),
         });
     }
+}
+
+/// 인라인 이미지 표(원본 `ImageTable`).
+///
+/// `wcr-core`는 WZ 캔버스를 디코드하지 않는다 — 부르는 쪽(앱·테스트)이 이미 디코드한
+/// [`IconImage`]를 넘긴다. `#i<id>#`는 `item:<id>` 키로 묻는다.
+pub trait InlineImageLookup {
+    /// 키에 해당하는 그림.
+    fn image(&self, key: &str) -> Option<IconImage>;
+}
+
+/// 그림이 없는 표.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoImages;
+
+impl InlineImageLookup for NoImages {
+    fn image(&self, _key: &str) -> Option<IconImage> {
+        None
+    }
+}
+
+/// [`InlineText`]를 [`CardBlock::InlineLine`]으로 붙인다(그림은 표에서 찾는다).
+///
+/// 표에 없는 그림은 `alt`만 남기는 대신 **자리만** 남긴다(원본도 그린 것이 없다).
+pub fn push_inline(card: &mut TooltipCard, text: &InlineText, images: &dyn InlineImageLookup) {
+    for line in &text.lines {
+        let mut spans: Vec<TooltipSpan> = Vec::new();
+        for piece in line {
+            match piece {
+                InlinePiece::Text(span) => {
+                    if span.text.is_empty() {
+                        continue;
+                    }
+                    match spans.last_mut() {
+                        Some(TooltipSpan::Text { text, color }) if *color == span.color => {
+                            text.push_str(&span.text);
+                        }
+                        _ => spans.push(TooltipSpan::text(&span.text, span.color)),
+                    }
+                }
+                InlinePiece::Image(spec) => {
+                    let Some(image) = images.image(&spec.id) else {
+                        continue;
+                    };
+                    spans.push(TooltipSpan::Image {
+                        image,
+                        width: spec.width,
+                        height: spec.height,
+                    });
+                }
+            }
+        }
+        card.blocks.push(CardBlock::InlineLine { spans });
+    }
+}
+
+/// 퀘스트 문자열을 인라인 카드 줄로 붙인다(원본 `QuestTooltipRenderer.ReplaceQuestString` 경로).
+pub fn push_quest_text(
+    card: &mut TooltipCard,
+    text: &str,
+    default_color: Color,
+    names: &dyn NameResolver,
+    images: &dyn InlineImageLookup,
+) {
+    let inline = parse_inline_with(text, default_color, names, MarkupColorScheme::Quest);
+    push_inline(card, &inline, images);
 }
 
 /// 추가 속성(플레임) 문구 줄들.
@@ -510,10 +634,8 @@ pub fn gear_card_with_sources(
     {
         speed = 6;
     }
-    if !cash
-        && speed > 0
-        && let Some(label) = text::attack_speed_string(speed)
-    {
+    if !cash && speed > 0 {
+        let label = text::attack_speed_string(speed);
         let step = if (2..=9).contains(&speed) {
             format!(" ({}단계)", 10 - speed)
         } else {
@@ -681,18 +803,6 @@ fn estimate_width(text: &str) -> usize {
         .sum()
 }
 
-/// `#t<id>#`를 `StringLinker`로 푸는 해석기(장비 → 아이템 순서).
-struct LinkerNames<'a>(&'a StringLinker);
-
-impl crate::text::markup::NameResolver for LinkerNames<'_> {
-    fn item_name(&self, id: i32) -> Option<String> {
-        self.0
-            .item(id)
-            .map(|entry| entry.name.clone())
-            .or_else(|| self.0.eqp(id).map(|entry| entry.name.clone()))
-    }
-}
-
 /// 라벨 한 줄(원본 273~300).
 fn label_line(gear: &Gear) -> Option<(String, Color)> {
     if gear.value(GearPropType::RoyalSpecial) > 0 {
@@ -808,7 +918,7 @@ pub fn item_card_with_icon(
 
     if let Some(desc) = linker.item(item.id).and_then(|entry| entry.desc.clone()) {
         // 설명의 `#c`·`#t<id>#`·`\n`을 해석한다(원본 `ItemTooltipRender2.ReplaceDescTags`).
-        let names = LinkerNames(linker);
+        let names = models::LinkerNames(linker);
         let rich = crate::text::markup::parse_with(&desc, MUTED_COLOR, &names);
         for line in rich.lines.iter().take(6) {
             if !line.is_empty() {
