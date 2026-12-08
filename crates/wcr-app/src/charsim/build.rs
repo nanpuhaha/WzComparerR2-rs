@@ -410,26 +410,59 @@ pub(crate) fn build(
             ))
         }
         CharaSimKind::Reactor => {
+            // 원본 `Reactor.InnerCreateFromNode`은 `info/link`가 있으면 `Reactor/{linkID}.img`를
+            // 찾아 그 내용을 자기 것으로 쓴다(썸네일·클립 수·이름까지).
+            let mut link_bag = wcr_core::chara::NodeBag::new();
+            let link = {
+                let image = document.open_image_for(path)?;
+                let root = model_root(image, &model_path)?;
+                root.find("info")
+                    .and_then(|info| info.find("link"))
+                    .and_then(wcr_core::chara::value::read_int_ex)
+            };
+            if let Some(link) = link
+                && link != id
+                && (0..=99_999_999).contains(&link)
+            {
+                // 모델이 묻는 두 이름(0패딩·그대로) 중 있는 것을 넣는다.
+                for name in [format!("{link:07}.img"), format!("{link}.img")] {
+                    let found = find_image_node(document.root(), &NodePath::root(), &name, 3);
+                    if let Some(found) = found
+                        && let Ok(linked) = document.open_image_by_path(&found.name_path())
+                    {
+                        link_bag.insert_image(format!("Reactor/{name}"), linked);
+                        break;
+                    }
+                }
+            }
             let reactor = {
                 let image = document.open_image_for(path)?;
                 let root = model_root(image, &model_path)?;
-                wcr_core::chara::Reactor::from_node(root)
+                wcr_core::chara::Reactor::from_node_with(root, &link_bag)
                     .ok_or_else(|| format!("{id}: 리액터 모델을 읽지 못했다"))?
             };
             let title = reactor
                 .name
                 .clone()
                 .unwrap_or_else(|| format!("리액터 {id}"));
-            // 첫 클립의 첫 프레임이 원본 `Reactor.Thumbnail`이다.
+            // 썸네일은 첫 클립 중 `1×1` 플레이스홀더가 **아닌** 무대의 첫 프레임이다
+            // (원본 `Reactor.InnerCreateFromNode`의 `Thumbnail`).
             let thumbnail = {
                 let image = document.open_image_for(path)?;
                 let root = model_root(image, &model_path)?;
                 let mut keys = Vec::new();
                 let mut index = 0;
-                while root.find(&index.to_string()).is_some() {
-                    keys.push(format!("{index}/0"));
+                while let Some(clip) = root.find(&index.to_string()) {
+                    if let Some(frame) = clip.find("0")
+                        && let WzValue::Canvas(canvas) = &frame.value
+                        && (canvas.width > 1 || canvas.height > 1)
+                    {
+                        keys.push(format!("{index}/0"));
+                        break;
+                    }
                     index += 1;
                 }
+                // 그림을 하나도 못 찾으면 원본처럼 그림 없이 둔다.
                 let borrowed: Vec<&str> = keys.iter().map(String::as_str).collect();
                 charsim.icon_at(document_path, root, image, &borrowed)
             };
@@ -492,8 +525,12 @@ pub(crate) fn build(
             let cover = {
                 let image = document.open_image_for(path)?;
                 let root = model_root(image, &model_path)?;
-                charsim.icon_at(document_path, root, image, &["portrait", "stand/0"])
+                // 원본은 `stand/0`으로 먼저 잡고 `info/portrait`가 있으면 그것으로 덮는다.
+                charsim.icon_at(document_path, root, image, &["stand/0", "info/portrait"])
             };
+            // 등급(`FamiliarTier`)은 원본에서 **패밀리어 아이템의** `Grade`다
+            // (`ItemTooltipRender2`가 `item.Grade`를 넘긴다). 노드 자체를 열 때는 아이템이 없어
+            // 등급을 알 수 없으므로 0(보석 없음)이 원본과 같다.
             let sources = wcr_core::chara::tooltip::FamiliarSources { cover, tier: 0 };
             Ok((
                 wcr_core::chara::tooltip::familiar_card_with(&familiar, &charsim.linker, &sources),
