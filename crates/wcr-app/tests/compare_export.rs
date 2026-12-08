@@ -199,6 +199,58 @@ fn pixel_mode_follows_outlinks_instead_of_reporting_a_false_change() {
     }
 }
 
+/// 실제 배포본처럼 아이콘이 옆 `_Canvas` 세트로 떨어진 경우, 리포트가 **실제 아이콘**을 `(link)`로
+/// 보여 줘야 한다(원본 `PluginManager.FindWz` — `_outlink`는 DATA 루트 기준이다).
+#[test]
+fn report_resolves_outlinks_from_the_sibling_canvas_set() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    use wcr_app::compare::{DocumentReport, ImageCache};
+    use wcr_core::compare::report::ReportContent;
+    use wcr_core::compare::tree::{NodeValue, Side};
+
+    let dir = TempDir::new("canvas-set");
+    // DATA 모양: `String/String.wz`(루트 표식) + `Character/Cap/Cap.wz` + `Character/Cap/_Canvas/_Canvas.wz`
+    let data = dir.dir.join("DATA");
+    std::fs::create_dir_all(data.join("String")).expect("String");
+    std::fs::create_dir_all(data.join("Character/Cap/_Canvas")).expect("Cap");
+    std::fs::write(data.join("String/String.wz"), b"x").expect("String.wz");
+    std::fs::write(
+        data.join("Character/Cap/Cap.wz"),
+        testkit::sample_gear_wz_bytes(),
+    )
+    .expect("Cap.wz");
+    std::fs::write(
+        data.join("Character/Cap/_Canvas/_Canvas.wz"),
+        testkit::sample_canvas_wz_bytes(),
+    )
+    .expect("_Canvas.wz");
+
+    let document = wcr_app::Document::open(&data.join("Character/Cap/Cap.wz")).expect("문서 열기");
+    let mut content = DocumentReport {
+        new_document: &document,
+        old_document: &document,
+        settings: wcr_app::CompareSettings::default(),
+        cache: ImageCache::default(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        progress: Arc::new(AtomicUsize::new(0)),
+    };
+    let linked = content.linked_value(Some("01002002.img"), Side::New, "info/iconRaw");
+    let (url, value, png) = linked.expect("_outlink를 옆 _Canvas 세트에서 해석해야 한다");
+    assert_eq!(url, "Character/Cap/_Canvas/01002002.img/info/iconRaw");
+    let NodeValue::Canvas(canvas) = value else {
+        panic!("캔버스가 아니다: {value:?}");
+    };
+    assert_eq!(
+        (canvas.width, canvas.height),
+        (2, 2),
+        "1×1 자리표시자가 아니라 실제 아이콘"
+    );
+    let png = png.expect("리포트용 아이콘 PNG");
+    assert_eq!(&png[..8], &wcr_core::export::PNG_SIGNATURE);
+}
+
 #[test]
 fn report_button_builds_index_and_image_tables_with_png_files() {
     let (dir, new_path, old_path) = pair();

@@ -311,6 +311,8 @@ pub fn resolve_canvas_link(
 #[derive(Debug, Default)]
 pub struct ImageCache {
     entries: std::cell::RefCell<Vec<CachedImage>>,
+    /// 문서 밖 `_Canvas` 세트(`_outlink`) 해석기 — 실제 배포본은 아이콘이 모두 거기 있다.
+    outlinks: std::cell::RefCell<crate::charsim::resources::LinkedCanvasCache>,
 }
 
 impl ImageCache {
@@ -330,8 +332,35 @@ impl ImageCache {
     }
 
     /// 캐시를 비운다(이미지 하나를 마칠 때마다 메모리를 돌려준다).
+    ///
+    /// `_Canvas` 세트(`_outlink`)는 열어 두는 편이 훨씬 싸므로 여기서 비우지 않는다.
     pub fn clear(&self) {
         self.entries.borrow_mut().clear();
+    }
+
+    /// 문서 **밖** 옆 `_Canvas` 세트에서 `_outlink`를 푼다.
+    ///
+    /// 실제 배포본은 장비·아이템 아이콘을 `Set/분류/_Canvas/_Canvas.wz`로 떼어 두고 원래 자리에는
+    /// 1×1 자리표시자와 `_outlink`만 둔다. 문서 안 경로로 못 찾으면 DATA 루트 기준으로 연다.
+    fn outlink_canvas(
+        &self,
+        document: &Document,
+        url: &str,
+        pixels: bool,
+    ) -> Option<(CanvasValue, Option<Vec<u8>>)> {
+        let (image, canvas) = self.outlinks.borrow_mut().canvas(document.path(), url)?;
+        let bytes = if pixels {
+            image.canvas_pixels(&canvas).ok()
+        } else {
+            None
+        };
+        Some((CanvasValue::from_canvas(&canvas), bytes))
+    }
+
+    /// 문서 밖 `_Canvas` 세트의 `_outlink` 캔버스를 PNG로 인코드한다(리포트 `(link)` 그림).
+    fn outlink_png(&self, document: &Document, url: &str) -> Option<Vec<u8>> {
+        let (image, canvas) = self.outlinks.borrow_mut().canvas(document.path(), url)?;
+        canvas_png(&image, &canvas)
     }
 }
 
@@ -340,7 +369,7 @@ impl ImageCache {
 pub struct DocumentResolver<'a> {
     /// 링크를 풀 문서.
     pub document: &'a Document,
-    /// 이미지 캐시.
+    /// 이미지 캐시(문서 밖 `_Canvas` 세트의 `_outlink` 해석기도 여기에 있다).
     pub cache: &'a ImageCache,
     /// 문서 쪽.
     pub side: Side,
@@ -348,6 +377,24 @@ pub struct DocumentResolver<'a> {
 
 impl LinkResolver for DocumentResolver<'_> {
     fn outlink_canvas(&self, url: &str, pixels: bool) -> Option<(CanvasValue, Option<Vec<u8>>)> {
+        // 1) 문서 안 루트 기준 경로(폴더 레이아웃을 그대로 연 경우·합성 픽스처).
+        if let Some(canvas) = self.document_canvas(url, pixels) {
+            return Some(canvas);
+        }
+        // 2) 실제 배포본: 아이콘이 `Set/분류/_Canvas/_Canvas.wz`로 분리되어 있다
+        //    (예: `Character/Cap/_Canvas/01000000.img/info/icon`). DATA 루트 기준으로 옆 세트를 연다.
+        self.cache.outlink_canvas(self.document, url, pixels)
+    }
+}
+
+impl DocumentResolver<'_> {
+    /// 문서 안 루트 기준 경로로 푼 `_outlink`(메타데이터 + 요청 시 픽셀).
+    ///
+    /// 픽셀 모드에서는 링크 **대상**의 픽셀까지 읽어야 한다. 여기서 `None`을 돌려주면 엔진이
+    /// `픽셀을 읽지 못했다` 오류로 그 노드를 `Changed`로 낸다(원본은 `CompareData(newPng, …)`로
+    /// 링크된 그림의 픽셀을 직접 비교한다). 링크가 그림으로 바뀌었거나 두 링크의 대상만 다를 때
+    /// 같은 그림이 차이가 된다.
+    fn document_canvas(&self, url: &str, pixels: bool) -> Option<(CanvasValue, Option<Vec<u8>>)> {
         let (image_path, inner) = split_image_path(url)?;
         let image = self.cache.get(self.document, self.side, &image_path)?;
         let node = if inner.is_empty() {
@@ -358,10 +405,6 @@ impl LinkResolver for DocumentResolver<'_> {
         let WzValue::Canvas(canvas) = &node.value else {
             return None;
         };
-        // 픽셀 모드에서는 링크 **대상**의 픽셀까지 읽어야 한다. 여기서 `None`을 돌려주면 엔진이
-        // `픽셀을 읽지 못했다` 오류로 그 노드를 `Changed`로 낸다(원본은 `CompareData(newPng, …)`로
-        // 링크된 그림의 픽셀을 직접 비교한다). 링크가 그림으로 바뀌었거나 두 링크의 대상만 다를 때
-        // 같은 그림이 차이가 된다.
         let bytes = if pixels {
             image.canvas_pixels(canvas).ok()
         } else {
@@ -459,7 +502,7 @@ pub struct DocumentReport<'a> {
     pub old_document: &'a Document,
     /// 엔진·리포트 설정.
     pub settings: CompareSettings,
-    /// 이미지 캐시.
+    /// 이미지 캐시(문서 밖 `_Canvas` 세트의 `_outlink` 해석기도 여기에 있다).
     pub cache: ImageCache,
     /// 취소 플래그(워커와 공유).
     pub cancel: Arc<AtomicBool>,
@@ -572,7 +615,9 @@ impl ReportContent for DocumentReport<'_> {
         let node = opened.root.find_path(path)?;
         let link = resolve_canvas_link(&opened, node, Some(&self.resolver(side)), false).ok()??;
         let png = if self.settings.report_png {
+            // 문서 안 그림이면 그대로, 문서 밖 `_Canvas` 세트면 캐시로 한 번 더 찾는다.
             linked_canvas_png(&opened, &link, &self.resolver(side))
+                .or_else(|| self.cache.outlink_png(self.document(side), &link.url))
         } else {
             None
         };

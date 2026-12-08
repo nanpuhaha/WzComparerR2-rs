@@ -5,16 +5,24 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use wcr_core::chara::Potential;
 use wcr_core::chara::tooltip::IconImage;
 use wcr_render::tooltip::Rgba8Image;
-use wcr_wz::{LoadOptions, WzImage, WzNode, WzPackage, WzValue};
+use wcr_wz::{LoadOptions, WzCanvas, WzImage, WzNode, WzPackage, WzValue};
 
 use super::find_data_root;
 
 /// `_Canvas` 패키지 캐시 상한(메모리 상한 보호).
 const MAX_CANVAS_PACKAGES: usize = 16;
+/// 열어 둔 `_Canvas` 이미지와 그 안 캔버스.
+type ResolvedCanvas = Option<(Rc<WzImage>, WzCanvas)>;
+
+/// `_Canvas` 이미지 캐시 상한 — 열어 둔 그림을 노드마다 다시 파싱하지 않게 한다.
+const MAX_CANVAS_IMAGES: usize = 64;
+/// 푼 outlink 캐시 상한(같은 URL을 값·PNG로 두 번 묻는 것을 한 번으로 줄인다).
+const MAX_RESOLVED_OUTLINKS: usize = 8192;
 
 /// `_outlink` 아이콘 해석기 — 배포 세트의 `_Canvas`에서 실제 픽셀을 읽는다.
 ///
@@ -23,11 +31,23 @@ const MAX_CANVAS_PACKAGES: usize = 16;
 /// 1×1을 그대로 그리면 카드에 아이콘이 없는 것과 같다. 여기서는 outlink 경로의 `Set/분류`와
 /// `_Canvas/` 뒤쪽을 나눠 **DATA 루트 기준** `Set/분류/_Canvas/_Canvas.wz`를 연다.
 #[derive(Debug, Default)]
-pub(super) struct LinkedCanvasCache {
+pub(crate) struct LinkedCanvasCache {
     /// 연 `_Canvas` 패키지 경로 → 패키지(열기 실패는 `None`).
     packages: BTreeMap<PathBuf, Option<WzPackage>>,
     /// FIFO 축출 순서.
     order: VecDeque<PathBuf>,
+    /// 연 이미지 `(패키지 경로, 이미지 이름)` → 이미지(열기 실패는 `None`).
+    ///
+    /// 비교·리포트는 노드마다 `_outlink`를 풀므로, 여기서 캐시하지 않으면 이미지 하나를
+    /// 수천 번 다시 파싱하게 된다.
+    images: BTreeMap<(PathBuf, String), Option<Rc<WzImage>>>,
+    /// 이미지 FIFO 축출 순서.
+    image_order: VecDeque<(PathBuf, String)>,
+    /// 푼 outlink `(문서 경로, outlink)` → (이미지, 캔버스). 리포트·비교는 같은 URL을 노드마다
+    /// 되묻으므로(값 + PNG), 여기서 한 번 더 줄인다.
+    resolved: BTreeMap<(PathBuf, String), ResolvedCanvas>,
+    /// resolved FIFO 축출 순서.
+    resolved_order: VecDeque<(PathBuf, String)>,
     /// 마지막 해석 실패 이유(탭 진단용).
     pub(super) last_error: Option<String>,
 }
@@ -106,6 +126,114 @@ impl LinkedCanvasCache {
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
+        None
+    }
+}
+
+/// `_outlink`가 가리키는 캔버스 하나(연 이미지와 캔버스 값) — 비교 엔진(CMP-02)도 같은 규칙을 쓴다.
+///
+/// `icon`과 같은 후보(`Set/분류/_Canvas/_Canvas.wz` → 문서 옆 `_Canvas`)를 쓰되, 비교는
+/// 메타데이터(폭·높이·압축 길이)와 픽셀 원시 바이트가 필요해 캔버스 노드를 그대로 돌려준다.
+impl LinkedCanvasCache {
+    /// outlink를 해석해 (이미지, 캔버스 값)을 돌려준다.
+    pub(crate) fn canvas(
+        &mut self,
+        document_path: &Path,
+        outlink: &str,
+    ) -> Option<(Rc<WzImage>, WzCanvas)> {
+        let cache_key = (document_path.to_path_buf(), outlink.to_owned());
+        if let Some(cached) = self.resolved.get(&cache_key) {
+            return cached.clone();
+        }
+        let resolved = self.resolve_canvas(document_path, outlink);
+        while self.resolved.len() >= MAX_RESOLVED_OUTLINKS {
+            let Some(oldest) = self.resolved_order.pop_front() else {
+                break;
+            };
+            self.resolved.remove(&oldest);
+        }
+        self.resolved_order.push_back(cache_key.clone());
+        self.resolved.insert(cache_key, resolved.clone());
+        resolved
+    }
+
+    /// 실제 해석(캐시 없이).
+    fn resolve_canvas(
+        &mut self,
+        document_path: &Path,
+        outlink: &str,
+    ) -> Option<(Rc<WzImage>, WzCanvas)> {
+        const MARKER: &str = "/_Canvas/";
+        if outlink_is_unsafe(outlink) {
+            return None;
+        }
+        let position = outlink.find(MARKER)?;
+        let prefix = &outlink[..position];
+        let inner = &outlink[position + MARKER.len()..];
+        let mut parts = inner.split('/');
+        let image_name = parts.next()?;
+        let inner_path = parts.collect::<Vec<_>>().join("/");
+        if inner_path.is_empty() {
+            return None;
+        }
+
+        for package_path in canvas_package_candidates(document_path, prefix) {
+            if !package_path.is_file() {
+                continue;
+            }
+            if !self.packages.contains_key(&package_path) {
+                let opened = WzPackage::open_with(
+                    &package_path,
+                    LoadOptions {
+                        use_base_wz: true,
+                        auto_detect_ext_files: true,
+                        use_split_wz: true,
+                    },
+                )
+                .ok();
+                while self.packages.len() >= MAX_CANVAS_PACKAGES {
+                    let Some(oldest) = self.order.pop_front() else {
+                        break;
+                    };
+                    self.packages.remove(&oldest);
+                }
+                self.order.push_back(package_path.clone());
+                self.packages.insert(package_path.clone(), opened);
+            }
+            let Some(Some(package)) = self.packages.get(&package_path) else {
+                continue;
+            };
+            let key = (package_path.clone(), image_name.to_owned());
+            if !self.images.contains_key(&key) {
+                let opened = package
+                    .root
+                    .find(image_name)
+                    .and_then(|node| package.open_image(node).ok())
+                    .map(Rc::new);
+                while self.images.len() >= MAX_CANVAS_IMAGES {
+                    let Some(oldest) = self.image_order.pop_front() else {
+                        break;
+                    };
+                    self.images.remove(&oldest);
+                }
+                self.image_order.push_back(key.clone());
+                self.images.insert(key.clone(), opened);
+            }
+            let Some(Some(image)) = self.images.get(&key) else {
+                continue;
+            };
+            let canvas = image
+                .root
+                .find_path(&inner_path)
+                .and_then(|node| match &node.value {
+                    WzValue::Canvas(canvas) => Some(canvas.clone()),
+                    _ => None,
+                });
+            let Some(canvas) = canvas else {
+                continue;
+            };
+            return Some((Rc::clone(image), canvas));
+        }
         None
     }
 }
