@@ -126,6 +126,8 @@ pub struct AnimationState {
     pub show_origin: bool,
     /// 겹쳐 둔 오버레이.
     pub overlay: Option<Overlay>,
+    /// 오버레이 재생 시각(ms) — 겹친 계획은 기준 애니메이션보다 길 수 있어 따로 둔다.
+    overlay_time: u64,
     /// 오버레이 옵션(지연·이동·알파).
     pub overlay_options: OverlayOptions,
     /// 녹화 클립 옵션(구간·자르기·출력 크기).
@@ -164,6 +166,7 @@ impl Default for AnimationState {
             speed: 1.0,
             show_origin: false,
             overlay: None,
+            overlay_time: 0,
             overlay_options: OverlayOptions::default(),
             clip: AnimationClipOptions::default(),
             preferred_delay: 20,
@@ -192,6 +195,7 @@ impl AnimationState {
         self.frames = None;
         self.multi = None;
         self.overlay = None;
+        self.overlay_time = 0;
         self.error = None;
         self.preview = None;
         self.cache.clear();
@@ -345,8 +349,19 @@ impl AnimationState {
     }
 
     /// 현재 시각(ms).
+    ///
+    /// 오버레이가 있으면 **겹친 계획의 시각**이다 — 계획이 기준 애니메이션보다 길 수 있으므로
+    /// 기준 애니메이터의 시각을 그대로 쓰면 뒤쪽(기준이 끝난 뒤) 구간을 재생하지 못한다.
     #[must_use]
     pub fn time(&self) -> u64 {
+        if let Some(overlay) = self.overlay.as_ref() {
+            let total = overlay.merged.total_delay();
+            return if total == 0 {
+                0
+            } else {
+                self.overlay_time % total
+            };
+        }
         if self.multi.is_some() {
             return self.multi_animator.time();
         }
@@ -363,7 +378,14 @@ impl AnimationState {
         if elapsed == 0 {
             return;
         }
-        if self.multi.is_some() {
+        if let Some(overlay) = self.overlay.as_ref() {
+            let total = overlay.merged.total_delay();
+            self.overlay_time = if total == 0 {
+                0
+            } else {
+                self.overlay_time.saturating_add(elapsed) % total
+            };
+        } else if self.multi.is_some() {
             self.multi_animator.advance(elapsed);
         } else {
             self.animator.advance(elapsed);
@@ -374,12 +396,18 @@ impl AnimationState {
     pub fn restart(&mut self) {
         self.animator.reset();
         self.multi_animator.reset();
+        self.overlay_time = 0;
         self.preview = None;
     }
 
     /// 프레임 하나 앞/뒤로(일시정지 상태에서 쓴다).
     pub fn step(&mut self, direction: i32) {
-        if self.multi.is_some() {
+        if self.overlay.is_some() {
+            let merged = self.overlay.as_ref().map(|overlay| overlay.merged.clone());
+            if let Some(merged) = merged {
+                self.step_overlay(&merged, direction);
+            }
+        } else if self.multi.is_some() {
             self.multi_animator.step(direction);
         } else {
             self.animator.step(direction);
@@ -388,9 +416,50 @@ impl AnimationState {
         self.preview = None;
     }
 
+    /// 겹친 계획의 앞/뒤 칸 시작으로 이동한다.
+    fn step_overlay(&mut self, merged: &MergedAnimation, direction: i32) {
+        let total = merged.total_delay();
+        if total == 0 || merged.is_empty() {
+            return;
+        }
+        let time = self.overlay_time % total;
+        let mut start = 0_u64;
+        let mut current = 0_usize;
+        for (index, plan) in merged.frames().iter().enumerate() {
+            let end = start.saturating_add(u64::from(plan.delay));
+            if time < end {
+                current = index;
+                break;
+            }
+            start = end;
+            current = index;
+        }
+        let next_start = |index: usize| -> u64 {
+            merged
+                .frames()
+                .iter()
+                .take(index)
+                .map(|plan| u64::from(plan.delay))
+                .fold(0_u64, u64::saturating_add)
+                % total
+        };
+        let count = merged.len();
+        let target = if direction >= 0 {
+            (current + 1) % count
+        } else if time > next_start(current) {
+            current
+        } else {
+            (current + count - 1) % count
+        };
+        self.overlay_time = next_start(target);
+    }
+
     /// 시각을 옮긴다(슬라이더).
     pub fn seek(&mut self, time_ms: u64) {
-        if self.multi.is_some() {
+        if let Some(overlay) = self.overlay.as_ref() {
+            let total = overlay.merged.total_delay();
+            self.overlay_time = if total == 0 { 0 } else { time_ms % total };
+        } else if self.multi.is_some() {
             self.multi_animator.seek(time_ms);
         } else {
             self.animator.seek(time_ms);

@@ -208,6 +208,32 @@ fn overlay_merges_base_and_add_with_offset() {
     drop(fixture);
 }
 
+#[test]
+fn overlay_playback_reaches_the_tail_after_base_ends() {
+    // 겹친 계획이 기준 애니메이션보다 길 때(기준이 끝난 뒤에는 겹친 쪽만 보인다) —
+    // 시각을 기준 애니메이터에서 가져오면 그 구간을 재생하지 못하고 슬라이더도 되감겼다.
+    let (fixture, path) = Fixture::new();
+    let mut state = open_state(&path);
+    let base = find_row(&state, "base"); // 100 + 200 = 300ms
+    let add = find_row(&state, "add");
+    state.select(&base);
+    sync(&mut state, &base);
+    state.animation.overlay_options.delay_offset = 200;
+    let document = state.document.as_ref().expect("문서");
+    state
+        .animation
+        .attach_overlay(document, &add)
+        .expect("오버레이");
+    assert_eq!(state.animation.length(), 400, "200 + 200(겹친 쪽)");
+    state.animation.seek(350);
+    assert_eq!(state.animation.time(), 350, "뒤쪽 구간으로 이동");
+    state.animation.restart();
+    state.animation.playing = true;
+    state.animation.tick(0.35);
+    assert_eq!(state.animation.time(), 350, "재생으로도 뒤쪽에 도달");
+    drop(fixture);
+}
+
 /// GIF의 그래픽 제어 확장(0x21 0xF9) 수 = 프레임 수.
 fn gif_frame_count(bytes: &[u8]) -> usize {
     bytes
