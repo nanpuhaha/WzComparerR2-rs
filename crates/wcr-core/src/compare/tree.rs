@@ -403,6 +403,7 @@ pub fn diff<S: CompareSource>(source: &S, options: &CompareOptions) -> DiffResul
                 Side::New,
                 new_root,
                 "",
+                &[],
                 DifferenceKind::Added,
                 &mut result,
             );
@@ -414,6 +415,7 @@ pub fn diff<S: CompareSource>(source: &S, options: &CompareOptions) -> DiffResul
                 Side::Old,
                 old_root,
                 "",
+                &[],
                 DifferenceKind::Removed,
                 &mut result,
             );
@@ -429,9 +431,24 @@ pub fn diff<S: CompareSource>(source: &S, options: &CompareOptions) -> DiffResul
         &new_children,
         &old_children,
         "",
+        &[],
         &mut result,
     );
     result
+}
+
+/// 정렬된 자식 목록에서 이름별 발생 순번(0부터)을 만든다.
+fn occurrences<T>(sorted: &[&(String, T)]) -> Vec<usize> {
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    sorted
+        .iter()
+        .map(|(name, _)| {
+            let count = seen.entry(name.as_str()).or_insert(0);
+            let index = *count;
+            *count += 1;
+            index
+        })
+        .collect()
 }
 
 fn read_children<'s, S: CompareSource>(
@@ -466,6 +483,7 @@ fn compare_level<'s, S: CompareSource>(
     new_children: &[(String, S::Node<'s>)],
     old_children: &[(String, S::Node<'s>)],
     parent_path: &str,
+    parent_indices: &[usize],
     result: &mut DiffResult,
 ) {
     // 안정 정렬 — 같은 이름의 노드는 나타난 순서를 지킨다(중복 이름 짝짓기).
@@ -473,6 +491,14 @@ fn compare_level<'s, S: CompareSource>(
     let mut old_sorted: Vec<&(String, S::Node<'s>)> = old_children.iter().collect();
     new_sorted.sort_by(|a, b| natural_cmp(&a.0, &b.0));
     old_sorted.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+    // 같은 이름의 N번째 형제를 구분하는 순번(정렬 후에도 안정 정렬이라 나타난 순서 그대로다).
+    let new_occurrences = occurrences(&new_sorted);
+    let old_occurrences = occurrences(&old_sorted);
+    let addressed = |occurrence: usize| {
+        let mut indices = parent_indices.to_vec();
+        indices.push(occurrence);
+        indices
+    };
 
     let (mut l, mut r) = (0_usize, 0_usize);
     while l < new_sorted.len() || r < old_sorted.len() {
@@ -486,12 +512,14 @@ fn compare_level<'s, S: CompareSource>(
             Ordering::Less => {
                 let (name, node) = new_sorted[l];
                 let path = join(parent_path, name);
+                let indices = addressed(new_occurrences[l]);
                 walk_one_sided(
                     source,
                     options,
                     Side::New,
                     *node,
                     &path,
+                    &indices,
                     DifferenceKind::Added,
                     result,
                 );
@@ -500,12 +528,14 @@ fn compare_level<'s, S: CompareSource>(
             Ordering::Greater => {
                 let (name, node) = old_sorted[r];
                 let path = join(parent_path, name);
+                let indices = addressed(old_occurrences[r]);
                 walk_one_sided(
                     source,
                     options,
                     Side::Old,
                     *node,
                     &path,
+                    &indices,
                     DifferenceKind::Removed,
                     result,
                 );
@@ -516,7 +546,10 @@ fn compare_level<'s, S: CompareSource>(
                 let (_, old_node) = old_sorted[r];
                 let path = join(parent_path, name);
                 if !options.is_skipped(&path) {
-                    compare_pair(source, options, *new_node, *old_node, &path, result);
+                    let indices = addressed(new_occurrences[l]);
+                    compare_pair(
+                        source, options, *new_node, *old_node, &path, &indices, result,
+                    );
                 }
                 l += 1;
                 r += 1;
@@ -526,12 +559,16 @@ fn compare_level<'s, S: CompareSource>(
 }
 
 /// 한쪽에만 있는 노드(와 그 자식들)를 차이로 낸다.
+///
+/// 인자: 소스·옵션·쪽·노드·경로·중복 순번·종류·결과.
+#[allow(clippy::too_many_arguments)]
 fn walk_one_sided<'s, S: CompareSource>(
     source: &'s S,
     options: &CompareOptions,
     side: Side,
     node: S::Node<'s>,
     path: &str,
+    indices: &[usize],
     kind: DifferenceKind,
     result: &mut DiffResult,
 ) {
@@ -544,24 +581,43 @@ fn walk_one_sided<'s, S: CompareSource>(
         // 원본 `CompareChild`: `.wz` 파일 노드 안으로 들어가지 않는다. 노드 자체는 낸다.
         result
             .differences
-            .push(one_sided_difference(path, kind, &summary, &value));
+            .push(one_sided_difference(path, indices, kind, &summary, &value));
         return;
     }
     result
         .differences
-        .push(one_sided_difference(path, kind, &summary, &value));
+        .push(one_sided_difference(path, indices, kind, &summary, &value));
     if !value.is_directory() {
         return;
     }
     let children = read_children(source, side, node, result);
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (name, child) in children {
         let child_path = join(path, &name);
-        walk_one_sided(source, options, side, child, &child_path, kind, result);
+        let occurrence = {
+            let count = seen.entry(name.clone()).or_insert(0);
+            let index = *count;
+            *count += 1;
+            index
+        };
+        let mut child_indices = indices.to_vec();
+        child_indices.push(occurrence);
+        walk_one_sided(
+            source,
+            options,
+            side,
+            child,
+            &child_path,
+            &child_indices,
+            kind,
+            result,
+        );
     }
 }
 
 fn one_sided_difference(
     path: &str,
+    indices: &[usize],
     kind: DifferenceKind,
     summary: &str,
     value: &NodeValue,
@@ -574,6 +630,7 @@ fn one_sided_difference(
             old: None,
             new: Some(summary.to_owned()),
             image,
+            indices: indices.to_vec(),
         },
         _ => Difference {
             path: path.to_owned(),
@@ -581,6 +638,7 @@ fn one_sided_difference(
             old: Some(summary.to_owned()),
             new: None,
             image,
+            indices: indices.to_vec(),
         },
     }
 }
@@ -592,15 +650,14 @@ fn compare_pair<'s, S: CompareSource>(
     new_node: S::Node<'s>,
     old_node: S::Node<'s>,
     path: &str,
+    indices: &[usize],
     result: &mut DiffResult,
 ) {
     let new_value = source.value(Side::New, new_node);
     let old_value = source.value(Side::Old, old_node);
 
     match (
-        values_equal(
-            source, options, new_node, old_node, &new_value, &old_value, result,
-        ),
+        values_equal(source, options, new_node, old_node, &new_value, &old_value),
         &new_value,
     ) {
         (Ok(true), _) => {}
@@ -614,6 +671,7 @@ fn compare_pair<'s, S: CompareSource>(
                     new_value,
                     NodeValue::Image { .. } | NodeValue::MsImage { .. }
                 ),
+                indices: indices.to_vec(),
             });
         }
         (Err(error), _) => {
@@ -629,6 +687,7 @@ fn compare_pair<'s, S: CompareSource>(
                     new_value,
                     NodeValue::Image { .. } | NodeValue::MsImage { .. }
                 ),
+                indices: indices.to_vec(),
             });
         }
     }
@@ -638,7 +697,15 @@ fn compare_pair<'s, S: CompareSource>(
     }
     let new_children = read_children(source, Side::New, new_node, result);
     let old_children = read_children(source, Side::Old, old_node, result);
-    compare_level(source, options, &new_children, &old_children, path, result);
+    compare_level(
+        source,
+        options,
+        &new_children,
+        &old_children,
+        path,
+        indices,
+        result,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -649,7 +716,6 @@ fn values_equal<'s, S: CompareSource>(
     old_node: S::Node<'s>,
     new_value: &NodeValue,
     old_value: &NodeValue,
-    result: &mut DiffResult,
 ) -> Result<bool, String> {
     // PNG 링크 해석 — 1×1 자리표시자 대신 링크된 그림을 비교한다(원본 `TryGetLink`).
     if options.resolve_png_link && (is_link_candidate(new_value) || is_link_candidate(old_value)) {
@@ -660,26 +726,36 @@ fn values_equal<'s, S: CompareSource>(
                 if a.kind == b.kind && a.url == b.url {
                     return Ok(true);
                 }
-                return canvas_link_equal(a, b, options.png).inspect_err(|error| {
-                    result.errors.push(error.clone());
-                });
+                // 오류는 `compare_pair`가 한 번만 `errors`에 넣는다(`inspect_err`로 또 넣지 않는다).
+                return canvas_link_equal(a, b, options.png);
             }
             (Some(link), None) => {
                 if let NodeValue::Canvas(canvas) = old_value {
+                    // 픽셀 모드에서만 픽셀을 읽는다 — 크기·길이 비교에 압축 해제를 강제하지 않는다.
+                    let old_pixels = if matches!(options.png, PngComparison::Pixel) {
+                        source.canvas_pixels(Side::Old, old_node)?
+                    } else {
+                        None
+                    };
                     return canvas_equal(
                         &link.canvas,
                         link.pixels.as_deref(),
                         canvas,
-                        source.canvas_pixels(Side::Old, old_node)?.as_deref(),
+                        old_pixels.as_deref(),
                         options.png,
                     );
                 }
             }
             (None, Some(link)) => {
                 if let NodeValue::Canvas(canvas) = new_value {
+                    let new_pixels = if matches!(options.png, PngComparison::Pixel) {
+                        source.canvas_pixels(Side::New, new_node)?
+                    } else {
+                        None
+                    };
                     return canvas_equal(
                         canvas,
-                        source.canvas_pixels(Side::New, new_node)?.as_deref(),
+                        new_pixels.as_deref(),
                         &link.canvas,
                         link.pixels.as_deref(),
                         options.png,
@@ -1198,6 +1274,155 @@ mod tests {
                 .any(|difference| difference.path == "icon"
                     && difference.kind == DifferenceKind::Changed),
             "링크 그림이 다르면 캔버스가 변경이어야 한다: {:?}",
+            result.differences
+        );
+    }
+
+    /// M5 회귀용 — 링크가 걸린 쪽과 캔버스만 있는 쪽을 흔내는 소스.
+    struct CountingSource {
+        new_root: WzNode,
+        old_root: WzNode,
+        /// 픽셀 요청 획수.
+        calls: std::cell::Cell<usize>,
+        /// 각 링크의 URL(바뀌면 링크끼리 비교하게 된다).
+        url: (&'static str, &'static str),
+        /// 픽셀을 돌려줄지(`None`이면 픽셀 없음).
+        pixels: Option<Vec<u8>>,
+    }
+
+    impl CompareSource for CountingSource {
+        type Node<'a>
+            = &'a WzNode
+        where
+            Self: 'a;
+
+        fn root(&self, side: Side) -> Option<&WzNode> {
+            Some(match side {
+                Side::New => &self.new_root,
+                Side::Old => &self.old_root,
+            })
+        }
+
+        fn children<'a>(
+            &'a self,
+            _side: Side,
+            node: &'a WzNode,
+        ) -> Result<Vec<&'a WzNode>, String> {
+            Ok(node.children.iter().collect())
+        }
+
+        fn name<'a>(&'a self, _side: Side, node: &'a WzNode) -> &'a str {
+            &node.name
+        }
+
+        fn value<'a>(&'a self, _side: Side, node: &'a WzNode) -> NodeValue {
+            NodeValue::from_wz(&node.value)
+        }
+
+        fn canvas_pixels<'a>(
+            &'a self,
+            _side: Side,
+            _node: &'a WzNode,
+        ) -> Result<Option<Vec<u8>>, String> {
+            self.calls.set(self.calls.get() + 1);
+            Ok(self.pixels.clone())
+        }
+
+        fn canvas_link<'a>(
+            &'a self,
+            side: Side,
+            node: &'a WzNode,
+        ) -> Result<Option<CanvasLink>, String> {
+            if node.find("_inlink").is_none() {
+                return Ok(None);
+            }
+            Ok(Some(CanvasLink {
+                kind: LinkKind::Inlink,
+                url: match side {
+                    Side::New => self.url.0.to_owned(),
+                    Side::Old => self.url.1.to_owned(),
+                },
+                canvas: CanvasValue {
+                    width: 8,
+                    height: 8,
+                    format: 2,
+                    scale: 0,
+                    pages: 1,
+                    data_length: 64,
+                },
+                pixels: None,
+            }))
+        }
+    }
+
+    fn link_node() -> WzNode {
+        let mut node = WzNode::new("icon", WzValue::Canvas(placeholder()));
+        node.push(WzNode::string("_inlink", "real"));
+        node
+    }
+
+    fn canvas_node_8x8() -> WzNode {
+        let mut canvas = placeholder();
+        canvas.width = 8;
+        canvas.height = 8;
+        canvas.pages = 1;
+        canvas.data_length = 64;
+        WzNode::new("icon", WzValue::Canvas(canvas))
+    }
+
+    #[test]
+    fn size_modes_do_not_read_pixels_for_links_and_do_not_double_report_errors() {
+        let source = CountingSource {
+            new_root: tree("root", vec![link_node()]),
+            old_root: tree("root", vec![canvas_node_8x8()]),
+            calls: std::cell::Cell::new(0),
+            url: ("real", "real"),
+            pixels: None,
+        };
+        // 크기·길이 모드에서는 링크된 그림의 픽셀을 읽지 않는다(같은 크기·길이면 차이 없음).
+        for mode in [PngComparison::SizeOnly, PngComparison::SizeAndDataLength] {
+            let result = super::diff(
+                &source,
+                &CompareOptions {
+                    png: mode,
+                    ..CompareOptions::new()
+                },
+            );
+            assert_eq!(source.calls.get(), 0, "{mode:?}에서 canvas_pixels를 불렀다");
+            // 링크 여부가 다른 것은 원본처럼 차이로 내지 않는다(`icon/_inlink` 자식만 추가로 난다).
+            assert!(
+                result
+                    .differences
+                    .iter()
+                    .all(|difference| difference.path == "icon/_inlink"),
+                "{mode:?}: {:?}",
+                result.differences
+            );
+            assert!(result.errors.is_empty(), "{mode:?}: {:?}", result.errors);
+        }
+
+        // 두 링크의 대상이 다르고 픽셀을 읽지 못하면 오류는 **한 번만** 기록한다.
+        let source = CountingSource {
+            url: ("a", "b"),
+            new_root: tree("root", vec![link_node()]),
+            old_root: tree("root", vec![link_node()]),
+            ..source
+        };
+        let result = super::diff(
+            &source,
+            &CompareOptions {
+                png: PngComparison::Pixel,
+                ..CompareOptions::new()
+            },
+        );
+        assert_eq!(result.errors.len(), 1, "오류 중복: {:?}", result.errors);
+        assert!(
+            result
+                .differences
+                .iter()
+                .any(|difference| difference.path == "icon"
+                    && difference.kind == DifferenceKind::Changed),
+            "{:?}",
             result.differences
         );
     }

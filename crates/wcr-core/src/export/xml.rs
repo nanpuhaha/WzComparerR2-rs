@@ -258,12 +258,17 @@ fn escape_attr(out: &mut String, text: &str) {
             '\n' => out.push_str("&#xA;"),
             '\r' => out.push_str("&#xD;"),
             '\t' => out.push_str("&#x9;"),
-            other if (other as u32) < 0x20 => {
-                out.push_str(&format!("&#x{:X};", other as u32));
-            }
+            // XML 1.0은 #x9/#xA/#xD 밖의 C0 제어 문자를 **문자 자체로도 참조로도** 허용하지 않는다.
+            // 그대로 쓰면(`&#x1;`) 표준 파서가 `reference to invalid character number`로 거절한다.
+            other if !is_xml10_char(other) => out.push('\u{FFFD}'),
             other => out.push(other),
         }
     }
+}
+
+/// XML 1.0 `Char` 생산식에 드는 문자인가.
+fn is_xml10_char(ch: char) -> bool {
+    matches!(ch as u32, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x1_0000..=0x10_FFFF)
 }
 
 /// 표준 base64(패딩 포함).
@@ -398,6 +403,28 @@ mod tests {
         assert!(!xml.contains("name=\"x\""));
         assert!(!xml.contains("name=\"y\""));
         assert!(xml.contains("<dir name=\"dir\" />"));
+    }
+
+    #[test]
+    fn control_characters_do_not_break_xml10() {
+        // M7 회귀 — `&#x1;` 같은 참조는 XML 1.0에서 금지라 표준 파서가 거절한다.
+        let mut root = WzNode::directory("root");
+        root.push(WzNode::string("bad", "a\u{1}b\u{0}c\u{000B}"));
+        let xml = dump_as_xml(&root, &XmlDumpOptions::default(), &NoBinary);
+        assert!(!xml.contains("&#x1;"), "{xml}");
+        assert!(!xml.contains("&#x0;"), "{xml}");
+        assert!(!xml.contains('\u{1}'), "{xml}");
+        assert!(xml.contains('\u{FFFD}'), "{xml}");
+        // 탭·줄바꿈·캐리지 리턴은 문자 참조로 살아 있다(XML 1.0 허용).
+        let xml = dump_as_xml(
+            &WzNode::string("sp", "a\tb\nc\rd"),
+            &XmlDumpOptions::default(),
+            &NoBinary,
+        );
+        assert!(
+            xml.contains("&#x9;") && xml.contains("&#xA;") && xml.contains("&#xD;"),
+            "{xml}"
+        );
     }
 
     #[test]

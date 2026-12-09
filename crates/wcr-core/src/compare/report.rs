@@ -287,9 +287,64 @@ impl ReportOutcome {
     }
 }
 
+/// 리포트가 문서에서 읽을 노드의 위치.
+///
+/// `path`는 사람이 읽는 이름 경로(`name/name`)이고, `indices`는 세그먼트별 **중복 이름 발생
+/// 순번**이다. WZ에는 같은 부모 아래 같은 이름의 노드가 드물게 있고(합성 픽스처·원본의
+/// `TODO: Group duplicate node names`), 이름만으로 찾으면 언제나 첫 번째 것을 집는다.
+pub struct NodeAddress {
+    /// `/` 구분 이름 경로.
+    pub path: String,
+    /// 세그먼트별 중복 이름 발생 순번(0부터).
+    pub indices: Vec<usize>,
+}
+
+impl NodeAddress {
+    /// 루트.
+    #[must_use]
+    pub fn root() -> Self {
+        Self {
+            path: String::new(),
+            indices: Vec::new(),
+        }
+    }
+
+    /// 차이 레코드가 가리키는 노드.
+    #[must_use]
+    pub fn from_difference(difference: &Difference) -> Self {
+        Self {
+            path: difference.path.clone(),
+            indices: difference.indices.clone(),
+        }
+    }
+
+    /// 자식 하나.
+    #[must_use]
+    pub fn child(&self, name: &str, occurrence: usize) -> Self {
+        let path = if self.path.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{}/{name}", self.path)
+        };
+        let mut indices = self.indices.clone();
+        indices.push(occurrence);
+        Self { path, indices }
+    }
+}
+
+impl std::fmt::Debug for NodeAddress {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NodeAddress")
+            .field("path", &self.path)
+            .field("indices", &self.indices)
+            .finish()
+    }
+}
+
 /// 리포트가 문서에서 읽어야 하는 것.
 ///
-/// `image`는 바뀐 이미지의 경로(루트 기준), `path`는 그 이미지 **안** 경로다.
+/// `image`는 바뀐 이미지의 경로(루트 기준), `at`은 그 이미지 **안** 노드 위치다.
 /// 컨테이너 수준(이미지 밖) 값은 `image = None`으로 읽는다.
 pub trait ReportContent {
     /// 이미지 두 벌을 비교한다(경로는 이미지 루트의 자식부터, `/` 구분).
@@ -300,16 +355,17 @@ pub trait ReportContent {
     fn compare_image(&mut self, image_path: &str) -> Result<DiffResult, String>;
 
     /// 노드 값(없으면 `None`).
-    fn node_value(&self, image: Option<&str>, side: Side, path: &str) -> Option<NodeValue>;
+    fn node_value(&self, image: Option<&str>, side: Side, at: &NodeAddress) -> Option<NodeValue>;
 
     /// 노드의 자식 이름 목록.
-    fn node_children(&self, image: Option<&str>, side: Side, path: &str) -> Vec<String>;
+    fn node_children(&self, image: Option<&str>, side: Side, at: &NodeAddress) -> Vec<String>;
 
     /// 캔버스를 PNG로 인코드한 바이트(그릴 수 없으면 `None`).
-    fn canvas_png(&mut self, image: Option<&str>, side: Side, path: &str) -> Option<Vec<u8>>;
+    fn canvas_png(&mut self, image: Option<&str>, side: Side, at: &NodeAddress) -> Option<Vec<u8>>;
 
     /// 사운드 원본 바이트.
-    fn sound_bytes(&mut self, image: Option<&str>, side: Side, path: &str) -> Option<Vec<u8>>;
+    fn sound_bytes(&mut self, image: Option<&str>, side: Side, at: &NodeAddress)
+    -> Option<Vec<u8>>;
 
     /// `_inlink`/`_outlink`를 따라간 값(원본 `GetLinkedSourceNode(recursive:false)`).
     ///
@@ -318,7 +374,7 @@ pub trait ReportContent {
         &mut self,
         _image: Option<&str>,
         _side: Side,
-        _path: &str,
+        _at: &NodeAddress,
     ) -> Option<(String, NodeValue, Option<Vec<u8>>)> {
         None
     }
@@ -400,12 +456,28 @@ fn counts_of(differences: &[&Difference]) -> [usize; 3] {
     counts
 }
 
+/// 페이지 이름(파일 이름이 된다) — 출력 폴더 밖으로 나가지 않게 다듬는다.
+///
+/// 문서 제목은 사용자가 고른 폴더 이름이나 파일 이름에서 온다. 그대로 `{page}.html`
+/// 경로를 만들면 제목이 `../x`일 때 출력 폴더 밖에 파일을 쓴다.
 fn page_name(path: &str, title: &str) -> String {
     let first = path.split('/').next().unwrap_or(path);
-    if first.to_ascii_lowercase().ends_with(".wz") && first.len() > 3 {
+    let raw = if first.to_ascii_lowercase().ends_with(".wz") && first.len() > 3 {
         first[..first.len() - 3].to_owned()
     } else {
         title.to_owned()
+    };
+    sanitize_page_name(&raw)
+}
+
+/// 페이지 이름 하나를 안전한 파일 이름으로 만든다(`.`·`..`·빈 이름은 기본값).
+fn sanitize_page_name(name: &str) -> String {
+    let cleaned = sanitize_file_name(name);
+    let cleaned = cleaned.trim().trim_matches('.').to_owned();
+    if cleaned.is_empty() {
+        "report".to_owned()
+    } else {
+        cleaned
     }
 }
 
@@ -447,11 +519,13 @@ fn index_html(
     );
     for (page, diffs) in pages {
         let counts = counts_of(diffs);
+        // 페이지 이름에 공백·`#`이 있어도 링크가 끊기지 않게 URL 인코딩한다.
+        let href = escape(&url_encode_path(&format!("{page}.html")));
         html.push_str(&format!(
-            "<tr><td><a href=\"{0}.html\">{0}.wz</a></td><td>{1}</td><td>{2}</td>\
-             <td><a href=\"{0}.html#m_0\">{3}</a></td>\
-             <td><a href=\"{0}.html#m_1\">{4}</a></td>\
-             <td><a href=\"{0}.html#m_2\">{5}</a></td></tr>\n",
+            "<tr><td><a href=\"{href}\">{0}.wz</a></td><td>{1}</td><td>{2}</td>\
+             <td><a href=\"{href}#m_0\">{3}</a></td>\
+             <td><a href=\"{href}#m_1\">{4}</a></td>\
+             <td><a href=\"{href}#m_2\">{5}</a></td></tr>\n",
             escape(page),
             group_thousands(header.new_size),
             group_thousands(header.old_size),
@@ -553,25 +627,28 @@ fn page_html(
     html.push_str("</table>\n</p>\n");
 
     // 목차 — 원본과 같은 앵커(`m_{행}_{번호}`).
+    // 앵커 번호는 **본문에 실제로 표가 나오는 항목**만 센다. 이미지가 아닌 항목(폴더)까지
+    // 세면 목차 링크가 본문과 어긋나 엉뚱한 표로 뛰거나 끊어진 링크가 된다.
     let mut toc = [String::new(), String::new(), String::new()];
     let mut counters = [0_usize; 3];
     for difference in diffs {
         let row = difference.kind.row();
-        let linkable = match difference.kind {
-            DifferenceKind::Changed => true,
-            DifferenceKind::Added => options.output_added_img,
-            DifferenceKind::Removed => options.output_removed_img,
-        };
+        let linkable = difference.image
+            && match difference.kind {
+                DifferenceKind::Changed => true,
+                DifferenceKind::Added => options.output_added_img,
+                DifferenceKind::Removed => options.output_removed_img,
+            };
         let label = escape(&difference.path);
         if linkable {
             toc[row].push_str(&format!(
                 "<tr><td><a name=\"m_{row}_{n}\" href=\"#a_{row}_{n}\">{label}</a></td></tr>\n",
                 n = counters[row]
             ));
+            counters[row] += 1;
         } else {
             toc[row].push_str(&format!("<tr><td>{label}</td></tr>\n"));
         }
-        counters[row] += 1;
     }
     for row in 0..3 {
         let label = ["변경", "추가", "제거"][row];
@@ -682,6 +759,7 @@ fn write_image_diff_table(
     for difference in diffs {
         let row = difference.kind.row();
         counts[row] += 1;
+        let at = NodeAddress::from_difference(difference);
         let new_html = match difference.kind {
             DifferenceKind::Removed => " ".to_owned(),
             _ => node_html(
@@ -690,7 +768,7 @@ fn write_image_diff_table(
                 page,
                 Some(image),
                 Side::New,
-                &difference.path,
+                &at,
                 "new",
                 assets,
                 warnings,
@@ -704,7 +782,7 @@ fn write_image_diff_table(
                 page,
                 Some(image),
                 Side::Old,
-                &difference.path,
+                &at,
                 "old",
                 assets,
                 warnings,
@@ -748,13 +826,12 @@ fn write_image_dump_table(
         Side::Old => 2,
     };
     let mut body = String::new();
-    let mut stack: Vec<String> = content
-        .node_children(Some(image), side, "")
-        .into_iter()
-        .rev()
-        .collect();
+    let mut stack: Vec<NodeAddress> = push_children(
+        content.node_children(Some(image), side, &NodeAddress::root()),
+        &NodeAddress::root(),
+    );
     let mut guard = 0_usize;
-    while let Some(path) = stack.pop() {
+    while let Some(at) = stack.pop() {
         guard += 1;
         if guard > 2_000_000 {
             warnings.push(format!("{image}: 노드 표 상한(200만)에 닿아 잘랐다"));
@@ -769,22 +846,17 @@ fn write_image_dump_table(
             page,
             Some(image),
             side,
-            &path,
+            &at,
             if row == 1 { "new" } else { "old" },
             assets,
             warnings,
         );
         body.push_str(&format!(
             "<tr class=\"r{row}\"><td>{}</td><td>{value}</td></tr>\n",
-            escape(&path)
+            escape(&at.path)
         ));
-        for child in content
-            .node_children(Some(image), side, &path)
-            .into_iter()
-            .rev()
-        {
-            stack.push(format!("{path}/{child}"));
-        }
+        let children = content.node_children(Some(image), side, &at);
+        stack.extend(push_children(children, &at));
     }
     html.push_str(&format!(
         "<table class=\"img\">\n<tr><th colspan=\"2\"><a name=\"{anchor}\">{}</a></th></tr>\n",
@@ -796,6 +868,23 @@ fn write_image_dump_table(
     ));
 }
 
+/// 자식 이름 목록을 자식 주소 목록으로(같은 이름의 N번째를 구분하고, 스택에 넣기 쉽게 역순).
+fn push_children(names: Vec<String>, parent: &NodeAddress) -> Vec<NodeAddress> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut children: Vec<NodeAddress> = Vec::with_capacity(names.len());
+    for name in names {
+        let occurrence = {
+            let count = seen.entry(name.clone()).or_insert(0);
+            let index = *count;
+            *count += 1;
+            index
+        };
+        children.push(parent.child(&name, occurrence));
+    }
+    children.reverse();
+    children
+}
+
 /// 노드 값 하나를 원본 `OutputNodeValue`처럼 HTML로 쓴다.
 #[allow(clippy::too_many_arguments)]
 fn node_html(
@@ -804,15 +893,14 @@ fn node_html(
     page: &str,
     image: Option<&str>,
     side: Side,
-    path: &str,
+    at: &NodeAddress,
     column: &str,
     assets: &mut Assets,
     warnings: &mut Vec<String>,
 ) -> String {
-    if let Some((url, linked, linked_png)) = content.linked_value(image, side, path) {
+    if let Some((url, linked, linked_png)) = content.linked_value(image, side, at) {
         let inner = render_value(
-            content, options, page, image, side, path, column, &linked, linked_png, assets,
-            warnings,
+            content, options, page, image, side, at, column, &linked, linked_png, assets, warnings,
         );
         return format!(
             "(link) {} <span title=\"{}\">({})</span>",
@@ -821,16 +909,16 @@ fn node_html(
             escape(&url)
         );
     }
-    let Some(value) = content.node_value(image, side, path) else {
+    let Some(value) = content.node_value(image, side, at) else {
         return " ".to_owned();
     };
     let png = if matches!(value, NodeValue::Canvas(_)) && options.output_png {
-        content.canvas_png(image, side, path)
+        content.canvas_png(image, side, at)
     } else {
         None
     };
     render_value(
-        content, options, page, image, side, path, column, &value, png, assets, warnings,
+        content, options, page, image, side, at, column, &value, png, assets, warnings,
     )
 }
 
@@ -841,7 +929,7 @@ fn render_value(
     page: &str,
     image: Option<&str>,
     side: Side,
-    path: &str,
+    at: &NodeAddress,
     column: &str,
     value: &NodeValue,
     png: Option<Vec<u8>>,
@@ -854,31 +942,26 @@ fn render_value(
                 return escape(&canvas.summary());
             }
             let Some(bytes) = png else {
-                warnings.push(format!("{path}: 캔버스 PNG를 만들지 못했다"));
+                warnings.push(format!("{}: 캔버스 PNG를 만들지 못했다", at.path));
                 return escape(&canvas.summary());
             };
-            let file = asset_name(options, path, column, "png");
-            let is_canvas = file.contains("_Canvas");
-            let relative = if is_canvas {
-                format!("{page}_files/_Canvas/{file}")
-            } else {
-                format!("{page}_files/{file}")
-            };
+            let file = asset_name(options, image, &at.path, column, "png");
+            let relative = asset_relative(page, image, &at.path, &file);
             let written = assets.push(relative, bytes);
-            format!("<img src=\"{}\" />", escape(&written))
+            format!("<img src=\"{}\" />", escape(&url_encode_path(&written)))
         }
         NodeValue::Sound { ms, .. } => {
             if !options.output_png {
                 return format!("오디오 {ms}ms");
             }
-            let file = asset_name(options, path, column, "mp3");
+            let file = asset_name(options, image, &at.path, column, "mp3");
             let relative = format!("{page}_files/{file}");
-            match content.sound_bytes(image, side, path) {
+            match content.sound_bytes(image, side, at) {
                 Some(bytes) => {
                     let written = assets.push(relative, bytes);
                     format!(
                         "<audio controls src=\"{}\" type=\"audio/mpeg\">오디오 {ms}ms\n</audio>",
-                        escape(&written)
+                        escape(&url_encode_path(&written))
                     )
                 }
                 None => format!("오디오 {ms}ms (내보내지 못했다)"),
@@ -897,8 +980,9 @@ fn render_value(
         NodeValue::RawData(length) => format!("rawdata {length} bytes"),
         NodeValue::Video(length) => format!("video {length} bytes"),
         NodeValue::Image { .. } | NodeValue::MsImage { .. } => "(img)".to_owned(),
-        NodeValue::Dir => "<dir>".to_owned(),
-        NodeValue::Null => "<null>".to_owned(),
+        // 원시 `<dir>`/`<null>`은 브라우저가 미지의 태그로 삼켜 빈 칸이 된다 — 이스케이프한다.
+        NodeValue::Dir => escape("<dir>"),
+        NodeValue::Null => escape("<null>"),
         other => format!(
             "<span title=\"{}\">{}</span>",
             clr_type_name(other),
@@ -954,17 +1038,20 @@ pub fn format_general(value: f64, digits: usize) -> String {
     if value == 0.0 {
         return if value.is_sign_negative() { "-0" } else { "0" }.to_owned();
     }
+    // .NET `G` 포맷: 지수가 -4 미만이거나 `digits` 이상이면 지수 표기다
+    // (G7의 `1e-5` → `1E-05`, G7의 `1e-4` → `0.0001`).
     let exponent = value.abs().log10().floor() as i32;
-    if !(-5..digits as i32).contains(&exponent) {
-        // 지수 표기: `1.5E+10`.
+    if exponent < -4 || exponent >= digits as i32 {
+        // `1.000000e-5` → `1E-05` — 가수 끝의 0을 지우고 지수를 두 자리로 맞춘다.
         let formatted = format!("{value:.*e}", digits.saturating_sub(1));
-        let formatted = formatted.replacen('e', "E", 1);
-        // `1.5E10` → `1.5E+10` (.NET 표기).
-        return match formatted.split_once('E') {
-            Some((mantissa, exponent)) if !exponent.starts_with('-') => {
-                format!("{mantissa}E+{exponent}")
+        return match formatted.split_once('e') {
+            Some((mantissa, exponent)) => {
+                let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+                let exponent: i32 = exponent.parse().unwrap_or(0);
+                let sign = if exponent < 0 { '-' } else { '+' };
+                format!("{mantissa}E{sign}{:02}", exponent.abs())
             }
-            _ => formatted,
+            None => formatted,
         };
     }
     let decimals = (digits as i32 - 1 - exponent).max(0) as usize;
@@ -980,8 +1067,35 @@ pub fn format_general(value: f64, digits: usize) -> String {
     text
 }
 
-fn asset_name(options: &ReportOptions, path: &str, column: &str, extension: &str) -> String {
-    let base = path.replace('/', ".");
+/// 페이지 에셋의 상대 경로 — `_Canvas`는 이미지 경로 쪽에 있다
+/// (`Character/Cap/_Canvas/01000000.img/info/icon`).
+fn asset_relative(page: &str, image: Option<&str>, path: &str, file: &str) -> String {
+    let is_canvas =
+        image.is_some_and(|image| image.contains("_Canvas")) || path.contains("_Canvas");
+    if is_canvas {
+        format!("{page}_files/_Canvas/{file}")
+    } else {
+        format!("{page}_files/{file}")
+    }
+}
+
+/// 에셋 파일 이름 — **이미지 경로까지 포함한 전체 경로**를 쓴다(원본 `fullPath`).
+///
+/// 이미지 내부 경로(`info/icon`)만 쓰면 서로 다른 이미지의 같은 이름이 모두 충돌해 `-2`, `-3`이
+/// 붙고(MD5 정책에서는 같은 해시), `_Canvas` 하위 폴더 분기도 판단할 수 없다.
+fn asset_name(
+    options: &ReportOptions,
+    image: Option<&str>,
+    path: &str,
+    column: &str,
+    extension: &str,
+) -> String {
+    let base = match image {
+        Some(image) if !image.is_empty() && !path.is_empty() => format!("{image}/{path}"),
+        Some(image) => image.to_owned(),
+        None => path.to_owned(),
+    }
+    .replace('/', ".");
     let suffix = format!("_{column}.{extension}");
     let hashed = |name: &str| format!("{}{suffix}", md5::hex(name.as_bytes()));
     match options.asset_policy {
@@ -1001,11 +1115,28 @@ fn sanitize_file_name(name: &str) -> String {
     name.chars()
         .map(|ch| match ch {
             // 원본 `Path.GetInvalidFileNameChars()`와 같은 집합 — 제어 문자(C0)까지 바꾼다.
-            // 빠뜨리면 `fs::write`가 실패해 리포트 전체가 중간에 서 버린다.
-            '\u{0}'..='\u{1F}' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            // 빠뜨리면 `fs::write`가 실패해 리포트 전체가 중간에 서 버린다. `/`는 경로 구분자라
+            // 파일 이름에 남기면 하위 폴더·상위 경로가 된다.
+            '\u{0}'..='\u{1F}' | '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             other => other,
         })
         .collect()
+}
+
+/// URL 경로 하나를 퍼센트 인코딩한다(`#`, `%`, 공백이 `href`/`src`에서 잘리지 않게).
+///
+/// `/`는 구분자로 남긴다. HTML 속성 이스케이프는 따로 `escape`가 한다.
+#[must_use]
+pub fn url_encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// HTML 텍스트·속성 이스케이프.
@@ -1070,9 +1201,10 @@ mod tests {
             sanitize_file_name("a:b*c?d\"e<f>g|h\\i"),
             "a_b_c_d_e_f_g_h_i"
         );
+        // `/`는 경로 구분자라 파일 이름에 남기지 않는다(하위 폴더·상위 경로가 된다).
         assert_eq!(
             sanitize_file_name("Cap_files/icon_new.png"),
-            "Cap_files/icon_new.png"
+            "Cap_files_icon_new.png"
         );
         // 제어 문자(C0)도 원본 `GetInvalidFileNameChars()`처럼 바꾼다 — 남기면 파일 쓰기가 실패한다.
         assert_eq!(
@@ -1087,7 +1219,7 @@ mod tests {
             asset_policy: AssetPolicy::Hash,
             ..ReportOptions::default()
         };
-        let name = super::asset_name(&options, "info/icon", "new", "png");
+        let name = super::asset_name(&options, None, "info/icon", "new", "png");
         assert_eq!(name.len(), 32 + "_new.png".len());
         assert!(name.ends_with("_new.png"));
         assert!(name[..32].chars().all(|ch| ch.is_ascii_hexdigit()));
@@ -1097,8 +1229,74 @@ mod tests {
     fn long_paths_fall_back_to_hashed_names() {
         let options = ReportOptions::default();
         let long = "a".repeat(300);
-        let name = super::asset_name(&options, &long, "old", "png");
+        let name = super::asset_name(&options, None, &long, "old", "png");
         assert_eq!(name.len(), 32 + "_old.png".len());
+    }
+
+    #[test]
+    fn asset_names_include_the_image_path_and_percent_encode_urls() {
+        let options = ReportOptions::default();
+        let a = super::asset_name(
+            &options,
+            Some("Character/Cap/_Canvas/01000000.img"),
+            "info/icon",
+            "new",
+            "png",
+        );
+        let b = super::asset_name(
+            &options,
+            Some("Character/Cap/_Canvas/01000001.img"),
+            "info/icon",
+            "new",
+            "png",
+        );
+        // 두 이미지의 같은 내부 경로가 하나의 이름으로 부딪히지 않는다.
+        assert_ne!(a, b, "이미지 경로가 파일 이름에 들어가야 한다");
+        assert!(a.contains("01000000.img"), "{a}");
+        // 해시 정책에서도 이미지가 다르면 해시가 다르다.
+        let hashed = ReportOptions {
+            asset_policy: AssetPolicy::Hash,
+            ..ReportOptions::default()
+        };
+        assert_ne!(
+            super::asset_name(&hashed, Some("A/x.img"), "info/icon", "new", "png"),
+            super::asset_name(&hashed, Some("B/x.img"), "info/icon", "new", "png")
+        );
+        // `_Canvas` 하위 폴더 분기는 이미지 경로로 판단한다.
+        assert!(
+            super::asset_relative(
+                "Cap",
+                Some("Character/Cap/_Canvas/01000000.img"),
+                "info/icon",
+                &a
+            )
+            .starts_with("Cap_files/_Canvas/")
+        );
+        // `#`·공백은 URL에서 프래그먼트/문자가 끊긴다 — 퍼센트 인코딩.
+        assert_eq!(
+            super::url_encode_path("Cap_files/info.a#1_new.png"),
+            "Cap_files/info.a%231_new.png"
+        );
+        assert_eq!(
+            super::url_encode_path("Cap_files/a b.png"),
+            "Cap_files/a%20b.png"
+        );
+    }
+
+    #[test]
+    fn page_names_cannot_escape_the_output_folder() {
+        for title in ["../escaped_page", "..", ".", "a/b", "a\\b", ""] {
+            // `.wz`가 없는 경로면 제목이 페이지 이름이 된다.
+            let name = super::page_name("", title);
+            assert!(
+                !name.contains('/') && !name.contains('\\'),
+                "{title} → {name}"
+            );
+            assert!(name != "." && name != "..", "{title} → {name}");
+            assert!(!name.is_empty(), "{title} → {name}");
+        }
+        assert_eq!(super::page_name("Character.wz/x.img", "무시"), "Character");
+        assert_eq!(super::page_name("", ".."), "report");
     }
 
     #[test]
@@ -1121,7 +1319,10 @@ mod tests {
         assert_eq!(format_general(f64::NAN, 7), "NaN");
         assert_eq!(format_general(f64::INFINITY, 7), "Infinity");
         // 지수 표기(`1.5E+20`).
-        let big = format_general(1.5e20, 7);
-        assert!(big.contains("E+"), "{big}");
+        assert_eq!(format_general(1.5e20, 7), "1.5E+20");
+        // .NET G7은 지수가 -4 미만이면 지수 표기다(`1e-5` → `1E-05`, `1e-4` → `0.0001`).
+        assert_eq!(format_general(1e-5, 7), "1E-05");
+        assert_eq!(format_general(1e-4, 7), "0.0001");
+        assert_eq!(format_general(123456789.0, 7), "1.234568E+08");
     }
 }

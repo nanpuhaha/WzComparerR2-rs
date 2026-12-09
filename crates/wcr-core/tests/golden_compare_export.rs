@@ -19,9 +19,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use wcr_core::Difference;
+use wcr_core::DifferenceKind;
 use wcr_core::compare::report::ReportFile;
 use wcr_core::compare::report::{
-    AssetPolicy, ColorTable, ReportContent, ReportHeader, ReportOptions, build_report,
+    AssetPolicy, ColorTable, NodeAddress, ReportContent, ReportHeader, ReportOptions, build_report,
 };
 use wcr_core::compare::tree::NodeValue;
 use wcr_core::compare::tree::{CompareOptions, DiffResult, Side, TreePair, diff};
@@ -67,7 +69,7 @@ fn canvas(width: i32, height: i32, data_length: i32) -> WzCanvas {
     }
 }
 
-/// 컨테이너 수준: `Mob.img`(변경) · `Icon.img`(추가) · `Old.img`(제거) · `String.wz`(스킵).
+/// 컨테이너 수준: `Mob.img`(변경) · `Icon.img`(추가) · `Old.img`(제거).
 fn container_pair() -> (WzNode, WzNode) {
     let image = |size: i32, checksum: i32| {
         WzValue::Image(wcr_wz::WzImageRef {
@@ -152,6 +154,30 @@ struct FakeContent {
     cache: HashMap<(bool, String), Vec<u8>>,
 }
 
+/// 노드 주소(이름 경로 + 중복 이름 발생 순번)의 노드.
+fn find_addressed<'a>(root: &'a WzNode, at: &NodeAddress) -> Option<&'a WzNode> {
+    if at.path.is_empty() {
+        return Some(root);
+    }
+    let mut node = root;
+    for (position, name) in at.path.split('/').enumerate() {
+        let wanted = at.indices.get(position).copied().unwrap_or(0);
+        let mut seen = 0_usize;
+        let mut next = None;
+        for child in &node.children {
+            if child.name == name {
+                if seen == wanted {
+                    next = Some(child);
+                    break;
+                }
+                seen += 1;
+            }
+        }
+        node = next?;
+    }
+    Some(node)
+}
+
 impl ReportContent for FakeContent {
     fn compare_image(&mut self, _image_path: &str) -> Result<DiffResult, String> {
         Ok(diff(
@@ -160,26 +186,20 @@ impl ReportContent for FakeContent {
         ))
     }
 
-    fn node_value(&self, _image: Option<&str>, side: Side, path: &str) -> Option<NodeValue> {
+    fn node_value(&self, _image: Option<&str>, side: Side, at: &NodeAddress) -> Option<NodeValue> {
         let root = match side {
             Side::New => &self.inner_new,
             Side::Old => &self.inner_old,
         };
-        root.find_path(path)
-            .map(|node| NodeValue::from_wz(&node.value))
+        find_addressed(root, at).map(|node| NodeValue::from_wz(&node.value))
     }
 
-    fn node_children(&self, _image: Option<&str>, side: Side, path: &str) -> Vec<String> {
+    fn node_children(&self, _image: Option<&str>, side: Side, at: &NodeAddress) -> Vec<String> {
         let root = match side {
             Side::New => &self.inner_new,
             Side::Old => &self.inner_old,
         };
-        let node = if path.is_empty() {
-            Some(root)
-        } else {
-            root.find_path(path)
-        };
-        node.map_or_else(Vec::new, |node| {
+        find_addressed(root, at).map_or_else(Vec::new, |node| {
             node.children
                 .iter()
                 .map(|child| child.name.clone())
@@ -187,12 +207,22 @@ impl ReportContent for FakeContent {
         })
     }
 
-    fn canvas_png(&mut self, _image: Option<&str>, side: Side, path: &str) -> Option<Vec<u8>> {
-        let key = (matches!(side, Side::New), path.to_owned());
+    fn canvas_png(
+        &mut self,
+        _image: Option<&str>,
+        side: Side,
+        at: &NodeAddress,
+    ) -> Option<Vec<u8>> {
+        let key = (matches!(side, Side::New), at.path.clone());
         self.cache.get(&key).cloned()
     }
 
-    fn sound_bytes(&mut self, _image: Option<&str>, _side: Side, _path: &str) -> Option<Vec<u8>> {
+    fn sound_bytes(
+        &mut self,
+        _image: Option<&str>,
+        _side: Side,
+        _at: &NodeAddress,
+    ) -> Option<Vec<u8>> {
         None
     }
 }
@@ -207,6 +237,27 @@ fn header() -> ReportHeader {
         old_size: 990,
         old_version: "95".to_owned(),
         timestamp: "2025-01-02 03:04:05".to_owned(),
+    }
+}
+
+impl FakeContent {
+    fn with(inner_new: WzNode, inner_old: WzNode) -> Self {
+        Self {
+            inner_new,
+            inner_old,
+            cache: HashMap::new(),
+        }
+    }
+}
+
+fn difference(path: &str, kind: DifferenceKind, image: bool) -> Difference {
+    Difference {
+        path: path.to_owned(),
+        kind,
+        old: None,
+        new: None,
+        image,
+        indices: vec![0; path.split('/').count()],
     }
 }
 
@@ -260,6 +311,135 @@ fn html_report_matches_golden() {
             .replace("style.css", "report_style.css");
         check_in(&golden_dir(), &name, &file.bytes);
     }
+}
+
+/// M1 회귀 — 목차 앵커 번호는 본문에 표가 실제로 나오는 항목만 센다.
+#[test]
+fn toc_links_match_the_tables_that_exist() {
+    let (inner_new, inner_old) = inner_pair();
+    let mut content = FakeContent::with(inner_new, inner_old);
+    let options = ReportOptions {
+        output_added_img: true,
+        ..ReportOptions::default()
+    };
+    let diffs = vec![
+        difference("Sub", DifferenceKind::Added, false),
+        difference("Sub/A.img", DifferenceKind::Added, true),
+        difference("Sub/B.img", DifferenceKind::Added, true),
+    ];
+    let outcome = build_report(&mut content, &header(), &options, &diffs);
+    let page = outcome
+        .file("Mob.html")
+        .and_then(ReportFile::text_ok)
+        .expect("Mob.html");
+    // 디렉터리 행은 링크가 없고 번호를 소모하지 않는다.
+    assert!(page.contains("<tr><td>Sub</td></tr>"), "{page}");
+    assert!(
+        page.contains("<a name=\"m_1_0\" href=\"#a_1_0\">Sub/A.img</a>"),
+        "{page}"
+    );
+    assert!(
+        page.contains("<a name=\"m_1_1\" href=\"#a_1_1\">Sub/B.img</a>"),
+        "{page}"
+    );
+    assert!(!page.contains("a_1_2"), "끊어진 링크: {page}");
+    assert!(page.contains("<a name=\"a_1_0\">Sub/A.img</a>"), "{page}");
+    assert!(page.contains("<a name=\"a_1_1\">Sub/B.img</a>"), "{page}");
+}
+
+/// M2 회귀 — 같은 부모 아래 중복 이름 노드는 **그 형제의 값**을 쓴다.
+#[test]
+fn added_image_dump_table_uses_each_duplicate_sibling_value() {
+    let (inner_new, inner_old) = inner_pair();
+    let mut content = FakeContent::with(inner_new, inner_old);
+    let options = ReportOptions {
+        output_added_img: true,
+        ..ReportOptions::default()
+    };
+    let outcome = build_report(
+        &mut content,
+        &header(),
+        &options,
+        &[difference("New.img", DifferenceKind::Added, true)],
+    );
+    let page = outcome
+        .file("Mob.html")
+        .and_then(ReportFile::text_ok)
+        .expect("Mob.html");
+    assert!(
+        page.contains("<td>dup</td><td><span title=\"Int32\">1</span></td>"),
+        "{page}"
+    );
+    assert!(
+        page.contains("<td>dup</td><td><span title=\"Int32\">2</span></td>"),
+        "dup=2 행이 없거나 값이 틀리다: {page}"
+    );
+}
+
+/// M4 회귀 — `<dir>`·`<null>`은 HTML 태그가 아니라 글자로 보여야 한다.
+#[test]
+fn report_escapes_dir_and_null_placeholders() {
+    let mut new_root = WzNode::directory("X.img");
+    new_root.push(WzNode::directory("folder"));
+    new_root.push(WzNode::new("nothing", WzValue::Null));
+    let mut content = FakeContent::with(new_root, WzNode::directory("X.img"));
+    let options = ReportOptions {
+        output_added_img: true,
+        ..ReportOptions::default()
+    };
+    let outcome = build_report(
+        &mut content,
+        &header(),
+        &options,
+        &[difference("X.img", DifferenceKind::Added, true)],
+    );
+    let page = outcome
+        .file("Mob.html")
+        .and_then(ReportFile::text_ok)
+        .expect("Mob.html");
+    assert!(page.contains("&lt;dir&gt;"), "{page}");
+    assert!(page.contains("&lt;null&gt;"), "{page}");
+    assert!(!page.contains("<td><dir></td>"), "{page}");
+    assert!(!page.contains("<td><null></td>"), "{page}");
+}
+
+/// Minor 6 회귀 — 스킵 분기가 실제로 밟히는지(픽스처에 `String.wz` 노드가 있다).
+#[test]
+fn skip_hides_the_named_container() {
+    let image = |checksum: i32| {
+        WzValue::Image(wcr_wz::WzImageRef {
+            offset: 0,
+            size: 10,
+            checksum,
+            hashed_offset: 0,
+            hashed_offset_position: 0,
+            file_index: 0,
+        })
+    };
+    let mut new_root = WzNode::directory("Data");
+    new_root.push(WzNode::new("String.wz", image(2)));
+    let mut old_root = WzNode::directory("Data");
+    old_root.push(WzNode::new("String.wz", image(1)));
+    let without_skip = diff(&TreePair::new(&new_root, &old_root), &CompareOptions::new());
+    assert!(
+        without_skip
+            .differences
+            .iter()
+            .any(|difference| difference.path.starts_with("String.wz")),
+        "스킵 없이는 String.wz가 나와야 한다: {:?}",
+        without_skip.differences
+    );
+    let mut options = CompareOptions::new();
+    options.skip.push("String.wz".to_owned());
+    let skipped = diff(&TreePair::new(&new_root, &old_root), &options);
+    assert!(
+        !skipped
+            .differences
+            .iter()
+            .any(|difference| difference.path.starts_with("String.wz")),
+        "스킵이 걸리지 않았다: {:?}",
+        skipped.differences
+    );
 }
 
 #[test]

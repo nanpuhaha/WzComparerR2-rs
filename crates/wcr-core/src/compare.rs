@@ -88,6 +88,11 @@ pub struct Difference {
     pub new: Option<String>,
     /// 값이 WZ 이미지인가(HTML 리포트가 이미지 안을 따로 비교한다).
     pub image: bool,
+    /// 경로 세그먼트별 **중복 이름 발생 순번**(0부터, 같은 부모 아래 같은 이름 중 몇 번째인가).
+    ///
+    /// `path`는 사람이 읽는 이름이고, 중복 이름이 있는 트리에서 값을 정확히 집으려면 이 순번이
+    /// 필요하다(`dup=1`, `dup=2` 중 어느 것인가). `indices.len()`은 `path`의 세그먼트 수와 같다.
+    pub indices: Vec<usize>,
 }
 
 /// 두 트리를 비교해 차이 목록을 만든다(원본 기본 옵션).

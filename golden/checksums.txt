@@ -30,7 +30,7 @@ fd6f873a86d2cb36  golden/charasim/world_archive_card.txt
 dd77c32f9d213f86  golden/compare/mob_diff.txt
 e835b47fc664e3bc  golden/compare/npc_diff.txt
 b6932a61c2b35fc3  golden/compare/report_index.html
-a40c805ad87088a4  golden/compare/report_page.html
+1711e9510bae33c7  golden/compare/report_page.html
 a8a6e36be4fff234  golden/compare/report_style.css
 9b99c5a4edbecd3b  golden/compare/skill_diff.txt
 205841646fab1008  golden/compare/tree_diff.txt
