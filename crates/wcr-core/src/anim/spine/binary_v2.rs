@@ -183,15 +183,17 @@ pub fn read(bytes: &[u8]) -> Result<SkeletonData, SpineError> {
     Ok(data)
 }
 
-/// 2.1 슬롯 타임라인 종류.
-const SLOT_COLOR: u8 = 0;
-const SLOT_ATTACHMENT: u8 = 1;
-/// 2.1 뼈 타임라인 종류.
-const BONE_ROTATE: u8 = 0;
-const BONE_TRANSLATE: u8 = 1;
-const BONE_SCALE: u8 = 2;
-const BONE_FLIP_X: u8 = 3;
-const BONE_FLIP_Y: u8 = 4;
+/// 2.1 슬롯 타임라인 종류(`SkeletonBinary`의 `TIMELINE_COLOR`·`TIMELINE_ATTACHMENT`).
+///
+/// 3.6의 0·1과 다르다 — 2.1은 뼈(0·1·2·5·6)와 슬롯(3·4)이 한 값 공간을 쓴다.
+const SLOT_ATTACHMENT: u8 = 3;
+const SLOT_COLOR: u8 = 4;
+/// 2.1 뼈 타임라인 종류(SCALE 0, ROTATE 1, TRANSLATE 2, FLIPX 5, FLIPY 6).
+const BONE_SCALE: u8 = 0;
+const BONE_ROTATE: u8 = 1;
+const BONE_TRANSLATE: u8 = 2;
+const BONE_FLIP_X: u8 = 5;
+const BONE_FLIP_Y: u8 = 6;
 /// 2.1 첨부 종류.
 const ATTACHMENT_REGION: u8 = 0;
 const ATTACHMENT_BOUNDING_BOX: u8 = 1;
@@ -830,7 +832,7 @@ mod tests {
         w.varint(1);
         w.varint(0);
         w.varint(1);
-        w.byte(0); // color
+        w.byte(4); // color(TIMELINE_COLOR)
         w.varint(2);
         w.f32(0.0);
         w.color(255, 255, 255, 255);
@@ -844,7 +846,7 @@ mod tests {
         w.varint(1);
         w.varint(0);
         w.varint(1);
-        w.byte(1); // translate
+        w.byte(2); // translate(TIMELINE_TRANSLATE)
         w.varint(2);
         w.f32(0.0);
         w.f32(10.0);
