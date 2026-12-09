@@ -568,9 +568,10 @@ impl WaterSettings {
             if depth >= self.levels[index - 1] {
                 let span = (self.levels[index] - self.levels[index - 1]).max(0.0001);
                 let amount = ((depth - self.levels[index - 1]) / span).clamp(0.0, 1.0);
-                for channel in 0..3 {
-                    color[channel] = self.colors[index - 1][channel]
-                        + (self.colors[index][channel] - self.colors[index - 1][channel]) * amount;
+                let from = &self.colors[index - 1];
+                let to = &self.colors[index];
+                for ((slot, &lo), &hi) in color.iter_mut().zip(from).zip(to) {
+                    *slot = lo + (hi - lo) * amount;
                 }
             }
         }
