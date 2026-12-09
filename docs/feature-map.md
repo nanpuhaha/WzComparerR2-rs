@@ -211,18 +211,19 @@ wcr/
 ├─ crates/
 │  ├─ wcr-wz/        # 의존성 없음(순수 파싱/암호). no_std 지향은 아님
 │  ├─ wcr-core/      # wcr-wz 의존. 도메인 모델/툴팁 레이아웃/비교/내보내기
-│  ├─ wcr-render/    # wgpu/winit. 텍스처·스프라이트·텍스트·맵·파티클·오디오
-│  ├─ wcr-app/       # wcr-core+wcr-render. 데스크톱 셸·CLI·플러그인
-│  ├─ wcr-media/     # (선택) 비디오/오디오 디코드 경계. libvpx/kira 래핑
-│  └─ xtask/         # 골든 테스트·리소스 생성
+│  ├─ wcr-render/    # 페인터·씬 그래프·wgpu 렌더러·오디오·툴팁 CPU 페인터(헤드리스 가능)
+│  └─ wcr-app/       # wcr-core+wcr-render. egui/eframe/egui_dock 데스크톱 셸·설정
+├─ xtask/            # 고정 검증 CLI(gate·verify-arch·verify-ui·verify-golden)
 ```
+
+> **구현 메모(2026-12-09)**: `wcr-media`는 만들지 않았다(오디오는 `wcr-render::audio`, 비디오는 미착수). `xtask`는 `crates/` 밖 최상위다. 경계 정본은 `AGENTS.md` §1·§4와 `xtask/src/arch.rs`의 `RULES`다.
 
 의존 규칙:
 - `wcr-wz`는 렌더/이미지 크레이트에 의존하지 않는다(텍스처는 "디코드된 픽셀 버퍼"까지만).
 - `wcr-core`는 GPU를 모른다. 툴팁은 **레이아웃(IR)** 과 **페인터 트레이트**로 분리해, `wcr-render`가 GPU/CPU 백엔드를 제공한다. → 골든 테스트는 CPU 래스터라이저로, 앱은 GPU로.
 - `wcr-app`이 유일하게 창/이벤트/설정/플러그인을 안다.
 
-### 4.2 크레이트별 모듈 트리(제안)
+### 4.2 크레이트별 모듈 트리(제안 — 실제 트리는 `crates/*/src`가 정본이며 파일 이름이 다르다)
 
 ```
 wcr-wz/src/
@@ -280,12 +281,14 @@ wcr-app/src/
 | `Effect`(DXBC) | `<X>Material` 구조체 + WGSL (바인딩 수동 선언) |
 | `Task`/`async void` | `tokio` + `cancellation`(검색/비교 취소) |
 
+> **구현 메모(2026-12-09)**: 위 표는 설계 시점의 제안이고, 실제로는 **외부 크레이트를 최소화**했다. `encoding_rs`·`glam`·`tokio`·`swash`·`regex`·`image`는 쓰지 않는다. 정규식은 Pike VM(ADR 0012), PNG는 직접 인코딩(ADR 0009), 비동기는 `std::thread` 워커+취소 플래그, 글자는 `ab_glyph`다. 워크스페이스 의존성: `wcr-wz` 없음, `wcr-core`→`wcr-wz`뿐, `wcr-render`→`wgpu`·`pollster`·`symphonia`·`ab_glyph`·`cpal`(선택 포함), `wcr-app`→`egui` 계열.
+
 ### 4.4 에이전트 작업 절차(권장)
 
 1. §5 표에서 기능 ID를 하나 고른다(예: `CHR-03`).
-2. "근거" 열의 C# 파일을 `work/wzcmp/seotbeo/`에서 끝까지 읽고, 필요한 값/분기를 표로 메모한다.
+2. "근거" 열의 C# 파일을 `upstream/`(로컬 전용, 커밋 금지)에서 끝까지 읽고, 필요한 값/분기를 표로 메모한다.
 3. **골든 테스트를 먼저** 만든다(원본 C# 출력물 또는 기대 문자열/이미지 해시).
-4. `wcr-*` 해당 모듈에 구현하고, §9의 L1/L2 기준을 통과시키다.
+4. `wcr-*` 해당 모듈에 구현하고, §9의 L1/L2 기준을 통과시킨다. (정본 절차는 `AGENTS.md` §5의 7단계다.)
 5. 주의 열의 함정을 체크리스트로 바꿔 PR 설명에 남긴다(플랫폼 대체가 필요한 경우 §7 표 참조).
 
 ---
@@ -320,12 +323,12 @@ wcr-app/src/
 | CHR-02 | 아이템/기타 | `Item.cs`, `ItemBase.cs`, `ItemPropType/SpecType`, `ItemCoreSpecType`(seotbeo) | `chara::item` | L | Slice 1: `info`·`spec`·`corespec` 파싱. 30xx/04xx 분할·툴팁 상세 문구는 Slice 2. **파일 이름이 장비와 같은 8자리(0 채움)라서 ID 대역(1xxxxxx vs 2~5xxxxxx)으로 구분한다** |
 | CHR-03 | 스킬 | `Skill.cs`, `SkillPropertyResolver.cs`, `HyperSkillType.cs` | `chara::skill` | L | ref/linked skill, 레벨 한계, job별 값. **Slice 2**: `common`/`level`/`attackInfo`/`lt`/`rb`/`req`/`hyper`/`level_cap`/`merged_common`. `Skill`은 `Packs/Skill_*.ms`로만 배포되기도 한다 |
 | CHR-04 | 몹/NPC | `Mob.cs`, `Npc.cs`, `MobElemAttr.cs`, `NpcQuote.cs`(seotbeo) | `chara::mob,npc` | M | 반감/속성, illust. **Slice 2**: `info` 전 필드·`elemAttr`(I/L/F/S/H/D/P ×△○◎)·revive·`stand/0` 그림 순서·`Etc`의 Mob/NpcLocation.img. `Mob_*.ms` 배포본은 루트 `Mob/` 폴더 |
-| CHR-05 | 세트/레시피/패밀리어 | `SetItem*.cs`, `Recipe*.cs`, `Familiar.cs` | `chara::setitem,recipe,familiar` | M | 세트 조합 규칙. **Slice 2**: `Etc.wz/SetItemInfo.img`(ItemID/Effect/Desc 합치기). 레시피·패밀리어는 Slice 3 |
-| CHR-06 | 퀘스트/업적/리액터/모프/맵/월드아카이브(seotbeo) | `Quest.cs`, `QuestReward.cs`, `Achievement.cs`, `Reactor.cs`, `Morph.cs`, `Map.cs`, `WorldArchiveImageType.cs`, `CashPackage.cs`, `Commodity.cs` | `chara::*` | L | 신규 6종은 seotbeo 전용 |
+| CHR-05 | 세트/레시피/패밀리어 | `SetItem*.cs`, `Recipe*.cs`, `Familiar.cs` | `chara::setitem,recipe,familiar` | M | 세트 조합 규칙. **Slice 2**: `Etc.wz/SetItemInfo.img`(ItemID/Effect/Desc 합치기). 레시피·패밀리어는 이슈 #31에서 `chara::{recipe,familiar}`로 이식했다 |
+| CHR-06 | 퀘스트/업적/리액터/모프/맵/월드아카이브(seotbeo) | `Quest.cs`, `QuestReward.cs`, `Achievement.cs`, `Reactor.cs`, `Morph.cs`, `Map.cs`, `WorldArchiveImageType.cs`, `CashPackage.cs`, `Commodity.cs` | `chara::*` | L | 신규 6종은 seotbeo 전용. **이슈 #31에서 모델 12종 이식**. 단 `Commodity`(캐시 패키지 실제 상품) 로딩은 아직 없다 |
 | CHR-07 | 문자열 결합 | `StringLinker.cs`(886) | `string_linker.rs` | M | Slice 1 완료: 사전 15개·이미지별 순회·`Update` 병합·UOL 추적. **`Load`는 표를 비우고 `Update`만 병합한다**, `MonsterBook`은 `Mob.img` 다음에 와야 한다(로드 순서 의존) |
 | CHR-08 | 요약문 확장 | `SummaryParser.cs`(507), `Calculator.cs`, `ItemStringHelper.cs`(1,924) | `summary.rs` | L | `#c/#fc/#i/#t/#DL/#R/#k` 등. **Slice 2**: 값 치환·계산 부분집합·`cooltimeMS`/`PerM`. `%` 유지(원본과 다름, ADR 0014) |
 | CHR-09 | 텍스트 마크업 파서 | `Common/Text/Parser.cs`, `DocumentElements.cs` | `text::markup` | M | 색/이미지 스택. **Slice 2**: `#c`/`#$key`/`#fc`/`#k`/`#@`/`#t`/줄바꿈. 폰트 스택은 카드가 폰트 하나라 무시 |
-| CHR-10 | 툴팁 레이아웃/페인트 | `CharaSimControl/*` — 툴팁 렌더 23파일(장비/아이템/스킬/몹/NPC/레시피/세트/패밀리어/데미지스킨/맵/퀘스트/업적/리액터/모프/월드아카이브/도움말 + 캐시패키지), 최대 `GearTooltipRender2` 2,024줄 | `tooltip/*` + `paint/tooltip_painter` | XL | Slice 1: `TooltipCard` + CPU RGBA8 페인터(261px, 15px 줄, 94px 아이콘 영역). Slice 2: 스킬/몹/NPC/세트 카드, `Section`/`Row`/`Portrait`, 등급 프레임(절차적 — `CharaSimResource`는 별도 자산이라 저장소에 못 넣는다), 2배 확대. GDI+ `TextRenderer`와 픽셀 1:1은 아니다(`ab_glyph` 회색조). 남은 19종은 Slice 3+ |
+| CHR-10 | 툴팁 레이아웃/페인트 | `CharaSimControl/*` — 툴팁 렌더 23파일(장비/아이템/스킬/몹/NPC/레시피/세트/패밀리어/데미지스킨/맵/퀘스트/업적/리액터/모프/월드아카이브/도움말 + 캐시패키지), 최대 `GearTooltipRender2` 2,024줄 | `tooltip/*` + `paint/tooltip_painter` | XL | Slice 1: `TooltipCard` + CPU RGBA8 페인터(261px, 15px 줄, 94px 아이콘 영역). Slice 2: 스킬/몹/NPC/세트 카드, `Section`/`Row`/`Portrait`, 등급 프레임(절차적 — `CharaSimResource`는 별도 자산이라 저장소에 못 넣는다), 2배 확대. GDI+ `TextRenderer`와 픽셀 1:1은 아니다(`ab_glyph` 회색조). **이슈 #32에서 23종 전부 이식**(`ItemStringHelper` static 26종·인라인 이미지 포함). 남은 것: `CharaSimResource` 프레임·아이콘·별(별도 리소스 저장소), 클립보드 텍스트 복사, `Commodity` 로딩, 아바타 미리보기 |
 | CHR-11 | 비교 하이라이트 툴팁 | `EasyComparer.SaveTooltip`, `Render(true)` | `compare::chara`(IR) + `wcr-render::compare`(패널) + `wcr-app::easycompare` | L | 신·구 렌더를 나란히 + 변경 속성 색. **이식은 차이 패널 한 장**(구·신을 붙이지 않는다) · 세트 비교 범위 밖 |
 | CHR-12 | 장비 시뮬레이션(캐릭터/능력치) | `CharaSim/{Character,CharacterStatus,CharaEquip,CharaProp,CharaSimLoader}.cs`, `CharaSimControl/{AfrmEquip,AfrmItem,AfrmStat,GearGraphics}.cs` | `chara::sim` | XL | 장비창/능력치 합산, 스킬·세트·잠재 반영, 한글 폰트 |
 
@@ -341,8 +344,8 @@ wcr-app/src/
 | SRCH-02 | WzQuery 질의 UI(seotbeo) | `WzQueryControl.cs` | `wcr-core::query` + `wcr-app::{search,tabs::search}` | L | 조건 트리, JSON 저장, 페이지네이션, TXT/JSON/XML. **구현(12-04)**: 백그라운드 이미지 내부 검색·진행률/취소/상한·점프·조건 `key=value` 저장·TXT/JSON/XML(골든). 원본의 조건 트리(필수/선택)·루트 선택 UI는 아직 없다(ADR 0012) |
 | EXP-01 | XML 덤프 | `MainForm` `DumpAsXml`, `WzQueryControl` | `export::xml::dump_as_xml` | S | 노드 순서/타입 표기(.NET 형식 이름 소문자) |
 | EXP-02 | PNG/사운드 출력 | `MainForm` "PNG, 오디오 파일 출력" | `wcr-core::export::png` | S | 새 크레이트 없이 직접 인코드(필터 0·zlib 저장 블록·CRC32 `const fn`, ADR 0009). 출력은 RGBA8뿐(인터레이스·16비트·팔레트 없음). 파일 이름은 노드 경로를 안전 글자로 바꾼 `<경로>.png`. 바이트 골든 `golden/export/rgba8_4x4.png` |
-| EXP-03 | GIF/APNG/MP4 인코더 | `Encoders/BuildInGifEncoder.cs`(GDI+ 저장 + `OctreeQuantizer`), `BuildInApngEncoder.cs`(`libapng.dll` P/Invoke), `IndexGifEncoder.cs`(`libgif.dll`), `FFmpegEncoder.cs`(외부 `ffmpeg` 프로세스) | `export::gif::encode_gif`, `export::apng::encode_apng`, `wcr-app::media_export`(프레임 합성·뷰어 버튼) | L | GIF는 GDI+ GIF 인코더 + 옥트리 255색, APNG는 네이티브 — 결과 바이트가 아니라 **팔레트/프레임 지연/루프 플래그**를 기준으로 검증 |
-| EXP-04 | 툴팁 PNG 대량 출력 | `MainForm` 메뉴 "모든/장비/아이템/스킬/몹/NPC/맵/퀘스트/업적 툴팁 저장", `FrmQuickViewSetting` | `wcr-app::batch`(워커·진행률·취소) + `Tab::Batch` | M | 대상 ID 범위, 저장 폴더 규칙 — **문서/폴더 단위**로 좁힌다(두 WZ 동시 비교는 Slice 4) |
+| EXP-03 | GIF/APNG 인코더(MP4 제외) | `Encoders/BuildInGifEncoder.cs`(GDI+ 저장 + `OctreeQuantizer`), `BuildInApngEncoder.cs`(`libapng.dll` P/Invoke), `IndexGifEncoder.cs`(`libgif.dll`), `FFmpegEncoder.cs`(외부 `ffmpeg` 프로세스) | `export::gif::encode_gif`, `export::apng::encode_apng`, `wcr-app::media_export`(프레임 합성·뷰어 버튼) | L | 원본: GIF는 GDI+ GIF 인코더 + `OctreeQuantizer(255, 8)`, APNG는 `libapng`. **구현은 둘 다 자체 인코더**(GIF는 중앙값 분할 양자화, `FFmpegEncoder`(MP4)는 이식하지 않음). 결과 바이트가 아니라 **팔레트/프레임 지연/루프 플래그**를 기준으로 검증 |
+| EXP-04 | 툴팁 PNG 대량 출력 | `MainForm`의 비교 출력 옵션 체크박스 `chkOutput{Gear,Item,Skill,Map,Mob,Npc,Quest,Achv}Tooltip`·`chkOutputAll`(EasyComparer 출력 옵션이지 독립 일괄 저장 메뉴가 아니다), `FrmQuickViewSetting` | `wcr-app::batch`(워커·진행률·취소) + `Tab::Batch` | M | 대상 ID 범위, 저장 폴더 규칙 — **문서/폴더 단위**로 좁힌다(두 WZ 동시 비교는 Slice 4). 독립 일괄 탭은 우리 설계다. `BatchFilter`는 전체·장비·아이템·스킬·몹·NPC뿐이라 맵·퀘스트·업적 등 #31·#32 렌더러는 아직 연결되지 않았다 |
 | EXP-05 | 스킬 툴팁 내보내기(seotbeo) | `FrmSkillTooltipExport.cs` | `wcr-app::batch`(Skill 필터) | M | 직업 코드 매핑 — 지금은 **카드 전체**(기준 직업 행 포함)를 저장한다 |
 
 ### D. MapRender (wcr-render)
@@ -362,7 +365,7 @@ wcr-app/src/
 | MAP-11 | 오디오/BGM/효과음 | `Music.cs`, `FrmMapRender2` 사운드 캐시 | `wcr-render::audio` | M | Bass 대체 **완료**(ADR 0011): `symphonia`(순수 Rust)로 MP3→f32 PCM, `cpal`로 장치 출력. 채널·샘플레이트는 선형 보간으로 장치에 맞추고, 희소하게 추가한 의존성 경계는 `xtask verify-arch`가 강제. 장치가 없으면 `NullBackend` 무음 폴백. 샘플 캐시·BGM 크로스페이드·핫플러그 재열기는 다음 단계 |
 | MAP-12 | 스파인 오브젝트/선택기 | `Animation/*`, `UI/UISpineSelector.cs` | `map::spine` | L | v2/v4. **구현(12-05)**: JSON 2.x/4.x·바이너리 4.x·애틀러스·타임라인 포즈·선택기. 2.x 바이너리·IK/deform은 남음. **Slice 2~4(12-05)**: `anim::spine` 런타임(JSON 2.x/4.x·바이너리 4.1·애틀러스·rotate/attachment/color/drawOrder)과 탭 선택기. PR #12에서 4.0/4.2 거부·스킨 키·ALPHA/RGB·drawOrder·TransformMode를 고쳤다. IK/deform/2.x 바이너리는 남음. |
 | MAP-13 | 스킬 프리뷰/드래그 아이템 | `Patches2/SkillItem.cs`, `Draggable*.cs` | `map::patches` | M | 가이드/스냅. **Slice 3(12-05)**: `MapViewOptions::previews`(월드 좌표 배치·끌기·지우기·통계). 스킬 ID→이펙트 경로 자동 해석은 남음. |
-| MAP-14 | 캡처(스크린샷/녹화) | `Patches2/CaptureRectItem.cs`, `FrmCaptureAniOptions` | `capture.rs` | M | GIF/APNG 연동. **Slice 3(12-05)**: 전체 맵 PNG(2048 블록 합성, 16M 픽셀 초과 시 비율 축소, 불투명 검정 배경), `parallax_center` 고정으로 이음매 제거. 녹화(APNG/GIF/MP4)는 EXP-03. |
+| MAP-14 | 캡처(스크린샷/녹화) | `Patches2/CaptureRectItem.cs`, `FrmCaptureAniOptions` | `capture.rs` | M | GIF/APNG 연동. **Slice 3(12-05)**: 전체 맵 PNG(2048 블록 합성, 16M 픽셀 초과 시 비율 축소, 불투명 검정 배경), `parallax_center` 고정으로 이음매 제거. 맵 녹화는 아직 연결되지 않았다(인코더는 EXP-03에서 완료, MP4 제외). |
 
 ### E. Avatar·애니메이션
 
@@ -372,7 +375,7 @@ wcr-app/src/
 | AVT-02 | 본/스킨 리깅 | `Bone.cs`, `Skin.cs`, `ActionFrame.cs` | `avatar::{bone,skin}` | L | 좌표 변환, 얼굴/무기 |
 | AVT-03 | 프리즘 염색 | `Prism.cs`, `PrismDataCollection.cs` | `avatar::prism` | M | 16비트 판정, 순흑 |
 | AVT-04 | 의자/테이밍/반지 | `ChairPart.cs`, `AvatarCanvas` Ring1~4 | `avatar::chair` | M | 스케일/오프셋 |
-| AVT-05 | 코드 입출력(아바타 코드) | `UI/AvatarCodeForm.cs`, `AvatarAPIForm.cs`, `OpenAPI/*` | `openapi.rs` | L | ver 32~44 포맷 |
+| AVT-05 | 코드 입출력(아바타 코드) | `UI/AvatarCodeForm.cs`, `AvatarAPIForm.cs`, `OpenAPI/*` | `openapi.rs` | L | ver 32~44 포맷. **오프라인 코드 입출력 먼저**, Nexon OpenAPI 조회는 별도 이슈(이슈 #42 결정 5) |
 | ANI-01 | 프레임 애니메이션 | `Common/Animation/FrameAnimationData.cs`, `FrameAnimator.cs` | `anim::frame` | M | delay/absolute delay |
 | ANI-02 | 멀티프레임(seotbeo) | `MultiFrameAnimationData.cs`, `MultiFrameAnimator.cs` | `anim::multi` | M | 합성/중첩 |
 | ANI-03 | 스파인 v2/v4 | `SpineAnimationDataV2/V4.cs`, `SpineAnimator*`, `SpineLoader.cs` | `anim::spine` | XL | 런타임 직접 구현 |
@@ -382,14 +385,14 @@ wcr-app/src/
 
 | ID | 기능 | 근거 | Rust | 난이도 | 주의 |
 |---|---|---|---|---|---|
-| APP-01 | 데스크톱 셸(트리/탭/미리보기/상태바) | `MainForm*.cs`(수천 줄), `PictureBoxEx.cs`, `HistoryList.cs` | `wcr-app::{document,path,tabs,app}` | XL | DotNetBar → `egui_dock`. 1차 슬라이스(12-03): 문서 열기(WZ·폴더·MS)·경로 기반 트리·캔버스/사운드/UOL 미리보기(ADR 0007). 2차 슬라이스(12-03): 파일/폴더 대화상자·최근 문서·창/패널 상태 저장(ADR 0008), PNG 내보내기(ADR 0009), 사운드 재생 엔진(ADR 0010). 3차(12-04): 거대 트리 가상화(`tree::VisibleTree`+`show_rows`)·이미지 LRU·이미지 내부 검색 탭(SRCH-02). 이어서 MapRender·CharaSim·EasyComparer·Catalog·Batch·WorldMap 탭, `open_path` 원자 교체(이전 문서 상태·캐시 전부 초기화, 고정 해제 시 상한까지 축출). 남은 것: 툴팁 탭(원본 `Tooltip2.cs`). |
+| APP-01 | 데스크톱 셸(트리/탭/미리보기/상태바) | `MainForm*.cs`(수천 줄), `PictureBoxEx.cs`, `HistoryList.cs` | `wcr-app::{document,path,tabs,app}` | XL | DotNetBar → `egui_dock`. 1차 슬라이스(12-03): 문서 열기(WZ·폴더·MS)·경로 기반 트리·캔버스/사운드/UOL 미리보기(ADR 0007). 2차 슬라이스(12-03): 파일/폴더 대화상자·최근 문서·창/패널 상태 저장(ADR 0008), PNG 내보내기(ADR 0009), 사운드 재생 엔진(ADR 0010). 3차(12-04): 거대 트리 가상화(`tree::VisibleTree`+`show_rows`)·이미지 LRU·이미지 내부 검색 탭(SRCH-02). 이어서 MapRender·CharaSim·EasyComparer·Catalog·Batch·WorldMap 탭, `open_path` 원자 교체(이전 문서 상태·캐시 전부 초기화, 고정 해제 시 상한까지 축출). 남은 것: 뷰어 애니메이션 재생·`_outlink` 해석·트리 작업(이슈 #36·#41). 원본 `Tooltip2.cs`는 MapRender 인게임 툴팁이다(MAP-10, 이슈 #38). |
 | APP-02 | 옵션/설정 저장 | `Config/*`(ConfigManager, 섹션 속성), `WcR2Config.cs` | `wcr-app::settings` + `dialog` | M | 원본은 .NET `System.Configuration` XML(`Setting.config`, 실행 파일 폴더, 섹션 `WcR2.*`, 키는 `[ConfigurationProperty]` 이름)이다. `WcR2.UIState`는 WinForms 레이아웃 키(리본·스플리터·열 너비)라 옮길 수 없지만 `ImageHandler`·`CharaSim`·`MapRender` 섹션은 의미 있는 이름이라 **1회 이관 가져오기**가 가능하다(이슈 #42 결정 1). 저장은 `key=value` 텍스트로 자체 구현(ADR 0008). `rfd` 대신 **앱 안 대화상자**(.wz/.ms 필터·폴더 모드·경로 입력)로 CI/헤드리스에서 클릭 검증. 패널 비율은 `DockState` 직렬화 대신 분할 `fraction`을 읽어 복원. 저장은 임시 파일→rename, 깨진 줄은 항목별 기본값 |
 | APP-03 | 이미지 처리 옵션(배경/알파/모자이크) | `Config/ImageHandlerConfig.cs`, `MosaicInfo.cs`, `FrmQuickViewSetting` | `render::paint` | M | |
-| APP-04 | 플러그인 호스트 | `PluginBase/*`, `PluginLoadContext.cs` | `app::plugin` | M | Rust에선 WASM/dylib |
+| APP-04 | 플러그인 호스트 | `PluginBase/*`, `PluginLoadContext.cs` | `app::plugin` | M | **WASM(wasmtime), 1차는 내장**(이슈 #42 결정 2) |
 | APP-05 | Lua 콘솔 | `LuaConsole/*`, `LuaSandbox.cs` | `app::lua` (mlua) | M | 샌드박스 API |
-| APP-06 | 네트워크 채팅 | `Network/WcClient.cs`, `RC4CryptoServiceProvider.cs` | `app::network` | M | 서버 비공개 → 클라이언트만 |
-| APP-07 | 업데이터 | `Updater.cs`, `WzComparerR2.Updater/*` | `app::updater` | M | 자기교체, 서명 |
-| APP-08 | DB2 브라우저(seotbeo) | `WzComparerR2.DB2/*` | `app::db2` | L | 표 뷰/아이콘/이미지 |
+| APP-06 | 네트워크 채팅 | `Network/WcClient.cs`, `RC4CryptoServiceProvider.cs` | `app::network` | M | 서버 비공개 → 클라이언트만. 프로토콜 조사 뒤 별도 결정(이슈 #42 결정 3) |
+| APP-07 | 업데이터 | `Updater.cs`, `WzComparerR2.Updater/*` | `app::updater` | M | 자기교체, 서명. 배포 단계에서(이슈 #42 결정 3) |
+| APP-08 | DB2 브라우저(seotbeo) | `WzComparerR2.DB2/*` | `app::db2` | L | 표 뷰/아이콘/이미지. **1차 범위에 포함**(이슈 #42 결정 3) |
 | APP-09 | 오버레이 창(seotbeo) | `FrmOverlay*Options`, `OverlayOptions.cs` | `app::overlay` | L | 투명/클릭통과 |
 | APP-10 | World Archive 브라우저(seotbeo) | `FrmWorldArchiveBrowser.cs`, `WorldArchiveTooltipRender.cs` | `app::world_archive` | M | illust 마스크/스트라이크 |
 | APP-11 | CLI(헤드리스) | (없음 — 신규) | `app::cli` | M | 비교/내보내기 자동화 |
@@ -554,9 +557,9 @@ wcr-app/src/
 
 ## 9. 검증 전략
 
-1. **골든 코퍼스**: KMS 최신 WZ 세트 1벌(사용자 보유) + 소형 테스트 WZ. C# 원본으로 ① 노드 XML 덤프 ② 대표 툴팁 PNG ③ 대표 맵 스크린샷 ④ 비교 리포트 HTML을 생성해 커밋.
+1. **골든 코퍼스**: KMS 최신 WZ 세트 1벌(사용자 보유) + 소형 테스트 WZ. C# 원본으로 ① 노드 XML 덤프 ② 대표 툴팁 PNG ③ 대표 맵 스크린샷 ④ 비교 리포트 HTML을 생성해 커밋. **(2026-12-09 현재 아직 없다 — 지금 골든은 Rust가 만든 합성/체크섬이며 이슈 #28 "검증 공백" 참고)**
 2. **정합 등급**: L1 노드/문자열 완전 일치 → L2 이미지 해시 일치(무손실 경로) → L3 픽셀 diff ≤ 허용치(텍스트 안티에일리어싱) → L4 주관 판정.
-3. **자동화**: `cargo test` + `xtask golden --diff` 로 L1/L2를 CI에서 차단, L3는 리포트만.
+3. **자동화**: `cargo xtask gate`(`verify-golden` 포함)로 L1/L2를 CI에서 차단, L3는 리포트만.
 4. **회귀 방지**: 인코딩/암호/텍스처는 단위 테스트로 고정(특히 BC7·16bit·Snow2·ChaCha20).
 
 ---
@@ -568,10 +571,10 @@ wcr-app/src/
 | 법/라이선스 | 코드는 MIT, `CharaSimResource`는 별도 저장소, WZ 게임자산은 Nexon 소유 | 배포 범위 | 코드/리소스 분리 배포, 사용자 보유 WZ만 읽는 구조 유지 |
 | 업스트림 | Kagamia "deep maintenance", seotbeo 단일 메인테이너 | 포맷 변경 추적 | seotbeo 추적 + WzLib 단위 테스트로 자체 검증 |
 | UI 재구현 | DotNetBar/EmptyKeys 대체는 "포팅"이 아니라 "재설계" | 일정 리스크 최대 | 화면 목록을 기능 단위로 축약, 1차는 CLI+핵심 뷰어만 |
-| 셰이더 | DXBC 23종 소스 없음 | 맵 비주얼 재현 한계 | 파라미터 표를 문서화하고 단계적 재현(물/빛 후순위) |
-| Spine | 공식 Rust 런타임 부재 | 아바타/맵 스파인 | v4 우선, v2는 폴백(정적 프레임) |
+| 셰이더 | DXBC 23종 소스 없음 | 맵 비주얼 재현 한계 | 파라미터 표를 문서화(`docs/shader-params.md`)하고 단계적 재현. `light`·`waterBack`·`waterFront`는 CPU로 완료, 나머지 20종은 이름만(이슈 #38) |
+| Spine | 공식 Rust 런타임 부재 | 아바타/맵 스파인 | **자체 런타임 구현**(JSON 2.x/4.x·바이너리 4.1). 2.x 바이너리·IK·deform은 남음(이슈 #36) |
 | 폰트 | 한국어 메트릭 의존 | 툴팁 레이아웃 | 폰트 번들 고정 + 측정 골든 |
-| 오디오/비디오 | Bass/libvpx 대체 | 기능 축소 가능 | M9로 미루고 초기엔 무음/정지 프레임 |
+| 오디오/비디오 | Bass/libvpx 대체 | 기능 축소 가능 | **오디오는 완료**(`symphonia`+`cpal`, ADR 0011). 비디오(MCV)는 헤더 판독(이슈 #29)과 VPX 디코더 결정 뒤 |
 | 결정(2026-12-09 확정, 이슈 #42) | ① 설정: 원본 `Setting.config`(XML)를 **1회 이관만**(양방향 호환 없음) ② 플러그인: **WASM, 1차는 내장**(Lua는 `mlua` 샌드박스로 별개) ③ **DB2 포함**, 업데이터는 배포 단계, 네트워크는 프로토콜 조사 뒤 결정 ④ UI: **한국어 기본 + 메시지 카탈로그** ⑤ 아바타 OpenAPI: **오프라인 코드 입출력 먼저**, API는 별도 이슈 | 설계 분기 해소 | `docs/progress.md` "설계 결정" 참고 |
 
 ---
