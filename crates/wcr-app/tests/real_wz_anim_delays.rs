@@ -190,6 +190,57 @@ fn scan_document(document: &Document, max_images: usize) -> (Vec<(String, Anim)>
     (all, images.len(), failed)
 }
 
+/// 가설별 한 사이클 길이 예측(ms). 누락·0 이하 지연이 있으면 `None`(별도 분류로 본다).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cycle {
+    raw: f64,
+    floor10: f64,
+    floor30: f64,
+    /// 각 지연을 60Hz 틱(16.667ms)의 배수로 올림.
+    tick60: f64,
+}
+
+impl Cycle {
+    /// 가설 사이의 최대 차이 ÷ 원값. 클수록 녹화로 가설을 가르기 쉽다.
+    fn spread(&self) -> f64 {
+        let all = [self.raw, self.floor10, self.floor30, self.tick60];
+        let max = all.iter().copied().fold(f64::MIN, f64::max);
+        let min = all.iter().copied().fold(f64::MAX, f64::min);
+        if self.raw > 0.0 {
+            (max - min) / self.raw
+        } else {
+            0.0
+        }
+    }
+}
+
+fn cycle(anim: &Anim) -> Option<Cycle> {
+    let mut total = Cycle {
+        raw: 0.0,
+        floor10: 0.0,
+        floor30: 0.0,
+        tick60: 0.0,
+    };
+    for delay in &anim.delays {
+        let d = *delay.as_ref().filter(|d| **d > 0)? as f64;
+        total.raw += d;
+        total.floor10 += d.max(10.0);
+        total.floor30 += d.max(30.0);
+        total.tick60 += (d / (1000.0 / 60.0)).ceil() * (1000.0 / 60.0);
+    }
+    Some(total)
+}
+
+/// 맨눈으로 관찰하기 쉬운 곳(배경·오브젝트·NPC는 맵에 가만히 있어도 반복 재생된다).
+fn easy_to_observe(path: &str) -> bool {
+    path.contains("/Obj/")
+        || path.contains("/Back/")
+        || path.starts_with("Obj/")
+        || path.starts_with("Back/")
+        || path.starts_with("Npc/")
+        || path.contains("/Npc/")
+}
+
 fn csv_line(path: &str, anim: &Anim) -> String {
     let known: Vec<i64> = anim.delays.iter().flatten().copied().collect();
     let delays = anim
@@ -198,8 +249,19 @@ fn csv_line(path: &str, anim: &Anim) -> String {
         .map(|d| d.map_or_else(|| "-".to_owned(), |v| v.to_string()))
         .collect::<Vec<_>>()
         .join(";");
+    let (f10, f30, t60, spread) = cycle(anim).map_or_else(
+        || (String::new(), String::new(), String::new(), String::new()),
+        |c| {
+            (
+                format!("{:.1}", c.floor10),
+                format!("{:.1}", c.floor30),
+                format!("{:.1}", c.tick60),
+                format!("{:.1}", c.spread() * 100.0),
+            )
+        },
+    );
     format!(
-        "\"{}\",{},{},{},{},{},{},\"{}\"",
+        "\"{}\",{},{},{},{},{},{},{f10},{f30},{t60},{spread},{},\"{}\"",
         path.replace('"', "\"\""),
         anim.frames,
         known.iter().sum::<i64>(),
@@ -207,8 +269,122 @@ fn csv_line(path: &str, anim: &Anim) -> String {
         known.iter().max().map_or_else(String::new, i64::to_string),
         anim.alpha_frames,
         anim.uol_frames,
+        u8::from(easy_to_observe(path)),
         delays
     )
+}
+
+/// CSV와 콘솔 요약·검증 후보를 낸다.
+fn write_report(
+    all: &[(String, Anim)],
+    image_count: usize,
+    max_images: usize,
+    failed: usize,
+    report_dir: &std::path::Path,
+) {
+    // CSV.
+    let mut csv = String::from(
+        "path,frames,total_ms,min,max,alpha_frames,uol_frames,sum_floor10,sum_floor30,sum_tick60,spread_pct,easy,delays\n",
+    );
+    for (path, anim) in all {
+        writeln!(csv, "{}", csv_line(path, anim)).unwrap();
+    }
+    let csv_path = report_dir.join("animations.csv");
+    std::fs::write(&csv_path, csv).unwrap();
+
+    // 분류별 개수와 지연 값 히스토그램.
+    let mut by_class: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut histogram: BTreeMap<i64, usize> = BTreeMap::new();
+    for (_, anim) in all {
+        for class in classes(anim) {
+            *by_class.entry(class).or_default() += 1;
+        }
+        for delay in anim.delays.iter().flatten() {
+            *histogram.entry(*delay).or_default() += 1;
+        }
+    }
+    println!(
+        "\n애니메이션 {}개(이미지 {}개 중 열기 실패 {failed}) — CSV: {}",
+        all.len(),
+        image_count.min(max_images),
+        csv_path.display()
+    );
+    println!("\n[분류별 애니메이션 수 — 한 애니메이션이 여러 분류에 걸린다]");
+    for (class, count) in &by_class {
+        println!("  {class:<18} {count}");
+    }
+    let mut top: Vec<_> = histogram.iter().collect();
+    top.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    println!("\n[프레임 delay 값 상위 25 — 값: 프레임 수]");
+    for (delay, count) in top.into_iter().take(25) {
+        println!("  {delay:>6}ms : {count}");
+    }
+
+    // 가설 분리력: 한 사이클 길이 예측이 가설마다 가장 크게 갈리는 애니메이션.
+    // 화면 녹화로 개별 프레임(10ms 대)을 재기는 어렵지만, 사이클을 수십~수백 번 돌려 평균 주기를 재면 된다.
+    println!(
+        "\n[가설 분리력 상위 — 사이클 예측(ms) raw / 하한10 / 하한30 / 60Hz틱, 프레임 3~12, 알파 없음]"
+    );
+    for easy_only in [true, false] {
+        let mut ranked: Vec<(&String, &Anim, Cycle)> = all
+            .iter()
+            .filter(|(path, a)| {
+                (3..=12).contains(&a.frames)
+                    && a.alpha_frames == 0
+                    && a.uol_frames == 0
+                    && easy_to_observe(path) == easy_only
+            })
+            .filter_map(|(path, a)| cycle(a).map(|c| (path, a, c)))
+            .filter(|(_, _, c)| c.spread() > 0.0)
+            .collect();
+        ranked.sort_by(|a, b| b.2.spread().total_cmp(&a.2.spread()).then(a.0.cmp(b.0)));
+        println!(
+            "\n  <{}>  (후보 {}개)",
+            if easy_only {
+                "관찰 쉬움: Obj·Back·Npc"
+            } else {
+                "그 외"
+            },
+            ranked.len()
+        );
+        for (path, anim, c) in ranked.into_iter().take(10) {
+            println!(
+                "    {path}  {:.0} / {:.0} / {:.0} / {:.0}  (분리 {:.0}%)  delays={:?}",
+                c.raw,
+                c.floor10,
+                c.floor30,
+                c.tick60,
+                c.spread() * 100.0,
+                anim.delays
+            );
+        }
+    }
+
+    // 검증 후보: 분류마다 프레임 4~12개인 것 중 짧은 순 5개. 대조군(uniform_30/10/100)도 포함.
+    println!(
+        "\n[검증 후보 — 영상 녹화로 클라이언트와 비교할 만한 것(프레임 4~12, 총 길이 짧은 순)]"
+    );
+    for class in [
+        "non_uniform",
+        "below_30",
+        "zero_or_negative",
+        "missing",
+        "alpha_timeline",
+        "uniform_other",
+        "uniform_30",
+        "uniform_10",
+        "uniform_100",
+    ] {
+        let mut picks: Vec<&(String, Anim)> = all
+            .iter()
+            .filter(|(_, a)| (4..=12).contains(&a.frames) && classes(a).contains(&class))
+            .collect();
+        picks.sort_by_key(|(path, a)| (a.delays.iter().flatten().sum::<i64>(), path.clone()));
+        println!("\n  <{class}>  (후보 {}개)", picks.len());
+        for (path, anim) in picks.into_iter().take(5) {
+            println!("    {path}  delays={:?}", anim.delays);
+        }
+    }
 }
 
 #[test]
@@ -297,7 +473,7 @@ fn scan_image_does_not_descend_into_animations() {
     assert_eq!(found[0].0, "Mob/100.img/stand");
     assert_eq!(
         csv_line(&found[0].0, &found[0].1),
-        "\"Mob/100.img/stand\",2,180,90,90,0,0,\"90;90\""
+        "\"Mob/100.img/stand\",2,180,90,90,0,0,180.0,180.0,200.0,11.1,0,\"90;90\""
     );
 }
 
@@ -316,9 +492,13 @@ fn scans_a_synthetic_wz_end_to_end() {
         !found.is_empty(),
         "합성 애니메이션 WZ에서 애니메이션을 찾지 못했다"
     );
-    for (path, anim) in &found {
-        println!("{path} frames={} delays={:?}", anim.frames, anim.delays);
-    }
+    let report_dir = std::env::temp_dir().join(format!("wcr-anim-report-{}", std::process::id()));
+    std::fs::create_dir_all(&report_dir).unwrap();
+    write_report(&found, images, usize::MAX, failed, &report_dir);
+    let csv = std::fs::read_to_string(report_dir.join("animations.csv")).unwrap();
+    std::fs::remove_dir_all(&report_dir).ok();
+    assert!(csv.starts_with("path,frames,total_ms"));
+    assert!(csv.contains("0100100.img/stand"), "{csv}");
 }
 
 #[test]
@@ -343,65 +523,5 @@ fn scan_real_wz_animation_delays() {
     let (all, image_count, failed) = scan_document(&document, max_images);
     println!("이미지 {image_count}개 발견");
 
-    // CSV.
-    let mut csv = String::from("path,frames,total_ms,min,max,alpha_frames,uol_frames,delays\n");
-    for (path, anim) in &all {
-        writeln!(csv, "{}", csv_line(path, anim)).unwrap();
-    }
-    let csv_path = report_dir.join("animations.csv");
-    std::fs::write(&csv_path, csv).unwrap();
-
-    // 분류별 개수와 지연 값 히스토그램.
-    let mut by_class: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut histogram: BTreeMap<i64, usize> = BTreeMap::new();
-    for (_, anim) in &all {
-        for class in classes(anim) {
-            *by_class.entry(class).or_default() += 1;
-        }
-        for delay in anim.delays.iter().flatten() {
-            *histogram.entry(*delay).or_default() += 1;
-        }
-    }
-    println!(
-        "\n애니메이션 {}개(이미지 {}개 중 열기 실패 {failed}) — CSV: {}",
-        all.len(),
-        image_count.min(max_images),
-        csv_path.display()
-    );
-    println!("\n[분류별 애니메이션 수 — 한 애니메이션이 여러 분류에 걸린다]");
-    for (class, count) in &by_class {
-        println!("  {class:<18} {count}");
-    }
-    let mut top: Vec<_> = histogram.iter().collect();
-    top.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-    println!("\n[프레임 delay 값 상위 25 — 값: 프레임 수]");
-    for (delay, count) in top.into_iter().take(25) {
-        println!("  {delay:>6}ms : {count}");
-    }
-
-    // 검증 후보: 분류마다 프레임 4~12개인 것 중 짧은 순 5개. 대조군(uniform_30/10/100)도 포함.
-    println!(
-        "\n[검증 후보 — 영상 녹화로 클라이언트와 비교할 만한 것(프레임 4~12, 총 길이 짧은 순)]"
-    );
-    for class in [
-        "non_uniform",
-        "below_30",
-        "zero_or_negative",
-        "missing",
-        "alpha_timeline",
-        "uniform_other",
-        "uniform_30",
-        "uniform_10",
-        "uniform_100",
-    ] {
-        let mut picks: Vec<&(String, Anim)> = all
-            .iter()
-            .filter(|(_, a)| (4..=12).contains(&a.frames) && classes(a).contains(&class))
-            .collect();
-        picks.sort_by_key(|(path, a)| (a.delays.iter().flatten().sum::<i64>(), path.clone()));
-        println!("\n  <{class}>  (후보 {}개)", picks.len());
-        for (path, anim) in picks.into_iter().take(5) {
-            println!("    {path}  delays={:?}", anim.delays);
-        }
-    }
+    write_report(&all, image_count, max_images, failed, &report_dir);
 }
