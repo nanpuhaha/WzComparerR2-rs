@@ -12,5 +12,9 @@ repository.workspace = true
 [dependencies]
 wcr-wz.workspace = true
 
+[dev-dependencies]
+# 노드 트리만으로 만든 `WzImage`(픽셀 없음)로 애니메이션 모델을 단위 테스트한다.
+wcr-wz = { workspace = true, features = ["fixtures"] }
+
 [lints]
 workspace = true

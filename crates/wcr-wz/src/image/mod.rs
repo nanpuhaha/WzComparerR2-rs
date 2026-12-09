@@ -89,6 +89,23 @@ pub struct WzImage {
 }
 
 impl WzImage {
+    /// 노드 트리만으로 이미지를 만든다(테스트 전용 — 픽셀 블록이 없다).
+    ///
+    /// `wcr-core`의 애니메이션 모델은 노드 구조만 보므로, 픽셀 없는 이미지로도 충분하다.
+    #[cfg(feature = "fixtures")]
+    #[must_use]
+    pub fn from_root_for_test(root: WzNode) -> Self {
+        Self {
+            name: root.name.clone(),
+            offset: 0,
+            compressed_size: 0,
+            checksum: 0,
+            key_kind: KeyKind::Kms,
+            root,
+            data: Vec::new(),
+        }
+    }
+
     /// img 블록 바이트로 노드 트리를 만든다.
     ///
     /// `expected_checksum`이 `Some`이면 바이트 합 체크섬을 검증한다(원본은

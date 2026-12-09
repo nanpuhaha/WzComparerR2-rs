@@ -19,6 +19,7 @@
 
 pub mod atlas;
 pub mod binary;
+pub mod binary_v2;
 pub mod json;
 pub mod pose;
 
