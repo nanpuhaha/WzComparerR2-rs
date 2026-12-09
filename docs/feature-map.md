@@ -360,7 +360,7 @@ wcr-app/src/
 | MAP-09 | 미니맵 | `UI/UIMiniMap.cs`, `UIMinimap2.cs`, `UIMiniMap3.cs` | `ui::minimap` | L | 축척/마스크. **Slice 2(12-05)**: `render_minimap`(width/height/center·`_outlink` 캔버스 합성 + 카메라 사각형 오버레이), 탭 토글. `canvasN`·포탈/NPC 아이콘·마스크는 남음. |
 | MAP-10 | 인게임 UI(채팅/툴팁/옵션/댄마쿠) | `UI/UIChatBox.cs`, `Tooltip2.cs`, `UIOptions.cs`, `UIDanmaku.cs`; 채팅 명령은 `FrmMapRender2.cs` 스위치(`/summon`, `/spine`, `/skill`, `/minimap`, `/map`, `/scene`, `/back`, `/date`, `/history`, `/home`, `/multibgm`, `/quest`, `/questex`, `/ani`, `/help`) + `CommandParser.cs`(옵션) | `ui::*` (egui) | XL | EmptyKeys 대체, 명령어는 기능 ID와 1:1 매핑. **구현(12-05)**: egui 채팅·옵션·단축키(명령 7종)·포탈 툴팁. 댄마쿠·명령 15종 전부는 남음 |
 | MAP-11 | 오디오/BGM/효과음 | `Music.cs`, `FrmMapRender2` 사운드 캐시 | `wcr-render::audio` | M | Bass 대체 **완료**(ADR 0011): `symphonia`(순수 Rust)로 MP3→f32 PCM, `cpal`로 장치 출력. 채널·샘플레이트는 선형 보간으로 장치에 맞추고, 희소하게 추가한 의존성 경계는 `xtask verify-arch`가 강제. 장치가 없으면 `NullBackend` 무음 폴백. 샘플 캐시·BGM 크로스페이드·핫플러그 재열기는 다음 단계 |
-| MAP-12 | 스파인 오브젝트/선택기 | `Animation/*`, `UI/UISpineSelector.cs` | `map::spine` | L | v2/v4. **구현(12-05)**: JSON 2.x/4.x·바이너리 4.x·애틀러스·타임라인 포즈·선택기. 2.x 바이너리·IK/deform은 남음. **Slice 2~4(12-05)**: `anim::spine` 런타임(JSON 2.x/4.x·바이너리 4.1·애틀러스·rotate/attachment/color/drawOrder)과 탭 선택기. PR #12에서 4.0/4.2 거부·스킨 키·ALPHA/RGB·drawOrder·TransformMode를 고쳤다. IK/deform/2.x 바이너리는 남음. |
+| MAP-12 | 스파인 오브젝트/선택기 | `Animation/*`, `UI/UISpineSelector.cs` | `map::spine` | L | v2/v4. **구현(12-05)**: JSON 2.x/4.x·바이너리 4.x·애틀러스·타임라인 포즈·선택기. 2.x 바이너리·IK/deform은 남음. **Slice 2~4(12-05)**: `anim::spine` 런타임(JSON 2.x/4.x·바이너리 4.1·애틀러스·rotate/attachment/color/drawOrder)과 탭 선택기. PR #12에서 4.0/4.2 거부·스킨 키·ALPHA/RGB·drawOrder·TransformMode를 고쳤다. IK/deform/2.x 바이너리는 남음(2.x 바이너리는 12-09 `anim::spine::binary_v2`가 Spine 2.1 레이아웃으로 읽는다). |
 | MAP-13 | 스킬 프리뷰/드래그 아이템 | `Patches2/SkillItem.cs`, `Draggable*.cs` | `map::patches` | M | 가이드/스냅. **Slice 3(12-05)**: `MapViewOptions::previews`(월드 좌표 배치·끌기·지우기·통계). 스킬 ID→이펙트 경로 자동 해석은 남음. |
 | MAP-14 | 캡처(스크린샷/녹화) | `Patches2/CaptureRectItem.cs`, `FrmCaptureAniOptions` | `capture.rs` | M | GIF/APNG 연동. **Slice 3(12-05)**: 전체 맵 PNG(2048 블록 합성, 16M 픽셀 초과 시 비율 축소, 불투명 검정 배경), `parallax_center` 고정으로 이음매 제거. 녹화(APNG/GIF/MP4)는 EXP-03. |
 
@@ -373,10 +373,10 @@ wcr-app/src/
 | AVT-03 | 프리즘 염색 | `Prism.cs`, `PrismDataCollection.cs` | `avatar::prism` | M | 16비트 판정, 순흑 |
 | AVT-04 | 의자/테이밍/반지 | `ChairPart.cs`, `AvatarCanvas` Ring1~4 | `avatar::chair` | M | 스케일/오프셋 |
 | AVT-05 | 코드 입출력(아바타 코드) | `UI/AvatarCodeForm.cs`, `AvatarAPIForm.cs`, `OpenAPI/*` | `openapi.rs` | L | ver 32~44 포맷 |
-| ANI-01 | 프레임 애니메이션 | `Common/Animation/FrameAnimationData.cs`, `FrameAnimator.cs` | `anim::frame` | M | delay/absolute delay |
-| ANI-02 | 멀티프레임(seotbeo) | `MultiFrameAnimationData.cs`, `MultiFrameAnimator.cs` | `anim::multi` | M | 합성/중첩 |
+| ANI-01 | 프레임 애니메이션 | `Common/Animation/FrameAnimationData.cs`, `FrameAnimator.cs` | `anim::frame` | M | delay/absolute delay. 구현 위치는 `anim::frames`(원본 `Frame.CreateFromNode`의 delay 절댓값·0→120ms, UOL·`_inlink`/`_outlink`, 부위 한 겹(`stand1/0/cape`)) |
+| ANI-02 | 멀티프레임(seotbeo) | `MultiFrameAnimationData.cs`, `MultiFrameAnimator.cs` | `anim::multi` | M | 합성/중첩. `anim::multi`(행 지연 공유·부위 이름) + `anim::overlay`(합성 계획 — 픽셀은 `render::capture`) |
 | ANI-03 | 스파인 v2/v4 | `SpineAnimationDataV2/V4.cs`, `SpineAnimator*`, `SpineLoader.cs` | `anim::spine` | XL | 런타임 직접 구현 |
-| ANI-04 | 애니메이션 컨트롤/캡처 | `Controls/AnimationControl.cs`, `AnimationRecoder.cs`, `OverlayOptions.cs` | `render::capture` | L | 오버레이 창 |
+| ANI-04 | 애니메이션 컨트롤/캡처 | `Controls/AnimationControl.cs`, `AnimationRecoder.cs`, `OverlayOptions.cs` | `render::capture` | L | 오버레이 창. GPU 없이 RGBA8 합성(`capture` 모듈) — GIF/APNG/PNG 시퀀스. MP4는 없다 |
 
 ### F. 주변 기능
 

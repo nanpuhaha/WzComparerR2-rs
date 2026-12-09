@@ -259,6 +259,88 @@ pub fn sample_uol_animation_wz_bytes() -> Vec<u8> {
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
 
+/// ANI-01/02/04 테스트용 합성 WZ — 프레임 애니메이션 두 벌과 멀티프레임 한 벌.
+///
+/// `ani.img`
+/// * `base/0`(100ms, 빨강 2×2, origin (1,1)), `base/1`(200ms, 파랑 2×2, origin (1,1))
+/// * `add/0`(100ms, 초록 1×1), `add/1`(100ms, 노랑 1×1)
+/// * `ring/0`(delay 80: `nw` 2×1, `c` 1×1), `ring/1`(delay 40: `nw`, `c`) — 멀티프레임
+#[must_use]
+pub fn sample_animation_layers_wz_bytes() -> Vec<u8> {
+    // ARGB8888은 실제로 BGRA 바이트 순서다(`texture::decode` 머리말).
+    const RED: [u8; 2 * 2 * 4] = [0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0];
+    const BLUE: [u8; 2 * 2 * 4] = [255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const YELLOW: [u8; 4] = [255, 255, 0, 255];
+    const NW: [u8; 2 * 4] = [255, 0, 0, 255, 0, 255, 0, 255];
+    const C: [u8; 4] = [0, 0, 255, 255];
+
+    let frame = |delay: i32, pixels: &'static [u8], width: i32, height: i32, origin: (i32, i32)| {
+        ImgValue::Object(vec![
+            ("origin", ImgValue::Vector(origin.0, origin.1)),
+            ("delay", ImgValue::Int(delay)),
+            (
+                "canvas",
+                ImgValue::Canvas {
+                    width,
+                    height,
+                    format: 2,
+                    scale: 0,
+                    pages: 0,
+                    pixels,
+                },
+            ),
+        ])
+    };
+
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        (
+            "base",
+            ImgValue::Object(vec![
+                ("0", frame(100, &RED, 2, 2, (1, 1))),
+                ("1", frame(200, &BLUE, 2, 2, (1, 1))),
+            ]),
+        ),
+        (
+            "add",
+            ImgValue::Object(vec![
+                ("0", frame(100, &GREEN, 1, 1, (0, 0))),
+                ("1", frame(100, &YELLOW, 1, 1, (0, 0))),
+            ]),
+        ),
+        (
+            "ring",
+            ImgValue::Object(vec![
+                (
+                    "0",
+                    ImgValue::Object(vec![
+                        ("delay", ImgValue::Int(80)),
+                        ("nw", frame(0, &NW, 2, 1, (0, 0))),
+                        ("c", frame(0, &C, 1, 1, (0, 0))),
+                    ]),
+                ),
+                (
+                    "1",
+                    ImgValue::Object(vec![
+                        ("delay", ImgValue::Int(40)),
+                        ("nw", frame(0, &NW, 2, 1, (0, 0))),
+                        ("c", frame(0, &C, 1, 1, (0, 0))),
+                    ]),
+                ),
+            ]),
+        ),
+    ]);
+    let image = builder.finish();
+    let entries = vec![Spec::Image {
+        name: "ani.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
 /// 링크가 실제 그림으로 바뀐 두 벌 `(신버전, 구버전)` — CMP-02 링크 해석 검증용.
 ///
 /// 두 벌 모두 `0100.img/info/iconRaw`와 `0101.img/info/iconRaw`가 **같은 픽셀**을 든다.
