@@ -208,6 +208,7 @@ fn real_map_back_animations_read_every_frame() {
     let mut checked = 0_usize;
     let mut multiple = 0_usize;
     let mut frames_total = 0_usize;
+    let mut recorded = 0_usize;
     for path in paths {
         // 캔버스 자식이 곧 프레임인 모양인지(`back/0`이 캔버스) 먼저 본다.
         let expected = {
@@ -261,6 +262,33 @@ fn real_map_back_animations_read_every_frame() {
         frames_total += got;
         if got > 1 {
             multiple += 1;
+        }
+        // 여러 프레임짜리 배경 하나는 실제로 녹화까지 해 본다(합성·인코딩 경로).
+        if recorded == 0 && got > 1 {
+            state.animation.format = CaptureFormat::Apng;
+            let AppState {
+                document,
+                animation,
+                ..
+            } = &mut state;
+            let document = document.as_ref().expect("문서");
+            let out = std::env::temp_dir().join(format!("wcr-back-ani-{}", std::process::id()));
+            let exported = animation.export(document, &out, "back").expect("APNG 녹화");
+            let info = decode_apng(&std::fs::read(&exported).expect("파일")).expect("APNG 되읽기");
+            assert!(
+                info.frames.len() > 1,
+                "{} — 녹화 프레임이 {}장뿐이다",
+                path.display(),
+                info.frames.len()
+            );
+            println!(
+                "녹화 {} — APNG {}프레임 {}×{}",
+                path.display(),
+                info.frames.len(),
+                info.width,
+                info.height
+            );
+            recorded += 1;
         }
     }
     println!("back 애니메이션 {checked}개 · 여러 프레임 {multiple}개 · 프레임 합계 {frames_total}");
