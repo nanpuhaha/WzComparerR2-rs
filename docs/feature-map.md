@@ -383,7 +383,7 @@ wcr-app/src/
 | ID | 기능 | 근거 | Rust | 난이도 | 주의 |
 |---|---|---|---|---|---|
 | APP-01 | 데스크톱 셸(트리/탭/미리보기/상태바) | `MainForm*.cs`(수천 줄), `PictureBoxEx.cs`, `HistoryList.cs` | `wcr-app::{document,path,tabs,app}` | XL | DotNetBar → `egui_dock`. 1차 슬라이스(12-03): 문서 열기(WZ·폴더·MS)·경로 기반 트리·캔버스/사운드/UOL 미리보기(ADR 0007). 2차 슬라이스(12-03): 파일/폴더 대화상자·최근 문서·창/패널 상태 저장(ADR 0008), PNG 내보내기(ADR 0009), 사운드 재생 엔진(ADR 0010). 3차(12-04): 거대 트리 가상화(`tree::VisibleTree`+`show_rows`)·이미지 LRU·이미지 내부 검색 탭(SRCH-02). 이어서 MapRender·CharaSim·EasyComparer·Catalog·Batch·WorldMap 탭, `open_path` 원자 교체(이전 문서 상태·캐시 전부 초기화, 고정 해제 시 상한까지 축출). 남은 것: 툴팁 탭(원본 `Tooltip2.cs`). |
-| APP-02 | 옵션/설정 저장 | `Config/*`(ConfigManager, 섹션 속성), `WcR2Config.cs` | `wcr-app::settings` + `dialog` | M | 원본 INI는 리플렉션 기반이라 1:1 대응 없음 → `key=value` 텍스트로 자체 구현(ADR 0008). `rfd` 대신 **앱 안 대화상자**(.wz/.ms 필터·폴더 모드·경로 입력)로 CI/헤드리스에서 클릭 검증. 패널 비율은 `DockState` 직렬화 대신 분할 `fraction`을 읽어 복원. 저장은 임시 파일→rename, 깨진 줄은 항목별 기본값 |
+| APP-02 | 옵션/설정 저장 | `Config/*`(ConfigManager, 섹션 속성), `WcR2Config.cs` | `wcr-app::settings` + `dialog` | M | 원본은 .NET `System.Configuration` XML(`Setting.config`, 실행 파일 폴더, 섹션 `WcR2.*`, 키는 `[ConfigurationProperty]` 이름)이다. `WcR2.UIState`는 WinForms 레이아웃 키(리본·스플리터·열 너비)라 옮길 수 없지만 `ImageHandler`·`CharaSim`·`MapRender` 섹션은 의미 있는 이름이라 **1회 이관 가져오기**가 가능하다(이슈 #42 결정 1). 저장은 `key=value` 텍스트로 자체 구현(ADR 0008). `rfd` 대신 **앱 안 대화상자**(.wz/.ms 필터·폴더 모드·경로 입력)로 CI/헤드리스에서 클릭 검증. 패널 비율은 `DockState` 직렬화 대신 분할 `fraction`을 읽어 복원. 저장은 임시 파일→rename, 깨진 줄은 항목별 기본값 |
 | APP-03 | 이미지 처리 옵션(배경/알파/모자이크) | `Config/ImageHandlerConfig.cs`, `MosaicInfo.cs`, `FrmQuickViewSetting` | `render::paint` | M | |
 | APP-04 | 플러그인 호스트 | `PluginBase/*`, `PluginLoadContext.cs` | `app::plugin` | M | Rust에선 WASM/dylib |
 | APP-05 | Lua 콘솔 | `LuaConsole/*`, `LuaSandbox.cs` | `app::lua` (mlua) | M | 샌드박스 API |
@@ -518,7 +518,7 @@ wcr-app/src/
 | P-32 | `List.wz`, `base.wz`, ext wz 자동탐지 | 병합 트리 | 로더 정책으로 이식 |
 | P-33 | 손상/미지원 WZ | 예외 vs 폴백 | seotbeo `WzImageScanner` 폴백 유지 |
 | P-34 | 텍스트 img(V1/V2) | XML 유사 포맷 | 자체 파서(빠른 SAX 스타일) |
-| P-35 | INI 설정(ConfigManager) | 섹션/속성 리플렉션 | `serde` + 자체 INI (기존 파일 호환 여부 결정 필요) |
+| P-35 | 설정(ConfigManager) | `System.Configuration` XML(`Setting.config`) 섹션/속성 리플렉션 | 자체 `key=value`(ADR 0008) + 원본 XML 1회 이관(이슈 #42 결정 1) |
 | P-36 | 업데이터 자기교체 | Windows 배치/스크립트 | 플랫폼별 교체 전략(별도 프로세스) |
 
 ### 7.5 기능별 의미 엣지케이스
@@ -572,7 +572,7 @@ wcr-app/src/
 | Spine | 공식 Rust 런타임 부재 | 아바타/맵 스파인 | v4 우선, v2는 폴백(정적 프레임) |
 | 폰트 | 한국어 메트릭 의존 | 툴팁 레이아웃 | 폰트 번들 고정 + 측정 골든 |
 | 오디오/비디오 | Bass/libvpx 대체 | 기능 축소 가능 | M9로 미루고 초기엔 무음/정지 프레임 |
-| 결정(2026-12-09 확정, 이슈 #42) | ① 설정 INI: **1회 이관만**(양방향 호환 없음) ② 플러그인: **WASM, 1차는 내장**(Lua는 `mlua` 샌드박스로 별개) ③ **DB2 포함**, 업데이터는 배포 단계, 네트워크는 프로토콜 조사 뒤 결정 ④ UI: **한국어 기본 + 메시지 카탈로그** ⑤ 아바타 OpenAPI: **오프라인 코드 입출력 먼저**, API는 별도 이슈 | 설계 분기 해소 | `docs/progress.md` "설계 결정" 참고 |
+| 결정(2026-12-09 확정, 이슈 #42) | ① 설정: 원본 `Setting.config`(XML)를 **1회 이관만**(양방향 호환 없음) ② 플러그인: **WASM, 1차는 내장**(Lua는 `mlua` 샌드박스로 별개) ③ **DB2 포함**, 업데이터는 배포 단계, 네트워크는 프로토콜 조사 뒤 결정 ④ UI: **한국어 기본 + 메시지 카탈로그** ⑤ 아바타 OpenAPI: **오프라인 코드 입출력 먼저**, API는 별도 이슈 | 설계 분기 해소 | `docs/progress.md` "설계 결정" 참고 |
 
 ---
 
