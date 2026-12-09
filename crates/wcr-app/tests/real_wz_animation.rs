@@ -160,3 +160,110 @@ fn real_cape_animations_play_and_record() {
         "`_outlink` 프레임을 하나도 풀지 못했다 — 링크 해석 경로를 확인하라"
     );
 }
+
+/// `Map/Back/*.img/back` — 프레임이 **캔버스 자식**(`0`,`1`,…)인 애니메이션.
+///
+/// 예전에는 캔버스 자식이 있다는 이유로 애니메이션 노드를 한 장짜리로 봐서, 21프레임짜리
+/// 배경이 1×1 자리표시자 한 장으로 보였다(원본은 `frameNode.Value is Wz_Png`로 판정한다).
+#[test]
+#[ignore = "실데이터 필요(WCR_REAL_WZ_DIR)"]
+fn real_map_back_animations_read_every_frame() {
+    let Some(root) = real_root() else {
+        return;
+    };
+    let back = root.join("Map/Back");
+    if !back.exists() {
+        println!("Back 세트가 없다: {}", back.display());
+        return;
+    }
+    let mut state = AppState::empty();
+    state.open_path(&back).expect("Back 열기");
+    state.expand_all();
+    state.ensure_tree_rows();
+    let images: Vec<NodePath> = state
+        .tree
+        .rows()
+        .iter()
+        .filter(|row| {
+            state
+                .document()
+                .is_some_and(|document| document.is_image_node(&row.path))
+        })
+        .take(40)
+        .map(|row| row.path.clone())
+        .collect();
+    for image in images {
+        state.toggle(&image);
+    }
+    while state.ensure_expanded_images() {}
+    state.expand_all();
+    state.ensure_tree_rows();
+    let paths: Vec<NodePath> = state
+        .tree
+        .rows()
+        .iter()
+        .filter(|row| row.label == "back")
+        .map(|row| row.path.clone())
+        .collect();
+    let mut checked = 0_usize;
+    let mut multiple = 0_usize;
+    let mut frames_total = 0_usize;
+    for path in paths {
+        // 캔버스 자식이 곧 프레임인 모양인지(`back/0`이 캔버스) 먼저 본다.
+        let expected = {
+            let Some(document) = state.document() else {
+                break;
+            };
+            let Some((image_path, inner)) = document.image_ancestor(&path) else {
+                continue;
+            };
+            let Ok(image) = document.open_image_by_path(&image_path.name_path()) else {
+                continue;
+            };
+            let Some(node) = image.root.find_path(&inner.name_path()) else {
+                continue;
+            };
+            let Some(first) = node.find("0") else {
+                continue;
+            };
+            if !matches!(first.value, wcr_wz::WzValue::Canvas(_)) {
+                continue;
+            }
+            let mut count = 0_usize;
+            while node
+                .children
+                .iter()
+                .any(|child| child.name == count.to_string())
+            {
+                count += 1;
+            }
+            count
+        };
+        if expected == 0 {
+            continue;
+        }
+        let revision = state.document().expect("문서").revision();
+        let AppState {
+            document,
+            animation,
+            ..
+        } = &mut state;
+        let document = document.as_ref().expect("문서");
+        animation.sync(document, &path, revision);
+        let got = animation.frames.as_ref().map_or(0, |data| data.len());
+        assert_eq!(
+            got,
+            expected,
+            "{} — 프레임 {expected}장 중 {got}장만 읽었다",
+            path.display()
+        );
+        checked += 1;
+        frames_total += got;
+        if got > 1 {
+            multiple += 1;
+        }
+    }
+    println!("back 애니메이션 {checked}개 · 여러 프레임 {multiple}개 · 프레임 합계 {frames_total}");
+    assert!(checked > 0, "`back` 애니메이션을 하나도 읽지 못했다");
+    assert!(multiple > 0, "여러 프레임짜리 배경이 하나도 없다");
+}

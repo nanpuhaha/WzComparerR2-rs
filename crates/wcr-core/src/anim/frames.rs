@@ -848,8 +848,16 @@ fn collect_frames(
     };
 
     // 캔버스 하나(또는 링크 자리표시자)면 한 장짜리다.
-    let linked = node.find("_inlink").is_some() || node.find("_outlink").is_some();
-    if linked || canvas_of(node).is_some() {
+    //
+    // **숫자 프레임(`0`,`1`,…)이 있으면 애니메이션이다** — `Map/Back/*.img/back`처럼 프레임이
+    // 캔버스 자식인 경우, 캔버스 자식이 있다고 한 장으로 보면 21프레임짜리 배경이 1×1 한 장이
+    // 된다(원본은 `frameNode.Value is Wz_Png`로 판정하므로 이 노드는 애니메이션이다).
+    let linked = node.find("_inlink").is_some()
+        || node.find("_outlink").is_some()
+        || node.find("source").is_some();
+    let own_canvas = matches!(node.value, WzValue::Canvas(_));
+    let single_canvas = own_canvas || (canvas_of(node).is_some() && node.find("0").is_none());
+    if linked || single_canvas {
         let mut frame = frame_at(image, node, inner, links)?;
         frame.image = image_key.map(str::to_owned).or(frame.image);
         return Some(vec![frame]);
@@ -1300,6 +1308,77 @@ mod tests {
             FrameAnimationData::from_image(&image, "stand", &FrameOptions::default(), &mut NoLinks)
                 .is_none()
         );
+    }
+
+    /// `Map/Back/*.img/back` 모양 — 애니메이션 노드의 **캔버스 자식**이 곧 프레임이다.
+    /// 캔버스 자식이 있다고 한 장으로 보면 21프레임 배경이 1×1 한 장이 된다.
+    #[test]
+    fn canvas_children_with_numeric_names_are_frames() {
+        struct Links;
+        impl FrameLinks for Links {
+            fn outlink_frame(&mut self, url: &str) -> Option<Frame> {
+                let node = dir(
+                    "frame",
+                    vec![
+                        int("z", 0),
+                        WzNode {
+                            name: "canvas".to_owned(),
+                            value: WzValue::Canvas(WzCanvas {
+                                width: 4,
+                                height: 3,
+                                format: 2,
+                                scale: 0,
+                                pages: 0,
+                                unknown1: 0,
+                                data_offset: 0,
+                                data_length: 0,
+                            }),
+                            children: Vec::new(),
+                        },
+                    ],
+                );
+                let _ = url;
+                Frame::from_node(&node, Some("_Canvas/x.img".to_owned()), "frame".to_owned())
+            }
+        }
+        let placeholder = |index: usize| WzNode {
+            name: index.to_string(),
+            value: WzValue::Canvas(WzCanvas {
+                width: 1,
+                height: 1,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                unknown1: 0,
+                data_offset: 0,
+                data_length: 0,
+            }),
+            children: vec![WzNode {
+                name: "_outlink".to_owned(),
+                value: WzValue::String(format!("Map/Back/_Canvas/x.img/back/{index}")),
+                children: Vec::new(),
+            }],
+        };
+        let root = dir(
+            "x.img",
+            vec![anim(
+                "back",
+                vec![placeholder(0), placeholder(1), placeholder(2)],
+            )],
+        );
+        let image = image_from(root);
+        let data =
+            FrameAnimationData::from_image(&image, "back", &FrameOptions::default(), &mut Links)
+                .expect("프레임 3장");
+        assert_eq!(data.len(), 3);
+        assert_eq!(
+            (data.frames()[0].width(), data.frames()[0].height()),
+            (4, 3)
+        );
+        // 링크를 못 풀어도 프레임 수는 3이다(자리표시자를 그리지 않을 뿐이다).
+        let empty =
+            FrameAnimationData::from_image(&image, "back", &FrameOptions::default(), &mut NoLinks);
+        assert!(empty.is_none(), "링크를 못 풀면 그릴 프레임이 없다");
     }
 
     #[test]
