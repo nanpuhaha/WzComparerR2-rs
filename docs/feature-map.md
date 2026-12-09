@@ -373,10 +373,10 @@ wcr-app/src/
 | AVT-03 | 프리즘 염색 | `Prism.cs`, `PrismDataCollection.cs` | `avatar::prism` | M | 16비트 판정, 순흑 |
 | AVT-04 | 의자/테이밍/반지 | `ChairPart.cs`, `AvatarCanvas` Ring1~4 | `avatar::chair` | M | 스케일/오프셋 |
 | AVT-05 | 코드 입출력(아바타 코드) | `UI/AvatarCodeForm.cs`, `AvatarAPIForm.cs`, `OpenAPI/*` | `openapi.rs` | L | ver 32~44 포맷 |
-| ANI-01 | 프레임 애니메이션 | `Common/Animation/FrameAnimationData.cs`, `FrameAnimator.cs` | `anim::frame` | M | delay/absolute delay |
-| ANI-02 | 멀티프레임(seotbeo) | `MultiFrameAnimationData.cs`, `MultiFrameAnimator.cs` | `anim::multi` | M | 합성/중첩 |
+| ANI-01 | 프레임 애니메이션 | `Common/Animation/FrameAnimationData.cs`, `FrameAnimator.cs` | `anim::frame` | M | delay/absolute delay. 구현 위치는 `anim::frames`(원본 `Frame.CreateFromNode`의 delay 절댓값·0→120ms, UOL·`_inlink`/`_outlink`, 부위 한 겹(`stand1/0/cape`)) |
+| ANI-02 | 멀티프레임(seotbeo) | `MultiFrameAnimationData.cs`, `MultiFrameAnimator.cs` | `anim::multi` | M | 합성/중첩. `anim::multi`(행 지연 공유·부위 이름) + `anim::overlay`(합성 계획 — 픽셀은 `render::capture`) |
 | ANI-03 | 스파인 v2/v4 | `SpineAnimationDataV2/V4.cs`, `SpineAnimator*`, `SpineLoader.cs` | `anim::spine` | XL | 런타임 직접 구현 |
-| ANI-04 | 애니메이션 컨트롤/캡처 | `Controls/AnimationControl.cs`, `AnimationRecoder.cs`, `OverlayOptions.cs` | `render::capture` | L | 오버레이 창 |
+| ANI-04 | 애니메이션 컨트롤/캡처 | `Controls/AnimationControl.cs`, `AnimationRecoder.cs`, `OverlayOptions.cs` | `render::capture` | L | 오버레이 창. GPU 없이 RGBA8 합성(`capture` 모듈) — GIF/APNG/PNG 시퀀스. MP4는 없다 |
 
 ### F. 주변 기능
 
