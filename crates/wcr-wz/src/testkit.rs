@@ -195,6 +195,70 @@ pub fn sample_animation_wz_bytes() -> Vec<u8> {
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
 
+/// `Uol` 프레임과 `_inlink` 자리표시자 프레임이 섞인 애니메이션(EXP-03 검증용).
+///
+/// * `stand/0` — 2×2 캔버스(빨간색), delay 100.
+/// * `stand/1` — `Uol "../stand/0"`, delay 250(같은 그림을 다시 보여 준다).
+/// * `stand/2` — 1×1 자리표시자 + `_inlink "stand/0/canvas"`, delay 120.
+#[must_use]
+pub fn sample_uol_animation_wz_bytes() -> Vec<u8> {
+    const FRAME_0: [u8; 2 * 2 * 4] = [255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0];
+    const PLACEHOLDER: [u8; 4] = [255, 0, 255, 255];
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "stand",
+        ImgValue::Object(vec![
+            (
+                "0",
+                ImgValue::Object(vec![
+                    ("origin", ImgValue::Vector(1, 2)),
+                    ("delay", ImgValue::Int(100)),
+                    (
+                        "canvas",
+                        ImgValue::Canvas {
+                            width: 2,
+                            height: 2,
+                            format: 2,
+                            scale: 0,
+                            pages: 0,
+                            pixels: &FRAME_0,
+                        },
+                    ),
+                ]),
+            ),
+            // 실제 WZ처럼 **프레임 노드 자체**가 UOL이다(이전 프레임을 다시 보여 준다).
+            ("1", ImgValue::Uol("../stand/0")),
+            (
+                "2",
+                ImgValue::Object(vec![
+                    ("origin", ImgValue::Vector(1, 2)),
+                    ("delay", ImgValue::Int(120)),
+                    (
+                        "canvas",
+                        ImgValue::Canvas {
+                            width: 1,
+                            height: 1,
+                            format: 2,
+                            scale: 0,
+                            pages: 0,
+                            pixels: &PLACEHOLDER,
+                        },
+                    ),
+                    ("_inlink", ImgValue::String("stand/0/canvas")),
+                ]),
+            ),
+        ]),
+    )]);
+    let image = builder.finish();
+    let entries = vec![Spec::Image {
+        name: "0100100.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
 /// 링크가 실제 그림으로 바뀐 두 벌 `(신버전, 구버전)` — CMP-02 링크 해석 검증용.
 ///
 /// 두 벌 모두 `0100.img/info/iconRaw`와 `0101.img/info/iconRaw`가 **같은 픽셀**을 든다.
