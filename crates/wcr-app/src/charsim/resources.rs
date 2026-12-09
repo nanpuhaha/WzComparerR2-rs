@@ -16,12 +16,20 @@ use super::find_data_root;
 
 /// `_Canvas` 패키지 캐시 상한(메모리 상한 보호).
 const MAX_CANVAS_PACKAGES: usize = 16;
-/// 열어 둔 `_Canvas` 이미지와 그 안 캔버스.
-type ResolvedCanvas = Option<(Rc<WzImage>, WzCanvas)>;
+/// `_Canvas` 이미지 하나를 가리키는 키(`패키지 경로`, `이미지 이름`).
+///
+/// 푼 outlink 캐시는 `Rc<WzImage>`를 직접 들고 있지 않고 이 키만 들고 있다. 이미지 자체는
+/// [`MAX_CANVAS_IMAGES`]로 상한이 걸린 `images` 캐시가 갖는다(캐시 하나가 상한을 우회하지 않게).
+type CanvasKey = (PathBuf, String);
+
+/// 푼 outlink 하나(이미지 키 + 캔버스).
+type ResolvedCanvas = Option<(CanvasKey, WzCanvas)>;
 
 /// `_Canvas` 이미지 캐시 상한 — 열어 둔 그림을 노드마다 다시 파싱하지 않게 한다.
 const MAX_CANVAS_IMAGES: usize = 64;
 /// 푼 outlink 캐시 상한(같은 URL을 값·PNG로 두 번 묻는 것을 한 번으로 줄인다).
+///
+/// 항목은 `Rc<WzImage>`가 아니라 이미지 키만 들고 있어 가볍다(이미지는 `images` 상한을 따른다).
 const MAX_RESOLVED_OUTLINKS: usize = 8192;
 
 /// `_outlink` 아이콘 해석기 — 배포 세트의 `_Canvas`에서 실제 픽셀을 읽는다.
@@ -142,8 +150,10 @@ impl LinkedCanvasCache {
         outlink: &str,
     ) -> Option<(Rc<WzImage>, WzCanvas)> {
         let cache_key = (document_path.to_path_buf(), outlink.to_owned());
-        if let Some(cached) = self.resolved.get(&cache_key) {
-            return cached.clone();
+        if let Some(Some((image_key, canvas))) = self.resolved.get(&cache_key) {
+            let image_key = image_key.clone();
+            let canvas = canvas.clone();
+            return self.image_rc(&image_key).map(|image| (image, canvas));
         }
         let resolved = self.resolve_canvas(document_path, outlink);
         while self.resolved.len() >= MAX_RESOLVED_OUTLINKS {
@@ -153,8 +163,11 @@ impl LinkedCanvasCache {
             self.resolved.remove(&oldest);
         }
         self.resolved_order.push_back(cache_key.clone());
-        self.resolved.insert(cache_key, resolved.clone());
-        resolved
+        self.resolved.insert(cache_key.clone(), resolved.clone());
+        match resolved {
+            Some((image_key, canvas)) => self.image_rc(&image_key).map(|image| (image, canvas)),
+            None => None,
+        }
     }
 
     /// 실제 해석(캐시 없이).
@@ -162,7 +175,7 @@ impl LinkedCanvasCache {
         &mut self,
         document_path: &Path,
         outlink: &str,
-    ) -> Option<(Rc<WzImage>, WzCanvas)> {
+    ) -> Option<(CanvasKey, WzCanvas)> {
         const MARKER: &str = "/_Canvas/";
         if outlink_is_unsafe(outlink) {
             return None;
@@ -229,12 +242,38 @@ impl LinkedCanvasCache {
                     WzValue::Canvas(canvas) => Some(canvas.clone()),
                     _ => None,
                 });
+            let _ = image;
             let Some(canvas) = canvas else {
                 continue;
             };
-            return Some((Rc::clone(image), canvas));
+            return Some((key, canvas));
         }
         None
+    }
+
+    /// `images` 캐시에서 이미지를 꺼낸다. 축출됐으면 열려 있는 패키지에서 다시 연다.
+    fn image_rc(&mut self, key: &CanvasKey) -> Option<Rc<WzImage>> {
+        if let Some(Some(image)) = self.images.get(key) {
+            return Some(Rc::clone(image));
+        }
+        let package = self.packages.get(&key.0)?.as_ref()?;
+        let opened = package
+            .root
+            .find(&key.1)
+            .and_then(|node| package.open_image(node).ok())
+            .map(Rc::new);
+        if opened.is_some() {
+            while self.images.len() >= MAX_CANVAS_IMAGES {
+                let Some(oldest) = self.image_order.pop_front() else {
+                    break;
+                };
+                self.images.remove(&oldest);
+            }
+            self.image_order.push_back(key.clone());
+        }
+        let image = opened.clone();
+        self.images.insert(key.clone(), opened);
+        image
     }
 }
 

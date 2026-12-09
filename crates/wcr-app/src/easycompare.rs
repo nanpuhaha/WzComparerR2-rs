@@ -98,9 +98,17 @@ impl EasyCompareState {
 
     /// 한쪽을 스냅샷으로 정한다.
     pub fn set(&mut self, side: CompareSide, snapshot: Snapshot) {
+        // 스냅샷이 바뀌면 그 쪽 카드 그림은 이전 스냅샷의 것이다. 새 카드를 그리기 전(또는 그리지
+        // 못했을 때)에 이전 그림이 남아 있으면 스냅샷과 카드가 서로 다른 것을 보여 준다.
         match side {
-            CompareSide::Left => self.left = Some(snapshot),
-            CompareSide::Right => self.right = Some(snapshot),
+            CompareSide::Left => {
+                self.left = Some(snapshot);
+                self.left_card = None;
+            }
+            CompareSide::Right => {
+                self.right = Some(snapshot);
+                self.right_card = None;
+            }
         }
         self.error = None;
         self.painted_for = None;
@@ -256,6 +264,30 @@ mod tests {
                 level: 1,
             },
         }
+    }
+
+    /// 새 스냅샷을 넣으면 그 쪽 카드 그림은 버린다(스냅샷과 카드가 어긋나지 않게).
+    #[test]
+    fn replacing_a_snapshot_drops_that_sides_card() {
+        let mut state = EasyCompareState::default();
+        state.set(CompareSide::Left, mob(1, "슬라임"));
+        state.set_card(
+            CompareSide::Left,
+            wcr_render::tooltip::Rgba8Image::new(2, 2),
+        );
+        state.set_card(
+            CompareSide::Right,
+            wcr_render::tooltip::Rgba8Image::new(2, 2),
+        );
+        assert!(state.side_by_side().is_some());
+
+        state.set(CompareSide::Left, mob(9, "새 슬라임"));
+        assert!(state.left_card.is_none(), "이전 스냅샷의 카드가 남았다");
+        assert!(
+            state.side_by_side().is_none(),
+            "카드가 비었으면 좌우 합성도 하지 않는다"
+        );
+        assert!(state.right_card.is_some(), "다른 쪽 카드는 그대로다");
     }
 
     #[test]

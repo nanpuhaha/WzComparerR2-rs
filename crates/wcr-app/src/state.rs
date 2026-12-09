@@ -305,6 +305,10 @@ impl AppState {
         self.pending_tab = None;
         // 다른 문서의 CharaSim 카드가 남지 않게 캐시·미리보기를 비운다(폰트 캐시는 유지).
         self.charsim.reset_for_document();
+        // 이전 문서의 비교 결과·스킵 선택은 새 문서의 것이 아니다(결과 목록이 남아 있으면
+        // 방금 연 문서의 차이처럼 보인다). A 문서는 사용자가 고른 별도 문서라 그대로 둔다.
+        self.compare.result = None;
+        self.compare.settings.skip.clear();
         self.easycompare = EasyCompareState::default();
         self.catalog = CatalogState::default();
         self.status = summary;
@@ -1773,6 +1777,9 @@ mod tests {
 
         state.search.error = Some("이전 검색 오류".to_owned());
         state.batch.last = Some("이전 일괄 작업".to_owned());
+        // 이전 문서의 비교 결과·스킵 선택은 새 문서로 넘어가지 않는다(Minor).
+        state.compare.result = Some(wcr_core::compare::tree::DiffResult::default());
+        state.compare.settings.skip.insert("String".to_owned());
         state.charsim.ensure_font();
         assert!(state.charsim.font_checked());
         let prev_rev = state.charsim.linker_rev();
@@ -1785,6 +1792,11 @@ mod tests {
         );
         assert!(state.search.error.is_none());
         assert!(state.batch.last.is_none());
+        assert!(state.compare.result.is_none(), "이전 비교 결과가 남았다");
+        assert!(
+            state.compare.settings.skip.is_empty(),
+            "이전 스킵 선택이 남았다"
+        );
         assert!(state.charsim.font_checked());
         assert!(state.charsim.preview.is_none());
         assert_ne!(state.charsim.linker_rev(), prev_rev);

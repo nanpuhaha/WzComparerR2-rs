@@ -228,6 +228,21 @@ real_wz_map -- --ignored`. 새 테스트: `wcr-core` 발판 그래프 7건·AI 8
 * 검증: `tests/maprender_slice4.rs` 8건(골든 `golden/map/slice4_report.txt`, 프레임 FNV-1a),
   `tests/real_wz_slice4.rs`(파티클 977·스파인 24사각형·월드맵 166·텔레포트), ADR 0016.
 
+## 2026-12-09 PR #45 교차 리뷰 수정 (Blocker 4 · Major 8 · Minor 9)
+
+* **Blocker** — B1 `decode_apng` 짧은 청크 `get()` 검증·`checked_add`·`unfilter` 상한(`MAX_FRAME_BYTES`).
+  B2 `page_name` 파일명 살균·`write_report` 세그먼트 `Component::Normal` 검증·XML 덤프 `sanitize_file_stem`.
+  B3 `media_export::compose`를 `i64`·상한(`Rgba8Image::MAX_PIXELS`)으로. B4 비교 탭 `옵션`의 ComboBox·추가 CSS 라벨.
+* **Major** — M1 목차 앵커는 본문에 표가 나오는 이미지 행만 센다. M2 `Difference.indices`(중복 이름 발생 순번)와
+  `NodeAddress`로 N번째 형제 값을 읽는다(골든 `report_page.html`의 `dup` 1→2). M3 에셋 이름에 이미지 경로 포함·
+  `_Canvas` 분기 복원·URL 퍼센트 인코딩. M4 `<dir>`·`<null>` 이스케이프. M5 픽셀 모드에서만 `canvas_pixels`,
+  오류 중복 제거. M6 이미지 내부 비교에 컨테이너 스킵 미적용·`resolve_links = false` 반영. M7 XML 1.0 금지
+  제어 문자 치환. M8 `drafts/pr-issue34.md` 제거.
+* **Minor** — 문서 전환 시 비교 결과·스킵 초기화, `EasyCompareState::set`의 카드 초기화, 좌우 합성 투명 배경과
+  알파 블렌딩, `Uol`/`_inlink` 애니메이션 프레임 해석, 리포트 진행률에 추가·제거 이미지 포함, 골든 스킵 테스트가
+  실제 스킵 분기, `format_general` .NET G7 지수 임계·APNG `delay_den = 0` = 100, `LinkedCanvasCache::resolved`가
+  이미지 키만 보유, `timestamp_now` 주석(UTC).
+
 ## 미해결 결정 (feature-map §10)
 
 * [ ] 설정 파일을 기존 INI와 호환할 것인가

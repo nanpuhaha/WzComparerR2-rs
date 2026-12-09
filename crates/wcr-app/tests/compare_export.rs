@@ -207,7 +207,7 @@ fn report_resolves_outlinks_from_the_sibling_canvas_set() {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     use wcr_app::compare::{DocumentReport, ImageCache};
-    use wcr_core::compare::report::ReportContent;
+    use wcr_core::compare::report::{NodeAddress, ReportContent};
     use wcr_core::compare::tree::{NodeValue, Side};
 
     let dir = TempDir::new("canvas-set");
@@ -236,7 +236,11 @@ fn report_resolves_outlinks_from_the_sibling_canvas_set() {
         cancel: Arc::new(AtomicBool::new(false)),
         progress: Arc::new(AtomicUsize::new(0)),
     };
-    let linked = content.linked_value(Some("01002002.img"), Side::New, "info/iconRaw");
+    let at = NodeAddress {
+        path: "info/iconRaw".to_owned(),
+        indices: vec![0, 0],
+    };
+    let linked = content.linked_value(Some("01002002.img"), Side::New, &at);
     let (url, value, png) = linked.expect("_outlink를 옆 _Canvas 세트에서 해석해야 한다");
     assert_eq!(url, "Character/Cap/_Canvas/01002002.img/info/iconRaw");
     let NodeValue::Canvas(canvas) = value else {
@@ -249,6 +253,89 @@ fn report_resolves_outlinks_from_the_sibling_canvas_set() {
     );
     let png = png.expect("리포트용 아이콘 PNG");
     assert_eq!(&png[..8], &wcr_core::export::PNG_SIGNATURE);
+
+    // M6b 회귀 — 사용자가 링크 해석을 끄면 리포트도 링크를 풀지 않는다.
+    let mut content = DocumentReport {
+        new_document: &document,
+        old_document: &document,
+        settings: wcr_app::CompareSettings {
+            resolve_links: false,
+            ..wcr_app::CompareSettings::default()
+        },
+        cache: ImageCache::default(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        progress: Arc::new(AtomicUsize::new(0)),
+    };
+    assert!(
+        content
+            .linked_value(Some("01002002.img"), Side::New, &at)
+            .is_none(),
+        "resolve_links=false인데 링크를 풀었다"
+    );
+}
+
+/// B2 회귀 — 리포트 파일 경로가 출력 폴더 밖을 가리키면 쓰지 않는다(경로 탈출).
+#[test]
+fn write_report_refuses_paths_outside_the_output_folder() {
+    use wcr_core::compare::report::ReportFile;
+
+    let dir = TempDir::new("escape");
+    let out = dir.dir.join("out");
+    let escape = vec![ReportFile {
+        path: "../escaped_page.html".to_owned(),
+        bytes: b"<html></html>".to_vec(),
+    }];
+    let error = wcr_app::compare::write_report(&out, &escape).expect_err("폴더 밖 경로는 거절");
+    assert!(error.contains("밖"), "{error}");
+    assert!(!out.join("../escaped_page.html").exists());
+
+    for path in ["/abs.html", "a\\b.html", "C:evil.html", "a/../b.html", ""] {
+        let files = vec![ReportFile {
+            path: path.to_owned(),
+            bytes: b"x".to_vec(),
+        }];
+        assert!(
+            wcr_app::compare::write_report(&out, &files).is_err(),
+            "{path}가 통과했다"
+        );
+    }
+
+    // 정상적인 하위 경로는 그대로 쓴다.
+    let ok = vec![ReportFile {
+        path: "Cap_files/_Canvas/a_new.png".to_owned(),
+        bytes: vec![1, 2, 3],
+    }];
+    wcr_app::compare::write_report(&out, &ok).expect("정상 경로");
+    assert!(out.join("Cap_files/_Canvas/a_new.png").is_file());
+}
+
+/// M6a 회귀 — 컨테이너 최상위 스킵 이름이 이미지 **안쪽** 비교로 새지 않는다.
+#[test]
+fn container_skip_names_do_not_leak_into_inner_image_diffs() {
+    use std::collections::BTreeSet;
+
+    let (_dir, new_path, old_path) = pair();
+    let mut state = state_with_pair(&new_path, &old_path);
+    state.open_compare_old().expect("구버전 열기");
+    let settings = wcr_app::CompareSettings {
+        skip: ["info".to_owned()].into_iter().collect::<BTreeSet<_>>(),
+        ..wcr_app::CompareSettings::default()
+    };
+    let result = wcr_app::compare::compare_image_contents(
+        state.document.as_ref().expect("신버전"),
+        state.compare.old.as_ref().expect("구버전"),
+        "Mob.img",
+        &settings,
+    )
+    .expect("이미지 비교");
+    assert!(
+        result
+            .differences
+            .iter()
+            .any(|difference| difference.path == "info/level"),
+        "이미지 안 `info/level`이 스킵으로 빠졌다: {:?}",
+        result.differences
+    );
 }
 
 #[test]
@@ -397,6 +484,50 @@ fn animation_export_writes_gif_and_apng_with_two_frames() {
     assert_eq!(info.frames.len(), 2);
     assert_eq!(info.frames[0].1, 100);
     assert_eq!(info.frames[1].1, 250);
+}
+
+/// Minor 4 회귀 — `Uol` 프레임과 `_inlink` 자리표시자 프레임도 실제 그림으로 합성한다.
+#[test]
+fn animation_export_follows_uol_and_inlink_frames() {
+    let dir = TempDir::new("uol-animation");
+    let path = dir.write("Mob.wz", &testkit::sample_uol_animation_wz_bytes());
+    let mut state = AppState::empty();
+    state.open_path(&path).expect("문서 열기");
+    state.export_dir = dir.dir.join("out");
+    let image_path = find_image_path(&mut state, "0100100.img").expect("이미지");
+    state.jump_to(&image_path);
+    state
+        .document
+        .as_mut()
+        .expect("문서")
+        .ensure_open(&image_path)
+        .expect("이미지 열기");
+    let stand_index = {
+        let image = state
+            .document
+            .as_mut()
+            .expect("문서")
+            .open_image_for(&image_path)
+            .expect("이미지 열기");
+        image
+            .root
+            .children
+            .iter()
+            .position(|child| child.name == "stand")
+            .expect("stand 노드")
+    };
+    state.selected = Some(image_path.join(stand_index, "stand".to_owned()));
+
+    let apng = state
+        .export_selected_animation(wcr_app::AnimationFormat::Apng)
+        .expect("APNG 저장");
+    let bytes = std::fs::read(&apng).expect("APNG 읽기");
+    let info = wcr_core::export::decode_apng(&bytes).expect("APNG 해석");
+    assert_eq!(info.frames.len(), 3, "Uol·_inlink 프레임이 빠졌다");
+    // `stand/1`은 `../stand/0`의 Uol, `stand/2`는 `stand/0/canvas`의 _inlink다.
+    assert_eq!(info.frames[1].0, info.frames[0].0, "Uol 프레임 픽셀");
+    assert_eq!(info.frames[2].0, info.frames[0].0, "_inlink 프레임 픽셀");
+    assert_eq!(info.frames[2].1, 120, "프레임 노드의 delay");
 }
 
 /// 문서 트리에서 이미지 노드 경로를 찾는다(이미지 열기 전이므로 컨테이너 수준에서).

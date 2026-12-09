@@ -22,7 +22,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
 use wcr_core::compare::report::{
-    AssetPolicy, ReportContent, ReportFile, ReportHeader, ReportOptions, build_report,
+    AssetPolicy, NodeAddress, ReportContent, ReportFile, ReportHeader, ReportOptions, build_report,
 };
 use wcr_core::compare::tree::{
     CanvasLink, CanvasValue, CompareOptions, CompareSource, DiffResult, LinkKind, NodeValue,
@@ -230,7 +230,37 @@ fn compare_image_with_cache(
         },
         pixels: matches!(settings.png, PngComparison::Pixel),
     };
-    Ok(tree_diff(&source, &settings.engine()))
+    // 이미지 안쪽에는 컨테이너 최상위 스킵 이름을 적용하지 않는다. 예를 들어 `String`을
+    // 스킵해도 이미지 안 `info/...`처럼 이름이 같은 노드까지 빠지면 안 된다.
+    let mut options = settings.engine();
+    options.skip.clear();
+    Ok(tree_diff(&source, &options))
+}
+
+/// 노드 주소(이름 경로 + 중복 이름 발생 순번)의 노드를 찾는다.
+///
+/// 이름만으로 찾으면 같은 부모 아래 같은 이름의 N번째 형제를 늘 첫 번째로 읽는다.
+fn addressed<'a>(root: &'a WzNode, at: &NodeAddress) -> Option<&'a WzNode> {
+    if at.path.is_empty() {
+        return Some(root);
+    }
+    let mut node = root;
+    for (position, name) in at.path.split('/').enumerate() {
+        let wanted = at.indices.get(position).copied().unwrap_or(0);
+        let mut seen = 0_usize;
+        let mut next = None;
+        for child in &node.children {
+            if child.name == name {
+                if seen == wanted {
+                    next = Some(child);
+                    break;
+                }
+                seen += 1;
+            }
+        }
+        node = next?;
+    }
+    Some(node)
 }
 
 /// 같은 트리 두 벌을 그대로 비교한다(이미지 안쪽·테스트).
@@ -540,37 +570,29 @@ impl ReportContent for DocumentReport<'_> {
         )
     }
 
-    fn node_value(&self, image: Option<&str>, side: Side, path: &str) -> Option<NodeValue> {
+    fn node_value(&self, image: Option<&str>, side: Side, at: &NodeAddress) -> Option<NodeValue> {
         match image {
             Some(image) => {
                 let opened = self.cache.get(self.document(side), side, image)?;
-                let node = if path.is_empty() {
-                    &opened.root
-                } else {
-                    opened.root.find_path(path)?
-                };
+                let node = addressed(&opened.root, at)?;
                 Some(NodeValue::from_wz(&node.value))
             }
             None => self
                 .document(side)
-                .node_by_path(path)
+                .node_by_path(&at.path)
                 .map(|node| NodeValue::from_wz(&node.value)),
         }
     }
 
-    fn node_children(&self, image: Option<&str>, side: Side, path: &str) -> Vec<String> {
+    fn node_children(&self, image: Option<&str>, side: Side, at: &NodeAddress) -> Vec<String> {
         let node = match image {
             Some(image) => {
                 let Some(opened) = self.cache.get(self.document(side), side, image) else {
                     return Vec::new();
                 };
-                if path.is_empty() {
-                    Some(opened.root.clone())
-                } else {
-                    opened.root.find_path(path).cloned()
-                }
+                addressed(&opened.root, at).cloned()
             }
-            None => self.document(side).node_by_path(path).cloned(),
+            None => self.document(side).node_by_path(&at.path).cloned(),
         };
         node.map_or_else(Vec::new, |node| {
             node.children
@@ -580,24 +602,25 @@ impl ReportContent for DocumentReport<'_> {
         })
     }
 
-    fn canvas_png(&mut self, image: Option<&str>, side: Side, path: &str) -> Option<Vec<u8>> {
+    fn canvas_png(&mut self, image: Option<&str>, side: Side, at: &NodeAddress) -> Option<Vec<u8>> {
         let image = image?;
         let opened = self.cache.get(self.document(side), side, image)?;
-        let node = if path.is_empty() {
-            &opened.root
-        } else {
-            opened.root.find_path(path)?
-        };
+        let node = addressed(&opened.root, at)?;
         let WzValue::Canvas(canvas) = &node.value else {
             return None;
         };
         canvas_png(&opened, canvas)
     }
 
-    fn sound_bytes(&mut self, image: Option<&str>, side: Side, path: &str) -> Option<Vec<u8>> {
+    fn sound_bytes(
+        &mut self,
+        image: Option<&str>,
+        side: Side,
+        at: &NodeAddress,
+    ) -> Option<Vec<u8>> {
         let image = image?;
         let opened = self.cache.get(self.document(side), side, image)?;
-        let node = opened.root.find_path(path)?;
+        let node = addressed(&opened.root, at)?;
         let WzValue::Sound(sound) = &node.value else {
             return None;
         };
@@ -608,11 +631,15 @@ impl ReportContent for DocumentReport<'_> {
         &mut self,
         image: Option<&str>,
         side: Side,
-        path: &str,
+        at: &NodeAddress,
     ) -> Option<(String, NodeValue, Option<Vec<u8>>)> {
+        // 사용자가 링크 해석을 끄면 리포트도 링크를 풀지 않는다.
+        if !self.settings.resolve_links {
+            return None;
+        }
         let image = image?;
         let opened = self.cache.get(self.document(side), side, image)?;
-        let node = opened.root.find_path(path)?;
+        let node = addressed(&opened.root, at)?;
         let link = resolve_canvas_link(&opened, node, Some(&self.resolver(side)), false).ok()??;
         let png = if self.settings.report_png {
             // 문서 안 그림이면 그대로, 문서 밖 `_Canvas` 세트면 캐시로 한 번 더 찾는다.
@@ -798,11 +825,20 @@ fn run_report(
             ..ReportDone::default()
         });
     }
+    // 리포트 본문에 표가 나오는 이미지 수 — 변경은 항상, 추가·제거는 옵션이 켜졌을 때다.
+    // 진행률이 이 수를 모르면 추가/제거 이미지 대량 덤프에서 `0`에 머문다(Minor).
     total.store(
         diffs
             .differences
             .iter()
-            .filter(|difference| difference.image && difference.kind == DifferenceKind::Changed)
+            .filter(|difference| {
+                difference.image
+                    && match difference.kind {
+                        DifferenceKind::Changed => true,
+                        DifferenceKind::Added => request.settings.report_added,
+                        DifferenceKind::Removed => request.settings.report_removed,
+                    }
+            })
             .count(),
         Ordering::Relaxed,
     );
@@ -862,11 +898,37 @@ fn file_size(path: &Path) -> u64 {
     std::fs::metadata(path).map_or(0, |meta| meta.len())
 }
 
+/// 리포트 파일 경로가 출력 폴더 **안**의 상대 경로인지 검사한다.
+///
+/// 페이지 이름·제목은 사용자 데이터에서 오므로 `..`·루트·드라이브·백슬래시가 섞이면
+/// `output.join(...)`이 폴더 밖을 가리킬 수 있다. 모든 세그먼트가 `Component::Normal`이어야 한다.
+fn validate_report_path(path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("리포트 파일 경로가 비었다".to_owned());
+    }
+    for segment in path.split('/') {
+        let mut parts = Path::new(segment).components();
+        let normal =
+            matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none();
+        if !normal || segment.contains(['\\', ':', '\0']) {
+            return Err(format!(
+                "리포트 파일 경로가 출력 폴더 밖을 가리킬 수 있다: {path}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 리포트 파일을 폴더에 쓴다(`/` 구분 상대 경로).
+///
+/// # Errors
+///
+/// 경로가 폴더 밖을 가리키거나 파일을 쓰지 못하면 메시지.
 pub fn write_report(output: &Path, files: &[ReportFile]) -> Result<(), String> {
     std::fs::create_dir_all(output)
         .map_err(|error| format!("출력 폴더를 만들지 못했다({}): {error}", output.display()))?;
     for file in files {
+        validate_report_path(&file.path)?;
         let target = output.join(file.path.replace('/', std::path::MAIN_SEPARATOR_STR));
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)
@@ -961,6 +1023,7 @@ mod tests {
                 old: None,
                 new: None,
                 image: false,
+                indices: vec![0, 0],
             },
             Difference {
                 path: "a/Cap".to_owned(),
@@ -968,6 +1031,7 @@ mod tests {
                 old: None,
                 new: None,
                 image: true,
+                indices: vec![1, 0],
             },
         ];
         let only_changed = filter_differences(&diffs, [true, false, false], "");
@@ -1222,7 +1286,7 @@ fn shellexpand_home(path: &str) -> String {
     path.to_owned()
 }
 
-/// `YYYY-MM-DD HH:MM:SS`(현지 시각).
+/// `YYYY-MM-DD HH:MM:SS`(UTC — [`format_timestamp`]와 같은 표기).
 fn timestamp_now() -> String {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

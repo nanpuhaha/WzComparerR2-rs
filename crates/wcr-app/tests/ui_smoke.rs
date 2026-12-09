@@ -557,7 +557,24 @@ fn compare_panel_has_no_unnamed_inputs() {
         );
 
     harness.run();
-    assert!(harness.unnamed_widgets().is_empty());
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "접힌 상태: {:?}",
+        harness.unnamed_widgets()
+    );
+
+    // `옵션`을 펼친 뒤에도 입력 위젯(PNG 비교 콤보·추가 CSS)에 이름이 있어야 한다.
+    harness.get_by_label("옵션").click();
+    harness.run();
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "옵션을 펼친 뒤: {:?}",
+        harness.unnamed_widgets()
+    );
+    assert!(
+        harness.query_by_label("PNG 비교 방식").is_some(),
+        "PNG 비교 콤보에 접근성 이름이 없다"
+    );
 
     // 구버전을 고르기 전에는 무엇이 빠졌는지 그대로 알려 준다.
     harness.get_by_label("차이 계산").click();

@@ -73,7 +73,7 @@ fn options(ui: &mut Ui, state: &mut AppState) {
         let mut settings = state.compare.settings.clone();
         ui.horizontal(|ui| {
             ui.label("PNG 비교");
-            egui::ComboBox::from_id_salt("wcr-compare-png")
+            let combo = egui::ComboBox::from_id_salt("wcr-compare-png")
                 .selected_text(settings.png.label())
                 .show_ui(ui, |ui| {
                     for mode in [
@@ -84,6 +84,7 @@ fn options(ui: &mut Ui, state: &mut AppState) {
                         ui.selectable_value(&mut settings.png, mode, mode.label());
                     }
                 });
+            let _ = access::label_a11y(combo.response, egui::Role::ComboBox, "PNG 비교 방식");
             ui.checkbox(
                 &mut settings.resolve_links,
                 "PNG 링크(_inlink/_outlink) 해석",
@@ -99,11 +100,12 @@ fn options(ui: &mut Ui, state: &mut AppState) {
         });
         ui.horizontal(|ui| {
             ui.label("추가 CSS");
-            ui.add(
+            let response = ui.add(
                 egui::TextEdit::singleline(&mut settings.custom_css)
                     .hint_text("style.css 뒤에 붙일 규칙(선택)")
                     .desired_width(300.0),
             );
+            let _ = access::label_a11y(response, egui::Role::TextInput, "추가 CSS");
         });
 
         ui.add_space(4.0);
