@@ -41,7 +41,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::TextureHandle;
-use wcr_core::anim::spine::{Atlas, BlendMode, SkeletonData, SpineAsset, binary};
+use wcr_core::anim::spine::{
+    Atlas, BlendMode, SkeletonData, SpineAsset, SpineError, binary, binary_v2,
+};
 use wcr_core::map::{
     LifeSimulation, MapData, ObjMotion, ParticleDesc, ParticleSystem, Portal, PortalGraph,
     SpriteRef, area_codes, area_name, graph_portals,
@@ -579,7 +581,7 @@ impl MapRenderState {
                     _ => return None,
                 };
                 let bytes = image.raw_data_bytes(&raw).ok()?;
-                binary::read(&bytes).ok().map(|data| (atlas_text, data))
+                read_skeleton_binary(&bytes).map(|data| (atlas_text, data))
             })
             .flatten();
             let Some((atlas_text, data)) = loaded else {
@@ -644,7 +646,7 @@ impl MapRenderState {
                         _ => return None,
                     };
                     let bytes = image.raw_data_bytes(&raw).ok()?;
-                    binary::read(&bytes).ok().map(|data| (atlas_text, data))
+                    read_skeleton_binary(&bytes).map(|data| (atlas_text, data))
                 })
                 .flatten();
                 let Some((atlas_text, data)) = loaded else {
@@ -1152,6 +1154,18 @@ impl<'a> Resolver<'a> {
     /// 해석한 그림 한 장(미니맵 canvas 등 0프레임만 필요할 때).
     fn image_for(&mut self, key: &str) -> Option<Arc<RasterImage>> {
         self.resolve(key)?.sequence.pick(0).map(|frame| frame.image)
+    }
+}
+
+/// `.skel` 바이너리를 버전에 맞는 판독기로 읽는다.
+///
+/// 4.x는 [`binary::read`], 2.x는 [`binary_v2::read`]다(레이아웃이 달라 한 판독기가 둘을
+/// 읽지 못한다 — `UnsupportedVersion`이 나오면 반대쪽을 시도한다).
+fn read_skeleton_binary(bytes: &[u8]) -> Option<SkeletonData> {
+    match binary::read(bytes) {
+        Ok(data) => Some(data),
+        Err(SpineError::UnsupportedVersion(_)) => binary_v2::read(bytes).ok(),
+        Err(_) => None,
     }
 }
 

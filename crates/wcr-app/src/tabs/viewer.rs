@@ -60,6 +60,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     ui.add_space(4.0);
 
     state.sync_preview(ui.ctx());
+    crate::tabs::animation::sync_and_tick(ui, state);
 
     let Some(info) = state.selection_info() else {
         ui.label("왼쪽 트리에서 노드를 선택하세요.");
@@ -102,6 +103,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             }
 
             image_exports(ui, state);
+
+            crate::tabs::animation::show(ui, state);
 
             if let Some(sound) = &info.sound {
                 ui.add_space(6.0);

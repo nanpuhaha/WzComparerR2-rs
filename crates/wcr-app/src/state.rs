@@ -166,6 +166,8 @@ pub struct AppState {
     pub batch: BatchPanel,
     /// MapRender 탭 상태(맵 합성·카메라 — MAP-01~04).
     pub maprender: MapRenderState,
+    /// 뷰어 애니메이션 상태(재생·멀티프레임·오버레이·녹화 — ANI-01/02/04).
+    pub animation: crate::animation::AnimationState,
     /// 월드맵 탭 상태(MAP-08).
     pub worldmap: crate::worldmap::WorldMapState,
     /// 다음 프레임에 활성화할 탭(텔레포트 등).
@@ -218,6 +220,7 @@ impl AppState {
             catalog: CatalogState::default(),
             batch: BatchPanel::default(),
             maprender: MapRenderState::default(),
+            animation: crate::animation::AnimationState::default(),
             worldmap: crate::worldmap::WorldMapState::default(),
             pending_tab: None,
             only_changes: true,
@@ -302,6 +305,7 @@ impl AppState {
         // 계속 보여 주던 결함).
         self.worldmap.reset();
         self.maprender.clear();
+        self.animation.reset();
         self.pending_tab = None;
         // 다른 문서의 CharaSim 카드가 남지 않게 캐시·미리보기를 비운다(폰트 캐시는 유지).
         self.charsim.reset_for_document();

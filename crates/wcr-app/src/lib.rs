@@ -19,6 +19,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod access;
+pub mod animation;
 pub mod app;
 pub mod batch;
 pub mod catalog;
@@ -40,6 +41,7 @@ pub mod tabs;
 pub mod tree;
 pub mod worldmap;
 
+pub use animation::{AnimationState, CaptureFormat};
 pub use app::WcrApp;
 pub use batch::{BatchFilter, BatchPanel, BatchRequest, BatchSession};
 pub use catalog::{CatalogEntry, CatalogKind, CatalogState};

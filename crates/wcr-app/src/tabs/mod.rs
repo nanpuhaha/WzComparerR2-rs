@@ -1,5 +1,6 @@
 //! 도킹 탭.
 
+pub mod animation;
 pub mod batch;
 pub mod catalog;
 pub mod charasim;
