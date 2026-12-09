@@ -7,8 +7,9 @@
 //! 지원 버전:
 //!
 //! * JSON — Spine 2.x와 4.x 문서(필드 이름 차이는 [`SkeletonData::from_json`]이 흡수한다).
-//! * 바이너리 — Spine 4.1(`*.skel`)만 읽는다. 4.0/4.2·2.x/3.x는 레이아웃이 달라
-//!   [`SpineError::UnsupportedVersion`]으로 알리고 JSON 경로를 쓰게 한다(로컬 실데이터도 4.1이다).
+//! * 바이너리 — Spine 4.1은 [`binary`], 2.1은 [`binary_v2`]가 읽는다(레이아웃이 거의 모든
+//!   절에서 다르다). 그 밖의 버전(4.0/4.2·3.x)은 [`SpineError::UnsupportedVersion`]으로
+//!   알리고 JSON 경로를 쓰게 한다(로컬 실데이터는 4.1이다).
 //!
 //! # 원본과 같은 점
 //!
