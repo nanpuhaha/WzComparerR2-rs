@@ -12,6 +12,10 @@
 - **UOL 해석(WZ-11)** — `UOL: "../Item.img/dup"`, `해석: 해석됨`, `대상: …`, `대상 값: 9`;
   트리 밖은 `트리 밖 참조 — 이미지·패키지 경계를 벗어나 이 문서에서는 더 따라가지 않는다`.
 - **내부 노드 열기** — 이미지 행을 선택하고 `내부 노드 열기`.
+- **XML 덤프(EXP-01)** — 이미지 안 노드를 고르면 `XML로 저장` → `<경로>.xml`(원본 `DumpAsXml` 태그).
+- **애니메이션 캡처(EXP-03)** — `stand/0`,`stand/1`,… 처럼 프레임이 2장 이상인 노드에서만
+  `GIF로 저장`·`APNG로 저장`이 성공한다(1장이면 상태 줄에 이유). 프레임은 `origin`·`delay`를 읽어
+  공통 기준점에 합성한다.
 - **이미지 오류 표시** — 깨진 이미지는 `이미지 오류: …`(빨강)로 그 항목만 알린다.
 
 ## How to get to it (user POV)
@@ -30,6 +34,7 @@ cargo test -p wcr-app --test ui_smoke uol_node_shows_target_and_value_in_viewer 
 cargo test -p wcr-app --test ui_smoke escaped_uol_is_reported_as_outside_tree -- --nocapture
 cargo test -p wcr-app --test ui_smoke png_export_writes_a_valid_file_from_the_viewer -- --nocapture
 cargo test -p wcr-app --test ui_smoke broken_image_shows_error_only_for_that_node -- --nocapture
+cargo test -p wcr-app --test compare_export -- --nocapture
 ```
 
 ```rust

@@ -5,7 +5,7 @@
 //! (`AGENTS.md` §6).
 
 use wcr_core::compare::CharaDiff;
-use wcr_render::compare::{CompareOptions, paint_compare};
+use wcr_render::compare::{CompareOptions, paint_compare, paint_side_by_side};
 use wcr_render::tooltip::{GlyphSource, Rgba8Image};
 
 use crate::charsim::{Snapshot, compare_diff};
@@ -70,16 +70,45 @@ pub struct EasyCompareState {
     pub error: Option<String>,
     /// 상태 표시줄 문구.
     pub status: String,
+    /// A 카드 그림(좌우 합성용, 고정할 때 그린다).
+    pub left_card: Option<Rgba8Image>,
+    /// B 카드 그림.
+    pub right_card: Option<Rgba8Image>,
     /// 미리보기를 만든 입력(`A라벨|B라벨`) — 같은 입력이면 다시 그리지 않는다.
     painted_for: Option<(String, String)>,
 }
 
 impl EasyCompareState {
+    /// 한쪽의 카드 그림을 보관한다(좌우 합성 PNG의 재료).
+    pub fn set_card(&mut self, side: CompareSide, image: Rgba8Image) {
+        match side {
+            CompareSide::Left => self.left_card = Some(image),
+            CompareSide::Right => self.right_card = Some(image),
+        }
+    }
+
+    /// 두 카드를 좌우로 붙인 그림(원본 `SaveTooltip`의 "구 | 신").
+    ///
+    /// 원본은 왼쪽이 구버전, 오른쪽이 신버전이다.
+    #[must_use]
+    pub fn side_by_side(&self) -> Option<Rgba8Image> {
+        let (left, right) = (self.left_card.as_ref()?, self.right_card.as_ref()?);
+        Some(paint_side_by_side(left, right, 4))
+    }
+
     /// 한쪽을 스냅샷으로 정한다.
     pub fn set(&mut self, side: CompareSide, snapshot: Snapshot) {
+        // 스냅샷이 바뀌면 그 쪽 카드 그림은 이전 스냅샷의 것이다. 새 카드를 그리기 전(또는 그리지
+        // 못했을 때)에 이전 그림이 남아 있으면 스냅샷과 카드가 서로 다른 것을 보여 준다.
         match side {
-            CompareSide::Left => self.left = Some(snapshot),
-            CompareSide::Right => self.right = Some(snapshot),
+            CompareSide::Left => {
+                self.left = Some(snapshot);
+                self.left_card = None;
+            }
+            CompareSide::Right => {
+                self.right = Some(snapshot);
+                self.right_card = None;
+            }
         }
         self.error = None;
         self.painted_for = None;
@@ -91,6 +120,7 @@ impl EasyCompareState {
     /// A와 B를 맞바꾼다.
     pub fn swap(&mut self) {
         std::mem::swap(&mut self.left, &mut self.right);
+        std::mem::swap(&mut self.left_card, &mut self.right_card);
         self.error = None;
         self.painted_for = None;
         self.diff = None;
@@ -100,8 +130,14 @@ impl EasyCompareState {
     /// 한쪽을 비운다.
     pub fn clear(&mut self, side: CompareSide) {
         match side {
-            CompareSide::Left => self.left = None,
-            CompareSide::Right => self.right = None,
+            CompareSide::Left => {
+                self.left = None;
+                self.left_card = None;
+            }
+            CompareSide::Right => {
+                self.right = None;
+                self.right_card = None;
+            }
         }
         self.diff = None;
         self.preview = None;
@@ -228,6 +264,51 @@ mod tests {
                 level: 1,
             },
         }
+    }
+
+    /// 새 스냅샷을 넣으면 그 쪽 카드 그림은 버린다(스냅샷과 카드가 어긋나지 않게).
+    #[test]
+    fn replacing_a_snapshot_drops_that_sides_card() {
+        let mut state = EasyCompareState::default();
+        state.set(CompareSide::Left, mob(1, "슬라임"));
+        state.set_card(
+            CompareSide::Left,
+            wcr_render::tooltip::Rgba8Image::new(2, 2),
+        );
+        state.set_card(
+            CompareSide::Right,
+            wcr_render::tooltip::Rgba8Image::new(2, 2),
+        );
+        assert!(state.side_by_side().is_some());
+
+        state.set(CompareSide::Left, mob(9, "새 슬라임"));
+        assert!(state.left_card.is_none(), "이전 스냅샷의 카드가 남았다");
+        assert!(
+            state.side_by_side().is_none(),
+            "카드가 비었으면 좌우 합성도 하지 않는다"
+        );
+        assert!(state.right_card.is_some(), "다른 쪽 카드는 그대로다");
+    }
+
+    #[test]
+    fn side_by_side_needs_both_cards_and_puts_left_first() {
+        let mut state = EasyCompareState::default();
+        assert!(state.side_by_side().is_none());
+        let left = wcr_render::tooltip::Rgba8Image::new(2, 2);
+        let right = wcr_render::tooltip::Rgba8Image::new(3, 1);
+        state.set_card(CompareSide::Left, left);
+        assert!(
+            state.side_by_side().is_none(),
+            "한 쪽만으로는 합성하지 않는다"
+        );
+        state.set_card(CompareSide::Right, right);
+        let image = state.side_by_side().expect("합성");
+        assert_eq!(image.width, 2 + 4 + 3);
+        assert_eq!(image.height, 2);
+        // A ↔ B는 카드도 함께 바꾼다.
+        state.swap();
+        let swapped = state.side_by_side().expect("합성");
+        assert_eq!(swapped.width, image.width);
     }
 
     /// 실패한 비교는 매 프레임 다시 시도하지 않고, 실패 뒤에는 이전 패널·차이를 남기지 않는다(Minor 1).

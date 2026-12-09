@@ -25,11 +25,17 @@ a9c6072de5411b89  golden/charasim/recipe_card.txt
 c83a4249c9f2d6fd  golden/charasim/skill_card.txt
 fd6f873a86d2cb36  golden/charasim/world_archive_card.txt
 6561d143f411ab58  golden/compare/gear_diff.txt
+202e710261d04521  golden/compare/inner_image_diff.txt
 443875b0bf1a72a2  golden/compare/item_diff.txt
 dd77c32f9d213f86  golden/compare/mob_diff.txt
 e835b47fc664e3bc  golden/compare/npc_diff.txt
+b6932a61c2b35fc3  golden/compare/report_index.html
+1711e9510bae33c7  golden/compare/report_page.html
+a8a6e36be4fff234  golden/compare/report_style.css
 9b99c5a4edbecd3b  golden/compare/skill_diff.txt
+205841646fab1008  golden/compare/tree_diff.txt
 2eeaae04db73dc13  golden/export/rgba8_4x4.png
+50f4292ba85660a9  golden/export/xml_dump.xml
 e23cc1dde7dd2af2  golden/img/synthetic.bin
 da62b3d862c28ed8  golden/img/synthetic.tree.txt
 af65f5d7cc7c5671  golden/img/text_v1.tree.txt

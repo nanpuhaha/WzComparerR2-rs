@@ -29,7 +29,10 @@ pub mod tooltip;
 
 pub use compare::{Difference, DifferenceKind, diff};
 pub use error::{CoreError, Result};
-pub use export::{PngError, encode_rgba8};
+pub use export::{
+    AnimationError, AnimationFrame, PngError, XmlDumpOptions, dump_as_xml, encode_apng, encode_gif,
+    encode_rgba8,
+};
 pub use map::{MapData, MapRect};
 pub use query::{CompiledQuery, NodeQuery, QuerySpec, SearchHit, TextPattern, ValueKind};
 pub use string_linker::StringLinker;

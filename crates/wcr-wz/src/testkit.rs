@@ -135,6 +135,332 @@ pub fn many_images_wz_bytes(count: usize) -> Vec<u8> {
     build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
 }
 
+/// 애니메이션 캡처(EXP-03) 테스트용 합성 WZ — `stand/0`, `stand/1` 두 프레임.
+///
+/// 각 프레임은 캔버스 + `origin`·`delay` 자식이다(실제 몹·NPC 동작 애니메이션 모양).
+/// 프레임마다 픽셀이 다르고 지연은 100ms·250ms다.
+#[must_use]
+pub fn sample_animation_wz_bytes() -> Vec<u8> {
+    const FRAME_0: [u8; 2 * 2 * 4] = [255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0];
+    const FRAME_1: [u8; 2 * 2 * 4] = [0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "stand",
+        ImgValue::Object(vec![
+            (
+                "0",
+                ImgValue::Object(vec![
+                    ("origin", ImgValue::Vector(1, 2)),
+                    ("delay", ImgValue::Int(100)),
+                    (
+                        "canvas",
+                        ImgValue::Canvas {
+                            width: 2,
+                            height: 2,
+                            format: 2,
+                            scale: 0,
+                            pages: 0,
+                            pixels: &FRAME_0,
+                        },
+                    ),
+                ]),
+            ),
+            (
+                "1",
+                ImgValue::Object(vec![
+                    ("origin", ImgValue::Vector(1, 2)),
+                    ("delay", ImgValue::Int(250)),
+                    (
+                        "canvas",
+                        ImgValue::Canvas {
+                            width: 2,
+                            height: 2,
+                            format: 2,
+                            scale: 0,
+                            pages: 0,
+                            pixels: &FRAME_1,
+                        },
+                    ),
+                ]),
+            ),
+        ]),
+    )]);
+    let image = builder.finish();
+    let entries = vec![Spec::Image {
+        name: "0100100.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+/// `Uol` 프레임과 `_inlink` 자리표시자 프레임이 섞인 애니메이션(EXP-03 검증용).
+///
+/// * `stand/0` — 2×2 캔버스(빨간색), delay 100.
+/// * `stand/1` — `Uol "../stand/0"`, delay 250(같은 그림을 다시 보여 준다).
+/// * `stand/2` — 1×1 자리표시자 + `_inlink "stand/0/canvas"`, delay 120.
+#[must_use]
+pub fn sample_uol_animation_wz_bytes() -> Vec<u8> {
+    const FRAME_0: [u8; 2 * 2 * 4] = [255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0];
+    const PLACEHOLDER: [u8; 4] = [255, 0, 255, 255];
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[(
+        "stand",
+        ImgValue::Object(vec![
+            (
+                "0",
+                ImgValue::Object(vec![
+                    ("origin", ImgValue::Vector(1, 2)),
+                    ("delay", ImgValue::Int(100)),
+                    (
+                        "canvas",
+                        ImgValue::Canvas {
+                            width: 2,
+                            height: 2,
+                            format: 2,
+                            scale: 0,
+                            pages: 0,
+                            pixels: &FRAME_0,
+                        },
+                    ),
+                ]),
+            ),
+            // 실제 WZ처럼 **프레임 노드 자체**가 UOL이다(이전 프레임을 다시 보여 준다).
+            ("1", ImgValue::Uol("../stand/0")),
+            (
+                "2",
+                ImgValue::Object(vec![
+                    ("origin", ImgValue::Vector(1, 2)),
+                    ("delay", ImgValue::Int(120)),
+                    (
+                        "canvas",
+                        ImgValue::Canvas {
+                            width: 1,
+                            height: 1,
+                            format: 2,
+                            scale: 0,
+                            pages: 0,
+                            pixels: &PLACEHOLDER,
+                        },
+                    ),
+                    ("_inlink", ImgValue::String("stand/0/canvas")),
+                ]),
+            ),
+        ]),
+    )]);
+    let image = builder.finish();
+    let entries = vec![Spec::Image {
+        name: "0100100.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
+/// 링크가 실제 그림으로 바뀐 두 벌 `(신버전, 구버전)` — CMP-02 링크 해석 검증용.
+///
+/// 두 벌 모두 `0100.img/info/iconRaw`와 `0101.img/info/iconRaw`가 **같은 픽셀**을 든다.
+/// * 신버전: `0100.img/info/icon`은 1×1 자리표시자 + `_outlink = "0101.img/info/iconRaw"`.
+/// * 구버전: `0100.img/info/icon`은 그 그림을 **직접** 든 2×2 캔버스(링크가 그림으로 바뀐 상태).
+///
+/// 원본 `WzFileComparer`는 링크를 따라가 실제 그림을 비교하므로 두 벌의 `info/icon`은
+/// 차이가 아니다(링크 유무만 다르다).
+#[must_use]
+pub fn sample_outlink_vs_canvas_pair_bytes() -> (Vec<u8>, Vec<u8>) {
+    const ICON: [u8; 2 * 2 * 4] = [
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+    ];
+    let canvas = |width: i32, pixels: &'static [u8; 16]| ImgValue::Canvas {
+        width,
+        height: 2,
+        format: 2,
+        scale: 0,
+        pages: 0,
+        pixels,
+    };
+
+    let link_target = {
+        let mut builder = ImgBuilder::new(KeyKind::Kms);
+        builder.property(&[(
+            "info",
+            ImgValue::Object(vec![("iconRaw", canvas(2, &ICON))]),
+        )]);
+        builder.finish()
+    };
+    let linked = {
+        let mut builder = ImgBuilder::new(KeyKind::Kms);
+        builder.property(&[(
+            "info",
+            ImgValue::Object(vec![
+                ("iconRaw", canvas(2, &ICON)),
+                (
+                    "icon",
+                    ImgValue::CanvasWithChildren {
+                        width: 1,
+                        height: 1,
+                        format: 2,
+                        scale: 0,
+                        pages: 0,
+                        pixels: &PLACEHOLDER_PIXELS,
+                        children: vec![("_outlink", ImgValue::String("0101.img/info/iconRaw"))],
+                    },
+                ),
+            ]),
+        )]);
+        builder.finish()
+    };
+    let inline = {
+        let mut builder = ImgBuilder::new(KeyKind::Kms);
+        builder.property(&[(
+            "info",
+            ImgValue::Object(vec![
+                ("iconRaw", canvas(2, &ICON)),
+                ("icon", canvas(2, &ICON)),
+            ]),
+        )]);
+        builder.finish()
+    };
+
+    let new_entries = vec![
+        Spec::Image {
+            name: "0100.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &linked,
+        },
+        Spec::Image {
+            name: "0101.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &link_target,
+        },
+    ];
+    let old_entries = vec![
+        Spec::Image {
+            name: "0100.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &inline,
+        },
+        Spec::Image {
+            name: "0101.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &link_target,
+        },
+    ];
+    (
+        build_pkg1(Some(95), KeyKind::Kms, &new_entries, WZ_COPYRIGHT),
+        build_pkg1(Some(95), KeyKind::Kms, &old_entries, WZ_COPYRIGHT),
+    )
+}
+
+/// 비교(CMP-01~03) 테스트용 두 벌 `(신버전, 구버전)`.
+///
+/// 같은 뼈대에 다음 차이를 심는다.
+/// * `Mob.img` — 값 변경(`info/level` 3→4), 문자열 변경, **중복 이름**(`dup`)이 하나 늘어남.
+/// * `Icon.img` — 같은 크기·같은 데이터 길이지만 **픽셀이 다른** 캔버스(Pixel 모드에서만 잡힌다).
+/// * 신버전에만 `Added.img`(추가), 구버전에만 `Removed.img`(제거).
+#[must_use]
+pub fn sample_compare_pair_bytes() -> (Vec<u8>, Vec<u8>) {
+    const ICON_OLD: [u8; 2 * 2 * 4] = [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255];
+    const ICON_NEW: [u8; 2 * 2 * 4] = [9, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255];
+
+    let build_mob = |level: i32, name: &str, extra_dup: bool| {
+        let mut builder = ImgBuilder::new(KeyKind::Kms);
+        let mut properties = vec![
+            ("dup", ImgValue::Int(1)),
+            ("name", ImgValue::String(name)),
+            (
+                "info",
+                ImgValue::Object(vec![("level", ImgValue::Int(level))]),
+            ),
+        ];
+        if extra_dup {
+            properties.push(("dup", ImgValue::Int(2)));
+        }
+        builder.property(&properties);
+        builder.finish()
+    };
+    let build_icon = |pixels: &'static [u8; 16]| {
+        let mut builder = ImgBuilder::new(KeyKind::Kms);
+        builder.property(&[(
+            "icon",
+            ImgValue::Canvas {
+                width: 2,
+                height: 2,
+                format: 2,
+                scale: 0,
+                pages: 0,
+                pixels,
+            },
+        )]);
+        builder.finish()
+    };
+    let added = {
+        let mut builder = ImgBuilder::new(KeyKind::Kms);
+        builder.property(&[("value", ImgValue::Int(7))]);
+        builder.finish()
+    };
+    let removed = {
+        let mut builder = ImgBuilder::new(KeyKind::Kms);
+        builder.property(&[("value", ImgValue::Int(8))]);
+        builder.finish()
+    };
+
+    let mob_new = build_mob(4, "달팽이(신)", true);
+    let mob_old = build_mob(3, "달팽이(구)", false);
+    let icon_new = build_icon(&ICON_NEW);
+    let icon_old = build_icon(&ICON_OLD);
+
+    let new_entries = vec![
+        Spec::Image {
+            name: "Mob.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &mob_new,
+        },
+        Spec::Image {
+            name: "Icon.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &icon_new,
+        },
+        Spec::Image {
+            name: "Added.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &added,
+        },
+    ];
+    let old_entries = vec![
+        Spec::Image {
+            name: "Mob.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &mob_old,
+        },
+        Spec::Image {
+            name: "Icon.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &icon_old,
+        },
+        Spec::Image {
+            name: "Removed.img",
+            utf16_name: false,
+            name_by_offset: false,
+            payload: &removed,
+        },
+    ];
+    (
+        build_pkg1(Some(95), KeyKind::Kms, &new_entries, WZ_COPYRIGHT),
+        build_pkg1(Some(95), KeyKind::Kms, &old_entries, WZ_COPYRIGHT),
+    )
+}
+
 /// CharaSim UI 테스트용 합성 장비 WZ(PKG1/KMS) 바이트.
 ///
 /// `01002000.img` 하나에 `info`(요구치·스탯·tuc)와 `iconRaw` 캔버스가 있다. 옆에

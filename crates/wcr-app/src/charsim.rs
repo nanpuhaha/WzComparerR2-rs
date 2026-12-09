@@ -36,7 +36,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 mod area;
 pub(crate) mod build;
 pub mod compare;
-mod resources;
+pub(crate) mod resources;
 
 pub use area::{
     classify, classify_in_area, detect_area, detect_area_with_path, find_model_root, model_name,

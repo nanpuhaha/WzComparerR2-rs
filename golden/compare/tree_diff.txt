@@ -1,0 +1,3 @@
+added	Icon.img	-	<image 50 bytes>
+changed	Mob.img	<image 100 bytes>	<image 100 bytes>
+removed	Old.img	<image 40 bytes>	-

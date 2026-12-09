@@ -223,6 +223,58 @@ fn clip(glyphs: &dyn GlyphSource, text: &str, size: f32, width: u32) -> String {
     clipped
 }
 
+/// 두 카드를 좌우로 붙인다(원본 `EasyComparer.SaveTooltip`의 "구 | 신" 합성).
+///
+/// 배경(카드 사이 `gap`과 카드의 빈 곳)은 투명하다. 원본은 왼쪽이 구버전·오른쪽이 신버전이다.
+/// 카드의 반투명 픽셀은 아래 배경에 **알파 블렌딩**해서 덮어쓴다(불투명 배경에 구멍이 생기지 않게).
+#[must_use]
+pub fn paint_side_by_side(left: &Rgba8Image, right: &Rgba8Image, gap: u32) -> Rgba8Image {
+    let width = left.width.saturating_add(gap).saturating_add(right.width);
+    let height = left.height.max(right.height);
+    let max_width = (Rgba8Image::MAX_PIXELS / height.max(1) as usize).max(1) as u32;
+    if width == 0 || height == 0 || width > max_width {
+        return Rgba8Image::new(width.min(max_width).max(1), height.max(1));
+    }
+    // `Rgba8Image::new`는 투명(0,0,0,0)으로 채운다.
+    let mut image = Rgba8Image::new(width, height);
+    copy_into(&mut image, left, 0);
+    copy_into(&mut image, right, left.width.saturating_add(gap));
+    image
+}
+
+/// `source`를 `target`의 (`offset_x`, 0)에 알파 블렌딩(소스 오버)으로 합성한다.
+fn copy_into(target: &mut Rgba8Image, source: &Rgba8Image, offset_x: u32) {
+    for y in 0..source.height.min(target.height) {
+        for x in 0..source.width {
+            let target_x = offset_x.saturating_add(x);
+            if target_x >= target.width {
+                continue;
+            }
+            let from = ((y * source.width + x) * 4) as usize;
+            let to = ((y * target.width + target_x) * 4) as usize;
+            let alpha = u32::from(source.pixels[from + 3]);
+            if alpha == 0 {
+                continue;
+            }
+            if alpha == 255 {
+                target.pixels[to..to + 4].copy_from_slice(&source.pixels[from..from + 4]);
+                continue;
+            }
+            let destination_alpha = u32::from(target.pixels[to + 3]);
+            let out_alpha = alpha + destination_alpha * (255 - alpha) / 255;
+            for channel in 0..3 {
+                let source_value = u32::from(source.pixels[from + channel]);
+                let destination_value = u32::from(target.pixels[to + channel]);
+                let value = (source_value * alpha
+                    + destination_value * destination_alpha * (255 - alpha) / 255)
+                    / out_alpha.max(1);
+                target.pixels[to + channel] = value.min(255) as u8;
+            }
+            target.pixels[to + 3] = out_alpha.min(255) as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use wcr_core::compare::{CharaKind, Field, diff_fields};
@@ -284,6 +336,23 @@ mod tests {
     }
 
     #[test]
+    fn side_by_side_keeps_a_transparent_background_and_blends_half_alpha() {
+        use crate::tooltip::Rgba8Image;
+
+        let mut left = Rgba8Image::new(1, 1);
+        left.pixels.copy_from_slice(&[10, 20, 30, 128]);
+        let mut right = Rgba8Image::new(1, 1);
+        right.pixels.copy_from_slice(&[200, 100, 0, 255]);
+        let image = super::paint_side_by_side(&left, &right, 1);
+        assert_eq!((image.width, image.height), (3, 1));
+        // 반투명 카드 픽셀은 그대로(배경이 투명해서 블렌딩 결과가 같다).
+        assert_eq!(image.pixel(0, 0), Some([10, 20, 30, 128]));
+        // 카드 사이 간격과 빈 곳은 투명하다(불투명 배경으로 구멍을 내지 않는다).
+        assert_eq!(image.pixel(1, 0), Some([0, 0, 0, 0]));
+        assert_eq!(image.pixel(2, 0), Some([200, 100, 0, 255]));
+    }
+
+    #[test]
     fn empty_diff_still_paints_a_panel() {
         let empty = diff_fields(CharaKind::Npc, 1, "NPC", &[], &[]);
         let image = paint_compare(
@@ -310,6 +379,11 @@ mod tests {
         assert_eq!(image.width, super::MAX_COMPARE_WIDTH);
         assert_eq!(image.height, 8 + 20 + 14 + 14 + 8);
 
+        assert!(
+            !super::paint_side_by_side(&image, &image, 4)
+                .pixels
+                .is_empty()
+        );
         // `..`조차 들어가지 않는 폭이면 빈 문자열을 돌려주어야 한다.
         assert_eq!(super::clip(&StubGlyphSource, "abcdef", 50.0, 20), "");
         assert!(super::clip(&StubGlyphSource, &"x".repeat(20_000), 10.0, 200).ends_with(".."));

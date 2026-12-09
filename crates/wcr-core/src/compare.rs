@@ -1,23 +1,33 @@
-//! WZ 트리 비교 (CMP-01).
-//!
+//! WZ 트리 비교 (CMP-01~02).
+//:
 //! 원본 `Comparer/WzFileComparer.cs`는 `CompareDifference` 스트림을 만들어
 //! HTML 리포트·툴팁 비교·CLI가 **같은 스트림을 소비**하게 한다. 여기서도 같은 형태로
-//! `(path, kind, old, new)` 레코드 목록을 돌려준다.
+//! `(path, kind, old, new)` 레코드 목록을 돌려준다([`diff`]).
 //!
-//! # 이식 지점
+//! * 엔진·정렬·PNG 비교 3단계·중복 이름·스킵·`_inlink`/`_outlink` 해석은 [`tree`].
+//! * HTML 리포트(CMP-03)는 [`report`].
+//! * CharaSim 모델끼리의 차이(EasyComparer)는 [`chara`].
 //!
-//! * 다중 이름(같은 이름 자식이 2개 이상) 처리, 스킵 노드(`SelectedNodes`), PNG 픽셀 비교는 CMP-01/CMP-02.
-//! * 지금은 이름 기준 매칭 + 값 비교만 한다(가장 흔한 경우를 정확히).
-//!
-//! 트리 비교(CMP-01)와 별개로, CharaSim 모델끼리의 차이(EasyComparer)는 [`chara`]에 있다.
+//! 이미지 **안쪽**은 여기서 열지 않는다(원본도 `Wz_Image`를 열지 않고 크기·체크섬으로 비교하고,
+//! 리포트가 변경된 이미지만 열어 안을 다시 비교한다). 앱은 [`tree::CompareSource`]를 문서로 구현해
+//! 같은 엔진을 이미지 내부에도 쓴다.
 
 pub mod chara;
+pub mod report;
+pub mod tree;
 
 use std::collections::HashMap;
 
 pub use chara::{
     ChangeKind, CharaDiff, CharaKind, DiffCounts, Field, FieldChange, diff_fields, diff_gear,
     diff_item, diff_mob, diff_npc, diff_skill, diff_skill_levels,
+};
+pub use report::{
+    AssetPolicy, ColorTable, ReportFile, ReportHeader, ReportOptions, ReportOutcome, build_report,
+};
+pub use tree::{
+    CanvasLink, CanvasValue, CompareOptions, CompareSource, DiffResult, LinkKind, NodeValue,
+    PngComparison, Side, TreePair,
 };
 
 use wcr_wz::{WzNode, WzValue};
@@ -43,12 +53,32 @@ impl DifferenceKind {
             Self::Changed => "changed",
         }
     }
+
+    /// HTML 리포트의 표 행 번호(0=변경, 1=추가, 2=제거).
+    #[must_use]
+    pub const fn row(self) -> usize {
+        match self {
+            Self::Changed => 0,
+            Self::Added => 1,
+            Self::Removed => 2,
+        }
+    }
+
+    /// 한국어 표시 이름.
+    #[must_use]
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::Changed => "변경",
+            Self::Added => "추가",
+            Self::Removed => "제거",
+        }
+    }
 }
 
 /// 차이 레코드 하나.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Difference {
-    /// `root/a/b` 형태의 경로.
+    /// 비교 루트 기준 `/` 구분 경로.
     pub path: String,
     /// 차이 종류.
     pub kind: DifferenceKind,
@@ -56,137 +86,38 @@ pub struct Difference {
     pub old: Option<String>,
     /// 새 값 요약(삭제된 항목이면 `None`).
     pub new: Option<String>,
+    /// 값이 WZ 이미지인가(HTML 리포트가 이미지 안을 따로 비교한다).
+    pub image: bool,
+    /// 경로 세그먼트별 **중복 이름 발생 순번**(0부터, 같은 부모 아래 같은 이름 중 몇 번째인가).
+    ///
+    /// `path`는 사람이 읽는 이름이고, 중복 이름이 있는 트리에서 값을 정확히 집으려면 이 순번이
+    /// 필요하다(`dup=1`, `dup=2` 중 어느 것인가). `indices.len()`은 `path`의 세그먼트 수와 같다.
+    pub indices: Vec<usize>,
 }
 
-/// 두 트리를 비교해 차이 목록을 만든다.
+/// 두 트리를 비교해 차이 목록을 만든다(원본 기본 옵션).
 ///
-/// 순서: 이전 트리의 자식 순서를 따라가며(Removed/Changed/재귀), 마지막에 새 트리에만 있는
-/// 자식을 추가한다. 같은 부모 아래 중복 이름은 첫 번째 일치만 사용한다(CMP-01에서 개선).
+/// 순서는 원본 `WzFileComparer`와 같은 자연 정렬 병합 순서다. 같은 이름의 노드는
+/// 나타난 순서대로 짝지어 남는 쪽을 추가/제거로 낸다.
 #[must_use]
 pub fn diff(old: &WzNode, new: &WzNode) -> Vec<Difference> {
-    let mut out = Vec::new();
-
-    // 루트 자체의 값이 다르면 루트 경로로 기록한다(예: 버전 문자열 노드).
-    if !values_equal(&old.value, &new.value) {
-        out.push(Difference {
-            path: old.name.clone(),
-            kind: DifferenceKind::Changed,
-            old: Some(summary(&old.value)),
-            new: Some(summary(&new.value)),
-        });
-    }
-
-    diff_children(old, new, &old.name, &mut out);
-    out
-}
-
-fn values_equal(old: &WzValue, new: &WzValue) -> bool {
-    match (old, new) {
-        (WzValue::Float(a), WzValue::Float(b)) => {
-            (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
-        }
-        (WzValue::Double(a), WzValue::Double(b)) => {
-            (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
-        }
-        _ => old == new,
-    }
-}
-
-fn diff_children(old: &WzNode, new: &WzNode, path: &str, out: &mut Vec<Difference>) {
-    let mut new_by_name: HashMap<&str, Vec<&WzNode>> = HashMap::with_capacity(new.children.len());
-    for new_child in &new.children {
-        new_by_name
-            .entry(new_child.name.as_str())
-            .or_default()
-            .push(new_child);
-    }
-
-    let mut old_counts: HashMap<&str, usize> = HashMap::with_capacity(old.children.len());
-    for old_child in &old.children {
-        let occ = old_counts.entry(old_child.name.as_str()).or_insert(0);
-        let idx = *occ;
-        *occ += 1;
-        let child_path = old_child.path(path);
-        match new_by_name
-            .get(old_child.name.as_str())
-            .and_then(|list| list.get(idx))
-        {
-            None => out.push(Difference {
-                path: child_path,
-                kind: DifferenceKind::Removed,
-                old: Some(summary(&old_child.value)),
-                new: None,
-            }),
-            Some(new_child) => {
-                if !values_equal(&old_child.value, &new_child.value) {
-                    out.push(Difference {
-                        path: child_path.clone(),
-                        kind: DifferenceKind::Changed,
-                        old: Some(summary(&old_child.value)),
-                        new: Some(summary(&new_child.value)),
-                    });
-                }
-                diff_children(old_child, new_child, &child_path, out);
-            }
-        }
-    }
-
-    let mut new_counts: HashMap<&str, usize> = HashMap::with_capacity(new.children.len());
-    for new_child in &new.children {
-        let occ = new_counts.entry(new_child.name.as_str()).or_insert(0);
-        let idx = *occ;
-        *occ += 1;
-        let old_occ = old_counts
-            .get(new_child.name.as_str())
-            .copied()
-            .unwrap_or(0);
-        if idx >= old_occ {
-            out.push(Difference {
-                path: new_child.path(path),
-                kind: DifferenceKind::Added,
-                old: None,
-                new: Some(summary(&new_child.value)),
-            });
-        }
-    }
+    tree::diff(&TreePair::new(new, old), &CompareOptions::new()).differences
 }
 
 /// 값을 짧은 문자열로 요약한다(리포트·로그용).
 #[must_use]
 pub fn summary(value: &WzValue) -> String {
-    match value {
-        WzValue::None => "<dir>".to_owned(),
-        WzValue::Null => "<null>".to_owned(),
-        WzValue::Short(v) => v.to_string(),
-        WzValue::Int(v) => v.to_string(),
-        WzValue::UInt(v) => v.to_string(),
-        WzValue::Long(v) => v.to_string(),
-        WzValue::Bool(v) => v.to_string(),
-        WzValue::Float(v) => v.to_string(),
-        WzValue::Double(v) => v.to_string(),
-        WzValue::String(v) => format!("\"{v}\""),
-        WzValue::Vector { x, y } => format!("({x}, {y})"),
-        WzValue::Convex { points } => format!("<convex {} points>", points.len()),
-        WzValue::Uol(v) => format!("uol:{v}"),
-        WzValue::Raw(bytes) => format!("<raw {} bytes>", bytes.len()),
-        WzValue::Image(image) => {
-            format!("<image {} bytes @ {}>", image.size, image.offset)
-        }
-        WzValue::MsImage(image) => format!("<ms image {} bytes @ {}>", image.size, image.offset),
-        WzValue::Canvas(canvas) => {
-            format!(
-                "<canvas {}x{} format {}>",
-                canvas.width, canvas.height, canvas.format
-            )
-        }
-        WzValue::Sound(sound) => {
-            format!("<sound {}ms {:?}>", sound.duration_ms, sound.sound_type())
-        }
-        WzValue::RawData(data) => format!("<rawdata {} bytes>", data.data_length),
-        WzValue::Video(video) => format!("<video {} bytes>", video.data_length),
-        WzValue::Lua(code) => format!("<lua {} bytes>", code.len()),
-        WzValue::Pixels { width, height, .. } => format!("<pixels {width}x{height}>"),
+    NodeValue::from_wz(value).summary()
+}
+
+/// 부모 경로 아래 자식 이름별 개수(중복 이름 짝짓기 도우미).
+#[must_use]
+pub fn name_counts(children: &[WzNode]) -> HashMap<&str, usize> {
+    let mut counts = HashMap::with_capacity(children.len());
+    for child in children {
+        *counts.entry(child.name.as_str()).or_insert(0) += 1;
     }
+    counts
 }
 
 #[cfg(test)]
@@ -208,15 +139,15 @@ mod tests {
         let differences = diff(&old, &new);
 
         assert_eq!(differences.len(), 3);
-        assert_eq!(differences[0].path, "Item.img/1");
+        assert_eq!(differences[0].path, "1");
         assert_eq!(differences[0].kind, DifferenceKind::Changed);
         assert_eq!(differences[0].old.as_deref(), Some("10"));
         assert_eq!(differences[0].new.as_deref(), Some("11"));
 
-        assert_eq!(differences[1].path, "Item.img/2");
+        assert_eq!(differences[1].path, "2");
         assert_eq!(differences[1].kind, DifferenceKind::Removed);
 
-        assert_eq!(differences[2].path, "Item.img/3");
+        assert_eq!(differences[2].path, "3");
         assert_eq!(differences[2].kind, DifferenceKind::Added);
         assert_eq!(differences[2].new.as_deref(), Some("\"새 아이템\""));
     }
@@ -235,7 +166,7 @@ mod tests {
 
         let differences = diff(&old, &new);
         assert_eq!(differences.len(), 1);
-        assert_eq!(differences[0].path, "Mob.img/100100/level");
+        assert_eq!(differences[0].path, "100100/level");
         assert_eq!(differences[0].kind, DifferenceKind::Changed);
     }
 
@@ -250,47 +181,18 @@ mod tests {
     fn kind_labels() {
         assert_eq!(DifferenceKind::Added.label(), "added");
         assert_eq!(DifferenceKind::Changed.label(), "changed");
+        assert_eq!(DifferenceKind::Removed.label_ko(), "제거");
+        assert_eq!(DifferenceKind::Added.row(), 1);
     }
 
     #[test]
-    fn duplicate_siblings_pair_by_occurrence_and_report_added_and_removed() {
-        let mut old = WzNode::directory("root");
-        old.push(WzNode::int("dup", 1));
-        old.push(WzNode::int("dup", 2));
-
-        let mut new = WzNode::directory("root");
-        new.push(WzNode::int("dup", 1));
-        new.push(WzNode::int("dup", 9));
-        new.push(WzNode::int("dup", 3));
-
-        let diffs = diff(&old, &new);
-        assert_eq!(diffs.len(), 2, "{diffs:?}");
-        assert_eq!(diffs[0].kind, DifferenceKind::Changed);
-        assert_eq!(diffs[0].old.as_deref(), Some("2"));
-        assert_eq!(diffs[0].new.as_deref(), Some("9"));
-        assert_eq!(diffs[1].kind, DifferenceKind::Added);
-        assert_eq!(diffs[1].new.as_deref(), Some("3"));
-
-        // 반대로 줄어들면 마지막 중복이 Removed 로 나온다.
-        let shrunk = diff(&new, &old);
-        assert_eq!(shrunk.len(), 2, "{shrunk:?}");
-        assert_eq!(shrunk[0].kind, DifferenceKind::Changed);
-        assert_eq!(shrunk[1].kind, DifferenceKind::Removed);
-        assert_eq!(shrunk[1].old.as_deref(), Some("3"));
-    }
-
-    #[test]
-    fn identical_nan_floats_produce_no_diff() {
-        use wcr_wz::WzValue;
-
-        let mut old = WzNode::new("root", WzValue::Float(f32::NAN));
-        old.push(WzNode::new("f", WzValue::Float(f32::NAN)));
-        old.push(WzNode::new("d", WzValue::Double(f64::NAN)));
-
-        let mut new = WzNode::new("root", WzValue::Float(f32::NAN));
-        new.push(WzNode::new("f", WzValue::Float(f32::NAN)));
-        new.push(WzNode::new("d", WzValue::Double(f64::NAN)));
-
-        assert!(diff(&old, &new).is_empty());
+    fn name_counts_counts_duplicates() {
+        let mut root = WzNode::directory("root");
+        root.push(WzNode::int("dup", 1));
+        root.push(WzNode::int("dup", 2));
+        root.push(WzNode::int("one", 3));
+        let counts = super::name_counts(&root.children);
+        assert_eq!(counts.get("dup"), Some(&2));
+        assert_eq!(counts.get("one"), Some(&1));
     }
 }

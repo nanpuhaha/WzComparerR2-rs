@@ -229,6 +229,19 @@ impl Document {
         }
     }
 
+    /// 문서 버전 문자열(WZ는 `wz_version`, `.ms`는 컨테이너 버전). 없으면 빈 문자열.
+    #[must_use]
+    pub fn version_string(&self) -> String {
+        match &self.source {
+            Source::Package(package) => package
+                .header
+                .wz_version
+                .map(|version| version.to_string())
+                .unwrap_or_default(),
+            Source::Ms(file) => format!("MS v{}", file.header.file_version),
+        }
+    }
+
     /// 병합·폴더 연결 과정의 경고(없으면 빈 목록).
     #[must_use]
     pub fn warnings(&self) -> &[String] {

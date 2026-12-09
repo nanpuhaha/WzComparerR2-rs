@@ -8,7 +8,6 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use egui::TextureHandle;
-use wcr_core::Difference;
 use wcr_render::Scene;
 use wcr_render::SceneLayer;
 use wcr_render::audio::{AudioClip, AudioEngine, AudioFormat};
@@ -22,7 +21,6 @@ use crate::dialog::{DialogMode, FileDialog};
 use crate::document::{Document, UolInfo};
 use crate::easycompare::{CompareSide, EasyCompareState};
 use crate::export_path::{sanitize_file_stem, unique_export_path};
-use crate::fixture;
 use crate::maprender::MapRenderState;
 use crate::path::NodePath;
 use crate::search::SearchPanel;
@@ -156,10 +154,8 @@ pub struct AppState {
     pub export_dir: PathBuf,
     /// 마지막으로 저장한 파일.
     pub last_export: Option<PathBuf>,
-    /// 비교 기준(구 버전, 스타터 데모).
-    pub base: WzNode,
-    /// 비교 대상(신 버전, 스타터 데모).
-    pub target: WzNode,
+    /// 비교 탭 상태(구버전 문서·설정·결과·리포트 작업 — CMP-01~03).
+    pub compare: crate::compare::CompareState,
     /// CharaSim 탭 상태(툴팁 카드 미리보기·문자열 사전).
     pub charsim: CharaSimState,
     /// EasyComparer 탭 상태(CHR-11 — A/B 스냅샷·차이).
@@ -174,8 +170,6 @@ pub struct AppState {
     pub worldmap: crate::worldmap::WorldMapState,
     /// 다음 프레임에 활성화할 탭(텔레포트 등).
     pub pending_tab: Option<crate::tabs::Tab>,
-    /// 마지막 비교 결과.
-    pub differences: Vec<Difference>,
     /// 비교 탭에서 바뀐 항목만 볼지 여부.
     pub only_changes: bool,
     /// 미리보기 씬 그래프(MAP-01). 렌더 계층과의 연결 지점을 보여 준다.
@@ -218,8 +212,7 @@ impl AppState {
             selection_cache: None,
             export_dir: std::env::temp_dir().join("wcr-export"),
             last_export: None,
-            base: fixture::demo_tree(),
-            target: fixture::demo_tree_next(),
+            compare: crate::compare::CompareState::new(),
             charsim: CharaSimState::default(),
             easycompare: EasyCompareState::default(),
             catalog: CatalogState::default(),
@@ -227,7 +220,6 @@ impl AppState {
             maprender: MapRenderState::default(),
             worldmap: crate::worldmap::WorldMapState::default(),
             pending_tab: None,
-            differences: Vec::new(),
             only_changes: true,
             scene: demo_scene(),
             settings: Settings::default(),
@@ -255,6 +247,7 @@ impl AppState {
         }
         state.audio.set_volume(settings.volume);
         state.only_changes = settings.only_changes;
+        state.compare.show = [true, !state.only_changes, !state.only_changes];
         state.settings = settings;
         state.settings_path = settings_path;
         state
@@ -312,6 +305,10 @@ impl AppState {
         self.pending_tab = None;
         // 다른 문서의 CharaSim 카드가 남지 않게 캐시·미리보기를 비운다(폰트 캐시는 유지).
         self.charsim.reset_for_document();
+        // 이전 문서의 비교 결과·스킵 선택은 새 문서의 것이 아니다(결과 목록이 남아 있으면
+        // 방금 연 문서의 차이처럼 보인다). A 문서는 사용자가 고른 별도 문서라 그대로 둔다.
+        self.compare.result = None;
+        self.compare.settings.skip.clear();
         self.easycompare = EasyCompareState::default();
         self.catalog = CatalogState::default();
         self.status = summary;
@@ -1071,6 +1068,18 @@ impl AppState {
         let snapshot = charsim::snapshot(document, &self.charsim, &path, area)?;
         let label = snapshot.label();
         self.easycompare.set(side, snapshot);
+        // 좌우 합성 PNG를 위해 카드도 이때 그려 둔다(원본 `EasyComparer.SaveTooltip`).
+        self.charsim.ensure_font();
+        if let Ok((card, _title, _kind, grade)) =
+            charsim::build::build(document, &mut self.charsim, &path, area, &doc_path)
+        {
+            let mut options = wcr_render::tooltip::PaintOptions::default();
+            if let Some(grade) = grade {
+                options.frame = wcr_render::tooltip::FrameStyle::for_grade(grade);
+            }
+            let image = wcr_render::tooltip::paint_card(&card, self.charsim.glyph(), &options);
+            self.easycompare.set_card(side, image);
+        }
         self.status = format!("{} 스냅샷: {label}", side.label());
         Ok(())
     }
@@ -1110,6 +1119,40 @@ impl AppState {
             .map_err(|error| format!("PNG를 저장하지 못했다: {error}"))?;
         self.last_export = Some(target.clone());
         self.status = format!("비교 PNG를 저장했다: {}", target.display());
+        Ok(target)
+    }
+
+    /// A·B 카드를 좌우로 붙인 PNG를 저장한다(원본 `SaveTooltip`의 "구 | 신").
+    ///
+    /// # Errors
+    ///
+    /// 두 쪽 카드가 아직 없거나 인코드·파일 쓰기가 실패하면 메시지.
+    pub fn export_compare_side_by_side_png(&mut self) -> Result<PathBuf, String> {
+        let image = self
+            .easycompare
+            .side_by_side()
+            .ok_or_else(|| "A·B를 모두 고정해야 좌우 합성을 만들 수 있다".to_owned())?;
+        let bytes = image
+            .to_png()
+            .map_err(|error| format!("PNG를 만들지 못했다: {error}"))?;
+        let stem = self
+            .easycompare
+            .png_name()
+            .trim_end_matches(".png")
+            .to_owned();
+        let name = format!("{stem}_ab.png");
+        std::fs::create_dir_all(&self.export_dir)
+            .map_err(|error| format!("저장 폴더를 만들지 못했다: {error}"))?;
+        let target = unique_export_path(&self.export_dir, &name);
+        std::fs::write(&target, &bytes)
+            .map_err(|error| format!("PNG를 저장하지 못했다: {error}"))?;
+        self.last_export = Some(target.clone());
+        self.status = format!(
+            "좌우 합성 PNG를 저장했다: {} ({}×{})",
+            target.display(),
+            image.width,
+            image.height
+        );
         Ok(target)
     }
 
@@ -1399,6 +1442,8 @@ impl AppState {
     /// 비교 탭 "바뀐 항목만" 토글을 바꾸고 설정에 저장한다.
     pub fn set_only_changes(&mut self, only_changes: bool) {
         self.only_changes = only_changes;
+        // 비교 탭의 종류 필터와 같은 뜻이 되게 맞춘다(변경만 = 추가·제거 숨김).
+        self.compare.show = [true, !only_changes, !only_changes];
         self.settings.only_changes = only_changes;
         self.save_settings();
     }
@@ -1411,12 +1456,6 @@ impl AppState {
             .and_then(|doc| path_from_hit_indices(doc, &hit.indices))
             .unwrap_or_else(|| crate::tabs::search::path_from_hit(hit));
         self.jump_to(&resolved);
-    }
-
-    /// 비교를 다시 계산한다(스타터 데모 트리).
-    pub fn recompute_diff(&mut self) {
-        self.differences = wcr_core::diff(&self.base, &self.target);
-        self.status = format!("비교 완료: 차이 {}건", self.differences.len());
     }
 }
 
@@ -1738,6 +1777,9 @@ mod tests {
 
         state.search.error = Some("이전 검색 오류".to_owned());
         state.batch.last = Some("이전 일괄 작업".to_owned());
+        // 이전 문서의 비교 결과·스킵 선택은 새 문서로 넘어가지 않는다(Minor).
+        state.compare.result = Some(wcr_core::compare::tree::DiffResult::default());
+        state.compare.settings.skip.insert("String".to_owned());
         state.charsim.ensure_font();
         assert!(state.charsim.font_checked());
         let prev_rev = state.charsim.linker_rev();
@@ -1750,6 +1792,11 @@ mod tests {
         );
         assert!(state.search.error.is_none());
         assert!(state.batch.last.is_none());
+        assert!(state.compare.result.is_none(), "이전 비교 결과가 남았다");
+        assert!(
+            state.compare.settings.skip.is_empty(),
+            "이전 스킵 선택이 남았다"
+        );
         assert!(state.charsim.font_checked());
         assert!(state.charsim.preview.is_none());
         assert_ne!(state.charsim.linker_rev(), prev_rev);

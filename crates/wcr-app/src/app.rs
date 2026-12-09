@@ -115,7 +115,7 @@ impl WcrApp {
     /// 마지막 비교 결과(테스트 편의 접근자).
     #[must_use]
     pub fn differences(&self) -> &[wcr_core::Difference] {
-        &self.state.differences
+        self.state.compare.differences()
     }
 
     /// 선택된 노드 경로(테스트 편의 접근자).
@@ -303,8 +303,10 @@ impl WcrApp {
                 self.reload();
             }
             ui.separator();
-            if access::icon_button(ui, "\u{1F501}", "비교 실행").clicked() {
-                self.state.recompute_diff();
+            if access::icon_button(ui, "\u{1F501}", "비교 실행").clicked()
+                && let Err(error) = self.state.run_compare()
+            {
+                self.state.status = error;
             }
             if let Some(title) = self.state.title() {
                 ui.weak(title);
@@ -365,7 +367,7 @@ impl WcrApp {
     /// 상태 표시줄.
     pub fn status_bar(&mut self, ui: &mut Ui) {
         let status = self.state.status.clone();
-        let differences = self.state.differences.len();
+        let differences = self.state.compare.differences().len();
         let audio = self.state.audio.status_text();
         let document = self.state.document.as_ref().map(|document| {
             (

@@ -193,14 +193,21 @@ fn folder_open_shows_package_warnings() {
 }
 
 #[test]
-fn compare_button_still_fills_demo_differences() {
-    let mut harness = app_harness(None);
+fn compare_button_without_an_old_document_explains_what_is_missing() {
+    let (_fixture, path) = Fixture::wz();
+    let mut harness = app_harness(Some(&path));
     harness.run();
     assert!(harness.state().differences().is_empty());
 
+    // 구버전 문서를 고르지 않으면 무엇을 해야 하는지 상태 줄에 남는다(더미 비교 없음).
     harness.get_by_label("비교 실행").click();
     harness.run();
-    assert!(!harness.state().differences().is_empty());
+    assert!(
+        harness.state().status().contains("구버전"),
+        "상태: {}",
+        harness.state().status()
+    );
+    assert!(harness.state().differences().is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -540,20 +547,43 @@ fn properties_and_viewer_panels_have_no_unnamed_inputs() {
 
 #[test]
 fn compare_panel_has_no_unnamed_inputs() {
+    let (_fixture, path) = Fixture::wz();
     let mut harness = Harness::builder()
         .with_size(egui::vec2(900.0, 700.0))
         .allow_missing_glyphs()
         .build_ui_state(
             |ui, state: &mut AppState| wcr_app::tabs::compare::show(ui, state),
-            AppState::demo(),
+            state_with(Some(&path)),
         );
 
     harness.run();
-    assert!(harness.unnamed_widgets().is_empty());
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "접힌 상태: {:?}",
+        harness.unnamed_widgets()
+    );
 
+    // `옵션`을 펼친 뒤에도 입력 위젯(PNG 비교 콤보·추가 CSS)에 이름이 있어야 한다.
+    harness.get_by_label("옵션").click();
+    harness.run();
+    assert!(
+        harness.unnamed_widgets().is_empty(),
+        "옵션을 펼친 뒤: {:?}",
+        harness.unnamed_widgets()
+    );
+    assert!(
+        harness.query_by_label("PNG 비교 방식").is_some(),
+        "PNG 비교 콤보에 접근성 이름이 없다"
+    );
+
+    // 구버전을 고르기 전에는 무엇이 빠졌는지 그대로 알려 준다.
     harness.get_by_label("차이 계산").click();
     harness.run();
-    assert!(!harness.state().differences.is_empty());
+    assert!(
+        harness.state().status.contains("구버전"),
+        "상태: {}",
+        harness.state().status
+    );
 }
 
 // ---------------------------------------------------------------------------
