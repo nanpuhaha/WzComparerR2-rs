@@ -1732,7 +1732,9 @@ impl FramePainter<'_> {
         if options.show_particles {
             for particle in &data.particles {
                 for placement in &particle.placements {
-                    if placement.start_hidden
+                    if options
+                        .visibility
+                        .hides_start_hidden(placement.start_hidden, &placement.condition)
                         || !options
                             .visibility
                             .allows_particle(&particle.condition, &placement.condition)
@@ -3802,6 +3804,39 @@ mod slice2_tests {
         assert_ne!(image.pixel(20, 17), Some([0, 0, 0, 0]));
         assert_eq!(image.pixel(20, 20), Some([0, 0, 0, 0]));
         assert_ne!(image.pixel(50, 47), Some([0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn start_hidden_particle_appears_when_its_tag_is_shown() {
+        // 원본 `GetMeshParticle`: `startHidden`이어도 태그가 표에서 켜지면 그린다(이슈 #38 S2a).
+        let mut map = empty_map();
+        map.particles.push(Particle {
+            name: "event".to_owned(),
+            rx: -100,
+            ry: -100,
+            placements: vec![ParticlePlacement {
+                x: 12,
+                y: 12,
+                start_hidden: true,
+                condition: wcr_core::map::DisplayCondition {
+                    tags: vec!["evt".to_owned()],
+                    ..wcr_core::map::DisplayCondition::default()
+                },
+                ..ParticlePlacement::default()
+            }],
+            ..Particle::default()
+        });
+        let mut sprites = Scripted::default();
+        let camera = MapCamera::new((20.0, 20.0), 1.0, 60, 60, MapRect::new(0, 0, 60, 60));
+        let mut options = MapViewOptions {
+            show_particles: true,
+            ..MapViewOptions::default()
+        };
+        let (_, stats) = render_map(&map, &camera, &mut sprites, &options);
+        assert_eq!(stats.particles, 0, "기본 태그 표시만으로는 드러나지 않는다");
+        options.visibility.set_tag_visible("evt", true);
+        let (_, stats) = render_map(&map, &camera, &mut sprites, &options);
+        assert_eq!(stats.particles, 1, "태그를 켜면 드러난다");
     }
 
     #[test]
