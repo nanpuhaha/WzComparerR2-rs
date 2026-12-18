@@ -2201,7 +2201,7 @@ fn mul_alpha(first: u8, second: u8) -> u8 {
 /// 소스가 `[200,0,0,128]` → `[100,0,0,128]`처럼 어둡게(premultiplied RGB가 straight로 저장돼
 /// 알파가 한 번 더 곱해짐) 남았고, 반투명 `dest` 위에서는 `dest_a` 가중이 빠져
 /// 과도하게 밝았다.
-fn blend_additive(dest: [u8; 4], source: [u8; 4], alpha: u8) -> Option<[u8; 4]> {
+pub(crate) fn blend_additive(dest: [u8; 4], source: [u8; 4], alpha: u8) -> Option<[u8; 4]> {
     let sa = u32::from(source[3]) * u32::from(alpha) / 255;
     if sa == 0 {
         return Some(dest);
@@ -2224,7 +2224,7 @@ fn blend_additive(dest: [u8; 4], source: [u8; 4], alpha: u8) -> Option<[u8; 4]> 
 }
 
 /// 소스 오버 알파 합성(스트레이트 알파). 결과가 완전 투명이면 `None`.
-fn blend(dest: [u8; 4], source: [u8; 4], alpha: u8) -> Option<[u8; 4]> {
+pub(crate) fn blend(dest: [u8; 4], source: [u8; 4], alpha: u8) -> Option<[u8; 4]> {
     let sa = u32::from(source[3]) * u32::from(alpha) / 255;
     if sa == 0 {
         return Some(dest);

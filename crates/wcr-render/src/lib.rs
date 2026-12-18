@@ -14,6 +14,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod audio;
+pub mod capture;
 pub mod compare;
 pub mod map;
 pub mod painter;
@@ -27,6 +28,10 @@ pub mod gpu;
 pub use audio::{
     AudioClip, AudioEngine, AudioError, AudioFormat, ClipInfo, PlaybackState, decode_clip,
     decode_pcm_wav, to_device_format,
+};
+pub use capture::{
+    CaptureError, ComposeOptions, Layer, capture_animation, capture_merged, capture_multi,
+    capture_png_sequence, compose, compose_at, gif_alpha_mix,
 };
 pub use compare::{CompareOptions, change_color, paint_compare};
 pub use map::{
