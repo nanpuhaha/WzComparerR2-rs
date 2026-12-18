@@ -482,3 +482,37 @@ fn opening_another_document_clears_worldmap_and_maprender() {
     assert!(state.maprender.data.is_none(), "맵 렌더를 비워야 한다");
     assert!(state.pending_tab.is_none());
 }
+
+#[test]
+fn chat_commands_set_tag_and_quest_visibility() {
+    let (_fixture, mut state) = selected_state();
+    let run = |state: &mut AppState, text: &str| {
+        state.maprender.chat_input = text.to_owned();
+        state.run_map_chat_command();
+    };
+    run(&mut state, "/tag night off");
+    assert!(!state.maprender.options.visibility.is_tag_visible("night"));
+    run(&mut state, "/tag night reset");
+    assert!(state.maprender.options.visibility.is_tag_visible("night"));
+    run(&mut state, "/quest 100 2");
+    assert!(state.maprender.options.visibility.is_quest_visible(100, 2));
+    assert!(!state.maprender.options.visibility.is_quest_visible(100, 1));
+    run(&mut state, "/quest 100 -1");
+    assert!(state.maprender.options.visibility.is_quest_visible(100, 1));
+    run(&mut state, "/questex 7 key 1");
+    assert!(
+        state
+            .maprender
+            .options
+            .visibility
+            .is_quest_ex_visible(7, Some("key"), 1)
+    );
+    run(&mut state, "/quest abc");
+    assert!(
+        state
+            .maprender
+            .chat
+            .last()
+            .is_some_and(|line| line.contains("사용법"))
+    );
+}

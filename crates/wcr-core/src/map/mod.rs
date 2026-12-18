@@ -32,7 +32,7 @@
 //! [`DisplayCondition`]·[`ObjEvent`]로, `skyWhale`·`illuminantCluster`·`ToolTip`·`effect`는
 //! [`MapData`]의 목록으로 읽는다. 맵 이미지 밖의 툴팁 설명·지역 BGM·NPC 조건은 앱이 노드를 넘긴다
 //! ([`MapData::attach_tooltip_texts`]·[`MapData::attach_bgm_regions`]·[`NpcDisplayInfo`]).
-//! **판정·적용은 아직 없다**(S2). 원본은 `seat`·`rectInfo`를 읽지 않으므로 여기서도 읽지 않는다.
+//! 판정은 [`PatchVisibility`](S2a, ADR 0018)가 한다. 원본은 `seat`·`rectInfo`를 읽지 않으므로 여기서도 읽지 않는다.
 
 pub mod condition;
 pub mod field;
@@ -43,6 +43,7 @@ pub mod life_ai;
 pub mod minimap;
 pub mod particle;
 pub mod special;
+pub mod visibility;
 pub mod worldmap;
 
 use wcr_wz::{WzImage, WzNode, WzValue};
@@ -62,6 +63,7 @@ pub use special::{
     BgmRegion, DateRange, IlluminantCluster, MapEvent, MapEventKind, NpcCondition, NpcDisplayInfo,
     SkyWhale, Tooltip, TooltipText, npc_conditions,
 };
+pub use visibility::{ANY_QUEST_STATE, PatchVisibility};
 pub use worldmap::{WorldMapImage, WorldMapLink, WorldMapSpot};
 
 use crate::chara::value::{read_int, value_text};
@@ -539,6 +541,37 @@ impl MapData {
         self.backs.iter().filter(|back| back.is_front)
     }
 
+    /// 배경·오브젝트·파티클(부모와 배치)의 표시 조건을 모두 돈다(조건 없는 항목 포함).
+    pub fn conditions(&self) -> impl Iterator<Item = &DisplayCondition> {
+        self.backs
+            .iter()
+            .map(|back| &back.condition)
+            .chain(
+                self.layers
+                    .iter()
+                    .flat_map(|layer| layer.objects.iter().map(|obj| &obj.condition)),
+            )
+            .chain(self.particles.iter().flat_map(|particle| {
+                std::iter::once(&particle.condition).chain(
+                    particle
+                        .placements
+                        .iter()
+                        .map(|placement| &placement.condition),
+                )
+            }))
+    }
+
+    /// 이 맵에 쓰인 태그 이름(정렬·중복 제거) — 옵션 창의 태그 토글 목록.
+    #[must_use]
+    pub fn condition_tags(&self) -> Vec<String> {
+        let tags: std::collections::BTreeSet<&str> = self
+            .conditions()
+            .flat_map(|condition| condition.tags.iter().map(String::as_str))
+            .filter(|tag| !tag.is_empty())
+            .collect();
+        tags.into_iter().map(str::to_owned).collect()
+    }
+
     /// 사람이 읽는 요약(진단·골든).
     #[must_use]
     pub fn summary_lines(&self) -> Vec<String> {
@@ -591,22 +624,7 @@ impl MapData {
         }
         // 새 데이터가 있을 때만 한 줄 — 기존 맵 요약 골든을 바꾸지 않는다.
         let conditioned = self
-            .backs
-            .iter()
-            .map(|back| &back.condition)
-            .chain(
-                self.layers
-                    .iter()
-                    .flat_map(|layer| layer.objects.iter().map(|obj| &obj.condition)),
-            )
-            .chain(self.particles.iter().flat_map(|particle| {
-                std::iter::once(&particle.condition).chain(
-                    particle
-                        .placements
-                        .iter()
-                        .map(|placement| &placement.condition),
-                )
-            }))
+            .conditions()
             .filter(|condition| !condition.is_empty())
             .count();
         let obj_events: usize = self
@@ -1366,6 +1384,11 @@ mod tests {
         assert!(
             snow.placements[1].condition.tags.is_empty(),
             "빈 tags는 상속하지 않는다"
+        );
+        assert_eq!(
+            map.condition_tags(),
+            vec!["3200".to_owned(), "night".to_owned(), "q100".to_owned()],
+            "옵션 창 태그 목록은 정렬·중복 제거한 모든 태그"
         );
         assert_eq!(map.sky_whales.len(), 1);
         assert_eq!(map.illuminant_clusters.len(), 1, "자식 없는 노드는 뺀다");
