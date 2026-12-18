@@ -409,7 +409,7 @@ impl WzImage {
             .to_vec())
     }
 
-    fn block(&self, offset: u32, length: i32, name: &str) -> Result<&[u8]> {
+    pub(crate) fn block(&self, offset: u32, length: i32, name: &str) -> Result<&[u8]> {
         if length < 0 {
             return Err(WzError::Format(format!(
                 "{name}: 데이터 길이가 음수다({length})"

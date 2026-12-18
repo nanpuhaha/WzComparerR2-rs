@@ -55,8 +55,23 @@ pub const MCV_FIXED_HEADER_LEN: usize = 36;
 /// FourCC 필드를 감추는 XOR 마스크(원본 `br.ReadUInt32() ^ 0xa5a5a5a5`).
 pub const MCV_FOURCC_MASK: u32 = 0xA5A5_A5A5;
 
-/// 프레임 표 한 줄의 최소 크기(오프셋 + 길이). 프레임 수 상한 검사에 쓴다.
+/// 프레임 표 한 줄의 최소 크기(오프셋 + 길이).
 const FRAME_ENTRY_LEN: usize = 8;
+
+/// 플래그가 켠 표를 모두 더한 프레임 하나의 표 크기(바이트).
+fn table_bytes_per_frame(flags: McvDataFlags) -> usize {
+    let mut size = FRAME_ENTRY_LEN;
+    if flags.contains(McvDataFlags::ALPHA_MAP) {
+        size += 8;
+    }
+    if flags.contains(McvDataFlags::PER_FRAME_DELAY) {
+        size += 4;
+    }
+    if flags.contains(McvDataFlags::PER_FRAME_TIMELINE) {
+        size += 8;
+    }
+    size
+}
 
 /// MCV 데이터 플래그(원본 `McvDataFlags`, `[Flags]` 열거형).
 ///
@@ -222,13 +237,21 @@ impl McvHeader {
             )));
         }
         // 원본: s.Position = this.Offset + headerLen (고정 필드 안쪽이어도 그대로 따른다).
+        // 블록 밖이면 원본은 프레임이 0개일 때 조용히 통과하지만, 여기서는 손상으로 본다.
+        if usize::from(header_length) > bytes.len() {
+            return Err(WzError::Format(format!(
+                "MCV 헤더 길이({header_length})가 블록({}바이트)을 넘는다",
+                bytes.len()
+            )));
+        }
         cursor.pos = usize::from(header_length);
         let frame_count = usize::try_from(frame_count)
             .map_err(|_| WzError::Format("MCV 프레임 수가 범위를 벗어났다".to_owned()))?;
         let remaining = bytes.len().saturating_sub(cursor.pos);
-        if frame_count > remaining / FRAME_ENTRY_LEN {
+        // 플래그가 켠 표를 모두 합친 크기로 할당 전에 막는다(표가 잘린 거대한 프레임 수 방지).
+        if frame_count > remaining / table_bytes_per_frame(data_flag) {
             return Err(WzError::Format(format!(
-                "MCV 프레임 수({frame_count})가 남은 {remaining}바이트에 들어가지 않는다"
+                "MCV 프레임 수({frame_count})의 표가 남은 {remaining}바이트에 들어가지 않는다"
             )));
         }
 
@@ -264,6 +287,15 @@ impl McvHeader {
                 time = time
                     .checked_add(frame.delay_ns)
                     .ok_or_else(|| WzError::Format("MCV 누적 시각이 넘친다".to_owned()))?;
+            }
+        }
+
+        // 각 프레임의 끝 시각이 넘치면 재생 시간을 만들 수 없다 — 손상으로 본다.
+        for frame in &frames {
+            if frame.start_time_ns.checked_add(frame.delay_ns).is_none() {
+                return Err(WzError::Format(
+                    "MCV 프레임 끝 시각(시작 + 지연)이 넘친다".to_owned(),
+                ));
             }
         }
 
@@ -337,7 +369,7 @@ impl McvHeader {
     /// 프레임 번호가 없거나 범위가 블록을 벗어나면 [`WzError::Format`].
     pub fn frame_data<'a>(&self, bytes: &'a [u8], index: usize) -> Result<&'a [u8]> {
         let frame = self.frame(index)?;
-        slice(bytes, frame.data_range(), index, "프레임")
+        slice(bytes, self.payload(frame.data_range()), index, "프레임")
     }
 
     /// `index`번 프레임의 알파 비트스트림. 알파가 없는 프레임이면 `Ok(None)`.
@@ -349,8 +381,14 @@ impl McvHeader {
         let frame = self.frame(index)?;
         match frame.alpha_range() {
             None => Ok(None),
-            range @ Some(_) => slice(bytes, range, index, "알파").map(Some),
+            range @ Some(_) => slice(bytes, self.payload(range), index, "알파").map(Some),
         }
+    }
+
+    /// 데이터 영역(표 뒤)에서 시작하는 범위만 남긴다. 음수 상대 오프셋이 헤더·표를
+    /// 가리키면 프레임 데이터로 내주지 않는다.
+    fn payload(&self, range: Option<Range<usize>>) -> Option<Range<usize>> {
+        range.filter(|range| range.start >= self.data_start)
     }
 
     fn frame(&self, index: usize) -> Result<&McvFrameInfo> {
@@ -441,7 +479,8 @@ impl WzImage {
     ///
     /// 데이터 위치가 img 범위를 벗어나거나 [`McvHeader::parse`]가 실패하면 오류.
     pub fn video_header(&self, video: &WzVideo) -> Result<McvHeader> {
-        McvHeader::parse(&self.video_bytes(video)?)
+        // 블록 전체를 복사하지 않고 img 버퍼를 빌려 읽는다.
+        McvHeader::parse(self.block(video.data_offset, video.data_length, &self.name)?)
     }
 }
 
@@ -587,6 +626,51 @@ mod tests {
         bytes[16..20].copy_from_slice(&i32::MAX.to_le_bytes());
         let err = McvHeader::parse(&bytes).unwrap_err();
         assert!(err.to_string().contains("들어가지 않는다"), "{err}");
+    }
+
+    #[test]
+    fn frame_count_check_counts_every_flagged_table() {
+        // 기본 표(8바이트/프레임)에는 들어가지만 알파·지연·타임라인 표까지는 못 들어가는 수.
+        let mut bytes = build(&basic(1 | 2 | 4));
+        let remaining = bytes.len() - 36;
+        let count = i32::try_from(remaining / 8).unwrap();
+        bytes[16..20].copy_from_slice(&count.to_le_bytes());
+        let err = McvHeader::parse(&bytes).unwrap_err();
+        assert!(err.to_string().contains("들어가지 않는다"), "{err}");
+    }
+
+    #[test]
+    fn header_length_past_block_is_rejected_even_without_frames() {
+        let mut spec = basic(0);
+        spec.frames.clear();
+        let mut bytes = build(&spec);
+        bytes[6..8].copy_from_slice(&1000_u16.to_le_bytes());
+        let err = McvHeader::parse(&bytes).unwrap_err();
+        assert!(err.to_string().contains("헤더 길이"), "{err}");
+    }
+
+    #[test]
+    fn negative_relative_offset_never_returns_header_bytes() {
+        let mut bytes = build(&basic(1));
+        // 프레임 0 오프셋을 -10으로: 데이터 시작(84)을 더하면 74 — 알파 표 안쪽.
+        bytes[36..40].copy_from_slice(&(-10_i32).to_le_bytes());
+        // 알파 0 오프셋을 -4로: 원본 규칙(`offset > -1`)상 알파 없음으로 본다(재배치하지 않음).
+        bytes[60..64].copy_from_slice(&(-4_i32).to_le_bytes());
+        let header = McvHeader::parse(&bytes).unwrap();
+        assert_eq!(header.frames[0].data_offset, 74);
+        assert!(header.frame_data(&bytes, 0).is_err());
+        assert_eq!(header.alpha_data(&bytes, 0).unwrap(), None);
+        assert_eq!(header.frame_data(&bytes, 1).unwrap(), b"frame-1!");
+    }
+
+    #[test]
+    fn frame_end_time_overflow_is_rejected() {
+        let mut spec = basic(2 | 4);
+        spec.delay_unit = 1;
+        spec.frames[0].start = i64::MAX - 5;
+        spec.frames[0].delay = 10;
+        let err = McvHeader::parse(&build(&spec)).unwrap_err();
+        assert!(err.to_string().contains("끝 시각"), "{err}");
     }
 
     #[test]
