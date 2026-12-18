@@ -491,8 +491,8 @@ impl MapRenderState {
         for particle in &mut self.particle_systems {
             let desc = particle.system.desc().clone();
             let mut system = ParticleSystem::new(desc, particle.seed);
-            for (x, y, hidden) in &particle.placements {
-                system.add_placement(*x, *y, *hidden);
+            for (x, y, _hidden) in &particle.placements {
+                system.add_placement(*x, *y, false);
             }
             particle.system = system;
         }
@@ -535,11 +535,9 @@ impl MapRenderState {
                 };
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
                 let mut system = ParticleSystem::new(desc, seed);
-                system.add_placement(
-                    placement.x as f32,
-                    placement.y as f32,
-                    placement.start_hidden,
-                );
+                // 원본은 `startHidden` 배치도 시뮬레이션하고 그리기만 막는다 — 태그를 켜면
+                // 바로 드러나야 하므로 여기서도 늘 발생시키고 `particle_draws`가 거른다.
+                system.add_placement(placement.x as f32, placement.y as f32, false);
                 self.particle_systems.push(ParticleRuntime {
                     name: format!("{}/{placement_index}", particle.name),
                     base,
@@ -704,10 +702,15 @@ impl MapRenderState {
     pub fn particle_draws(&self) -> Vec<wcr_render::map::ParticleDraw> {
         let mut out = Vec::new();
         for particle in &self.particle_systems {
-            if !self
+            let start_hidden = particle.placements.iter().any(|(_, _, hidden)| *hidden);
+            if self
                 .options
                 .visibility
-                .allows_particle(&particle.parent_condition, &particle.placement_condition)
+                .hides_start_hidden(start_hidden, &particle.placement_condition)
+                || !self
+                    .options
+                    .visibility
+                    .allows_particle(&particle.parent_condition, &particle.placement_condition)
             {
                 continue;
             }

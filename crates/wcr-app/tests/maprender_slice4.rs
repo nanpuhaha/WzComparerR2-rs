@@ -516,3 +516,36 @@ fn chat_commands_set_tag_and_quest_visibility() {
             .is_some_and(|line| line.contains("사용법"))
     );
 }
+
+#[test]
+fn start_hidden_particle_is_drawn_once_its_tag_is_shown() {
+    // 원본 `GetMeshParticle`: `startHidden` 배치도 시뮬레이션은 돌고, 배치 태그가 표에서
+    // 켜지면(`/tag <이름> on`) 그린다(이슈 #38 S2a 리뷰).
+    let (_fixture, mut state) = selected_state();
+    let context = egui::Context::default();
+    state.refresh_maprender(&context, (200.0, 160.0));
+    let runtime = state
+        .maprender
+        .particle_systems
+        .first_mut()
+        .expect("파티클 배치 하나");
+    for placement in &mut runtime.placements {
+        placement.2 = true;
+    }
+    runtime.placement_condition.tags = vec!["evt".to_owned()];
+    state.maprender.reset_animation();
+    state.maprender.playing = true;
+    for _ in 0..20 {
+        state.maprender.advance_animation(33.0);
+    }
+    assert!(
+        state.maprender.particle_draws().is_empty(),
+        "숨김 배치는 태그를 켜기 전에는 그리지 않는다"
+    );
+    state.maprender.chat_input = "/tag evt on".to_owned();
+    state.run_map_chat_command();
+    assert!(
+        !state.maprender.particle_draws().is_empty(),
+        "태그를 켜면 이미 돌던 파티클이 바로 보인다"
+    );
+}
