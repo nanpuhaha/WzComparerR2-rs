@@ -652,4 +652,44 @@ mod tests {
         assert_eq!(header.frame_count(), 0);
         assert_eq!(header.duration_ns(), 0);
     }
+
+    #[test]
+    fn wz_image_reads_video_header_from_canvas_video_node() {
+        use crate::crypto::KeyKind;
+        use crate::fixture_img::{ImgBuilder, ImgValue};
+        use crate::fixture_video::sample_mcv_bytes;
+        use crate::image::{WzImage, checksum_of};
+        use crate::node::WzValue;
+
+        let mcv = sample_mcv_bytes();
+        let mut builder = ImgBuilder::new(KeyKind::Kms);
+        builder.property(&[("Int", ImgValue::Int(1)), ("clip", ImgValue::Video(&mcv))]);
+        let bytes = builder.finish();
+        let image = WzImage::parse(
+            "Video.img",
+            0,
+            Some(checksum_of(&bytes)),
+            bytes,
+            KeyKind::Kms,
+        )
+        .unwrap();
+        let node = image
+            .root
+            .children
+            .iter()
+            .find(|node| node.name == "clip")
+            .unwrap();
+        let WzValue::Video(video) = &node.value else {
+            panic!("동영상 노드가 아니다: {:?}", node.value);
+        };
+        assert_eq!(video.unknown, 0x07);
+        assert_eq!(image.video_bytes(video).unwrap(), mcv);
+        let header = image.video_header(video).unwrap();
+        assert_eq!(header.four_cc_text(), "VP90");
+        assert_eq!((header.width, header.height), (64, 48));
+        assert_eq!(header.frame_count(), 3);
+        assert_eq!(header.duration_ns(), 300_000_000);
+        assert_eq!(header.frame_data(&mcv, 0).unwrap(), b"key-frame-0");
+        assert_eq!(header.alpha_data(&mcv, 2).unwrap(), Some(&b"alpha-2"[..]));
+    }
 }

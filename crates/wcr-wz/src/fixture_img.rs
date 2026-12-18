@@ -162,6 +162,8 @@ pub(crate) enum ImgValue<'a> {
     },
     /// `RawData`.
     RawData(&'a [u8]),
+    /// `Canvas#Video`(속성 없음, MCV 블록을 그대로 넣는다).
+    Video(&'a [u8]),
     /// `UOL`.
     Uol(&'a str),
 }
@@ -474,6 +476,17 @@ impl ImgBuilder {
                 self.object_tag("RawData");
                 self.out.push(0x01);
                 self.out.push(0x00);
+                write_compressed_i32(&mut self.out, i32::try_from(bytes.len()).unwrap_or(0));
+                self.out.extend_from_slice(bytes);
+                self.end_object(length_position);
+            }
+            ImgValue::Video(bytes) => {
+                let length_position = self.begin_object();
+                self.object_tag("Canvas#Video");
+                // 원본: SkipBytes(1), 속성 플래그(0 = 없음), 미지 1바이트, 압축 길이, 데이터.
+                self.out.push(0x00);
+                self.out.push(0x00);
+                self.out.push(0x07);
                 write_compressed_i32(&mut self.out, i32::try_from(bytes.len()).unwrap_or(0));
                 self.out.extend_from_slice(bytes);
                 self.end_object(length_position);
