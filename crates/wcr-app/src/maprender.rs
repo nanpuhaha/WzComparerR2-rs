@@ -41,7 +41,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::TextureHandle;
-use wcr_core::anim::spine::{Atlas, BlendMode, SkeletonData, SpineAsset, binary};
+use wcr_core::anim::spine::{Atlas, BlendMode, SkeletonData, SpineAsset, binary, binary_v2};
 use wcr_core::map::{
     LifeSimulation, MapData, ObjMotion, ParticleDesc, ParticleSystem, Portal, PortalGraph,
     SpriteRef, area_codes, area_name, graph_portals,
@@ -579,7 +579,7 @@ impl MapRenderState {
                     _ => return None,
                 };
                 let bytes = image.raw_data_bytes(&raw).ok()?;
-                binary::read(&bytes).ok().map(|data| (atlas_text, data))
+                read_skeleton_binary(&bytes).map(|data| (atlas_text, data))
             })
             .flatten();
             let Some((atlas_text, data)) = loaded else {
@@ -644,7 +644,7 @@ impl MapRenderState {
                         _ => return None,
                     };
                     let bytes = image.raw_data_bytes(&raw).ok()?;
-                    binary::read(&bytes).ok().map(|data| (atlas_text, data))
+                    read_skeleton_binary(&bytes).map(|data| (atlas_text, data))
                 })
                 .flatten();
                 let Some((atlas_text, data)) = loaded else {
@@ -1153,6 +1153,18 @@ impl<'a> Resolver<'a> {
     fn image_for(&mut self, key: &str) -> Option<Arc<RasterImage>> {
         self.resolve(key)?.sequence.pick(0).map(|frame| frame.image)
     }
+}
+
+/// `.skel` 바이너리를 버전에 맞는 판독기로 읽는다.
+///
+/// 4.1은 [`binary::read`], 2.x는 [`binary_v2::read`]다(레이아웃이 달라 한 판독기가 둘을
+/// 읽지 못한다). 2.x 파일은 4.x 판독기에서 `UnsupportedVersion`이 아니라 길이·범위 오류로
+/// 끝나는 일이 흔해서(헤더 해시가 고정 8바이트가 아니다) **어떤 오류든** 2.x 판독기를
+/// 시도한다 — 2.x 판독기는 `version`이 2.x가 아니면 바로 거부하므로 오탐이 없다.
+fn read_skeleton_binary(bytes: &[u8]) -> Option<SkeletonData> {
+    binary::read(bytes)
+        .ok()
+        .or_else(|| binary_v2::read(bytes).ok())
 }
 
 /// 프레임 메타데이터(UOL 대상 노드 또는 `_inlink`/`_outlink` 소유 노드에서 읽는다).
