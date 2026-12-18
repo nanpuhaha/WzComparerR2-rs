@@ -604,7 +604,7 @@ impl Particle {
                 start_hidden: flag_of(child.find("startHidden")),
                 condition: DisplayCondition {
                     tags: read_particle_tags(child).unwrap_or_else(|| tags.clone()),
-                    quests: read_quest_list(child.find("quest")),
+                    quests: read_quest_list(child.find_last("quest")),
                     quest_exs: Vec::new(),
                 },
             })
@@ -633,7 +633,7 @@ impl Particle {
             placements,
             condition: DisplayCondition {
                 tags,
-                quests: read_quest_list(node.find("quest")),
+                quests: read_quest_list(node.find_last("quest")),
                 quest_exs: Vec::new(),
             },
         }
@@ -642,7 +642,7 @@ impl Particle {
 
 /// 파티클 `tags` — 노드가 없으면 `None`(부모 상속), 있으면 빈 항목·중복을 버린 목록.
 fn read_particle_tags(node: &WzNode) -> Option<Vec<String>> {
-    text_of(node.find("tags")).map(|text| split_tags_distinct(&text))
+    text_of(node.find_last("tags")).map(|text| split_tags_distinct(&text))
 }
 
 /// 조명 하나(원본 `Light2D`).

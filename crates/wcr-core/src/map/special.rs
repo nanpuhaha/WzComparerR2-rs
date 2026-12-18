@@ -8,15 +8,20 @@
 //!   → [`super::MapData::attach_bgm_regions`]
 //! * `Npc/<id:07>.img` → [`NpcDisplayInfo::from_npc_image`]
 //!
+//! 이름으로 자식을 찾을 때는 원본 `Nodes[name]`처럼 같은 이름 중 **마지막**을 쓰고(`find_last`),
+//! 정수는 원본 `GetValueEx<int>`처럼 실수도 짝수 반올림으로 받는다.
+//!
 //! 툴팁 설명과 지역 BGM은 **링크 전 원래 맵 ID**로 찾는다(원본 `LoadIDOrName`·`LoadBgmRegions`가
 //! `info/link`를 따라가기 전에 돈다).
 
+use std::collections::HashMap;
+
 use wcr_wz::{WzNode, WzValue};
 
-use crate::chara::value::{read_f64_ex, read_i64, read_vector};
+use crate::chara::value::{read_f64_ex, read_i64, read_int_ex, read_vector};
 
 use super::condition::{QuestCondition, convert_to_int32, parse_net_int};
-use super::{MapRect, flag_of, int_of, text_of};
+use super::{MapRect, flag_of, text_of};
 
 /// 하늘 고래 경로(원본 `SkyWhaleItem`) — `skyWhale/*` 전부.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,13 +50,13 @@ impl SkyWhale {
     pub fn from_node(node: &WzNode) -> Self {
         Self {
             name: node.name.clone(),
-            start: vector_of(node.find("start")),
-            end: vector_of(node.find("end")),
-            width: int_of(node.find("width")).unwrap_or(0),
-            speed: f64_of(node.find("speed")),
-            fix_speed_shoe: f64_of(node.find("fixSpeedShoe")),
-            vrate: f64_of(node.find("vrate")),
-            apply_term: int_of(node.find("applyTerm")).unwrap_or(0),
+            start: vector_of(node.find_last("start")),
+            end: vector_of(node.find_last("end")),
+            width: int_ex(node.find_last("width")).unwrap_or(0),
+            speed: f64_of(node.find_last("speed")),
+            fix_speed_shoe: f64_of(node.find_last("fixSpeedShoe")),
+            vrate: f64_of(node.find_last("vrate")),
+            apply_term: int_ex(node.find_last("applyTerm")).unwrap_or(0),
         }
     }
 }
@@ -83,13 +88,13 @@ impl IlluminantCluster {
     pub fn from_node(node: &WzNode) -> Self {
         Self {
             name: node.name.clone(),
-            start: vector_of(node.find("start")),
-            end: vector_of(node.find("end")),
-            size: int_of(node.find("size")).unwrap_or(0),
-            speed: f64_of(node.find("speed")),
-            particle: int_of(node.find("particle")).unwrap_or(0),
-            start_point: int_of(node.find("startPoint")).unwrap_or(0),
-            end_point: int_of(node.find("endPoint")).unwrap_or(0),
+            start: vector_of(node.find_last("start")),
+            end: vector_of(node.find_last("end")),
+            size: int_ex(node.find_last("size")).unwrap_or(0),
+            speed: f64_of(node.find_last("speed")),
+            particle: int_ex(node.find_last("particle")).unwrap_or(0),
+            start_point: int_ex(node.find_last("startPoint")).unwrap_or(0),
+            end_point: int_ex(node.find_last("endPoint")).unwrap_or(0),
         }
     }
 }
@@ -122,15 +127,24 @@ impl Tooltip {
     /// `ToolTip` 노드를 읽는다 — 0부터 연속 번호, **처음 빈 번호에서 멈춘다**(원본 `LoadTooltip`).
     #[must_use]
     pub fn list_from_node(node: &WzNode) -> Vec<Self> {
+        // 자식을 한 번만 색인한다 — 번호마다 `find`로 훑으면 자식 n개에 O(n²)이다.
+        // 같은 이름은 뒤의 것이 이긴다(원본 `Nodes[name]`).
+        let by_name: HashMap<&str, &WzNode> = node
+            .children
+            .iter()
+            .map(|child| (child.name.as_str(), child))
+            .collect();
         let mut out = Vec::new();
         for index in 0_u32.. {
-            let Some(rect) = node.find(&index.to_string()) else {
+            let Some(rect) = by_name.get(index.to_string().as_str()) else {
                 break;
             };
             out.push(Self {
                 index,
                 rect: rect_of(rect),
-                char_rect: node.find(&format!("{index}char")).map(rect_of),
+                char_rect: by_name
+                    .get(format!("{index}char").as_str())
+                    .map(|node| rect_of(node)),
                 text: None,
             });
         }
@@ -194,14 +208,14 @@ impl MapEvent {
         node.children
             .iter()
             .map(|event| {
-                let raw_type = text_of(event.find("type"));
+                let raw_type = text_of(event.find_last("type"));
                 Self {
                     index: event.name.clone(),
                     kind: MapEventKind::parse(raw_type.as_deref()),
                     raw_type,
-                    default_animation: text_of(event.find("defaultAnimation")),
-                    changed_animation: text_of(event.find("changedAnimation")),
-                    tags: text_of(event.find("tags")),
+                    default_animation: text_of(event.find_last("defaultAnimation")),
+                    changed_animation: text_of(event.find_last("changedAnimation")),
+                    tags: text_of(event.find_last("tags")),
                 }
             })
             .collect()
@@ -229,9 +243,9 @@ impl BgmRegion {
         node.children
             .iter()
             .map(|region| Self {
-                lt: vector_of(region.find("lt")),
-                rb: vector_of(region.find("rb")),
-                bgm: text_of(region.find("bgm")).unwrap_or_else(|| Self::SILENCE.to_owned()),
+                lt: vector_of(region.find_last("lt")),
+                rb: vector_of(region.find_last("rb")),
+                bgm: text_of(region.find_last("bgm")).unwrap_or_else(|| Self::SILENCE.to_owned()),
             })
             .collect()
     }
@@ -283,11 +297,11 @@ impl NpcDisplayInfo {
     /// 이미지로 [`npc_conditions`]를 다시 읽어 `conditions`를 바꾸고, `hide`는 이 값을 쓴다.
     #[must_use]
     pub fn from_npc_image(npc_image: &WzNode) -> Self {
-        let info = npc_image.find("info");
+        let info = npc_image.find_last("info");
         Self {
-            hide: flag_of(info.and_then(|info| info.find("hide"))),
-            hide_name: flag_of(info.and_then(|info| info.find("hideName"))),
-            link: int_of(info.and_then(|info| info.find("link"))),
+            hide: flag_of(info.and_then(|info| info.find_last("hide"))),
+            hide_name: flag_of(info.and_then(|info| info.find_last("hideName"))),
+            link: int_ex(info.and_then(|info| info.find_last("link"))),
             conditions: npc_conditions(npc_image),
         }
     }
@@ -314,8 +328,8 @@ pub fn npc_conditions(npc_image: &WzNode) -> Vec<NpcCondition> {
                     actions.push(child.name.clone());
                 }
             }
-            let start = node.find("dateStart");
-            let end = node.find("dateEnd");
+            let start = node.find_last("dateStart");
+            let end = node.find_last("dateEnd");
             let date = (start.is_some() || end.is_some()).then(|| DateRange {
                 start: i64_of(start),
                 end: i64_of(end),
@@ -330,8 +344,13 @@ pub fn npc_conditions(npc_image: &WzNode) -> Vec<NpcCondition> {
         .collect()
 }
 
+/// 원본 `GetValueEx<int>` — 정수·숫자 문자열·실수(짝수 반올림).
+fn int_ex(node: Option<&WzNode>) -> Option<i32> {
+    node.and_then(read_int_ex)
+}
+
 fn rect_of(node: &WzNode) -> MapRect {
-    let coord = |name: &str| int_of(node.find(name)).unwrap_or(0);
+    let coord = |name: &str| int_ex(node.find_last(name)).unwrap_or(0);
     MapRect::new(coord("x1"), coord("y1"), coord("x2"), coord("y2"))
 }
 
@@ -375,9 +394,11 @@ mod tests {
         let mut node = WzNode::directory("ToolTip");
         node.push(rect("0", -10, -20, 30, 40));
         node.push(rect("0char", 0, 0, 5, 5));
-        node.push(rect("1", 5, 5, 1, 9));
+        node.push(rect("1", 0, 0, 2, 2));
         node.push(rect("3", 0, 0, 1, 1));
         node.push(rect("2char", 0, 0, 1, 1));
+        // 같은 이름이 둘이면 뒤의 것(원본 인덱서).
+        node.push(rect("1", 5, 5, 1, 9));
         let tooltips = Tooltip::list_from_node(&node);
         assert_eq!(tooltips.len(), 2);
         assert_eq!(tooltips[0].rect, MapRect::new(-10, -20, 30, 40));
@@ -439,7 +460,7 @@ mod tests {
         node.push(WzNode::int("end", 3));
         node.push(WzNode::new("speed", WzValue::Double(1.5)));
         node.push(WzNode::string("vrate", "0.25"));
-        node.push(WzNode::int("width", 120));
+        node.push(WzNode::new("width", WzValue::Double(120.4)));
         let whale = SkyWhale::from_node(&node);
         assert_eq!(whale.start, (-5, 7));
         assert_eq!(whale.end, (0, 0), "벡터가 아니면 (0,0)");

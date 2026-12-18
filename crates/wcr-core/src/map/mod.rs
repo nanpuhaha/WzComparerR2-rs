@@ -408,10 +408,10 @@ impl MapData {
                     .push(LadderRope::from_node(item, sequence));
             }
         }
-        if let Some(whales) = node.find("skyWhale") {
+        if let Some(whales) = node.find_last("skyWhale") {
             self.sky_whales = whales.children.iter().map(SkyWhale::from_node).collect();
         }
-        if let Some(clusters) = node.find("illuminantCluster") {
+        if let Some(clusters) = node.find_last("illuminantCluster") {
             self.illuminant_clusters = clusters
                 .children
                 .iter()
@@ -419,10 +419,10 @@ impl MapData {
                 .map(IlluminantCluster::from_node)
                 .collect();
         }
-        if let Some(tooltips) = node.find("ToolTip") {
+        if let Some(tooltips) = node.find_last("ToolTip") {
             self.tooltips = Tooltip::list_from_node(tooltips);
         }
-        if let Some(effect) = node.find("effect") {
+        if let Some(effect) = node.find_last("effect") {
             self.map_events = MapEvent::list_from_node(effect);
         }
     }
@@ -437,13 +437,14 @@ impl MapData {
     /// `Mapobject/<맵ID>` 노드의 `<i>/{Title,Desc,ItemEU}`를 같은 번호의 툴팁에 붙인다.
     pub fn attach_tooltip_texts(&mut self, mapobject: &WzNode) {
         for tooltip in &mut self.tooltips {
-            tooltip.text = mapobject
-                .find(&tooltip.index.to_string())
-                .map(|desc| TooltipText {
-                    title: text_of(desc.find("Title")),
-                    desc: text_of(desc.find("Desc")),
-                    item_eu: text_of(desc.find("ItemEU")),
-                });
+            tooltip.text =
+                mapobject
+                    .find_last(&tooltip.index.to_string())
+                    .map(|desc| TooltipText {
+                        title: text_of(desc.find_last("Title")),
+                        desc: text_of(desc.find_last("Desc")),
+                        item_eu: text_of(desc.find_last("ItemEU")),
+                    });
         }
     }
 

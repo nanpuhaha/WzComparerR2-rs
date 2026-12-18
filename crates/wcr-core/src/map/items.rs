@@ -624,15 +624,16 @@ impl ObjEvent {
         node.children
             .iter()
             .map(|event| {
-                let condition = event.find("condition");
+                let condition = event.find_last("condition");
                 Self {
                     index: event.name.clone(),
-                    collision: text_of(condition.and_then(|c| c.find("collision"))),
-                    slot_name: text_of(condition.and_then(|c| c.find("slotName"))),
-                    target: text_of(condition.and_then(|c| c.find("target"))),
-                    animation: text_of(event.find("animation")),
+                    collision: text_of(condition.and_then(|c| c.find_last("collision"))),
+                    slot_name: text_of(condition.and_then(|c| c.find_last("slotName"))),
+                    target: text_of(condition.and_then(|c| c.find_last("target"))),
+                    animation: text_of(event.find_last("animation")),
                     action_keys: event
-                        .find_path("action/playEffect")
+                        .find_last("action")
+                        .and_then(|action| action.find_last("playEffect"))
                         .map(|effects| {
                             effects
                                 .children
@@ -665,7 +666,7 @@ impl Obj {
             light: flag_of(node.find("light")),
             spine_ani: text_of(node.find("spineAni")),
             condition: DisplayCondition::from_obj(node),
-            events: ObjEvent::list_from_node(node.find("event")),
+            events: ObjEvent::list_from_node(node.find_last("event")),
         }
     }
 

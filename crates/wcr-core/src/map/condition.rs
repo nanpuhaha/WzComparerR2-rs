@@ -10,6 +10,7 @@
 //!   남는다). `particle/tags`는 빈 항목을 버리고 중복을 지운다.
 //! * 배경은 `backTags` **전체**가 정수일 때만 `(id, 1)` 조건이다. 오브젝트는 태그마다 정수 또는
 //!   `q<정수>`면 `(id, 1)` 조건이다(배경은 `q` 접두어를 모른다).
+//! * 이름으로 자식을 찾을 때는 원본 `Nodes[name]`처럼 **같은 이름 중 마지막**을 쓴다(`find_last`).
 //! * 정수 파싱은 .NET `int.TryParse`처럼 앞뒤 공백·부호를 받는다(`trim().parse::<i32>()`).
 //!
 //! # 원본과 다른 점
@@ -21,7 +22,7 @@ use wcr_wz::{WzNode, WzValue};
 
 use crate::chara::value::read_int_ex;
 
-use super::{int_of, text_of};
+use super::text_of;
 
 /// 퀘스트 상태 조건(원본 `QuestInfo`) — 이 퀘스트가 `state`일 때만 보인다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +69,7 @@ impl DisplayCondition {
     #[must_use]
     pub fn from_back(node: &WzNode) -> Self {
         let mut condition = Self::default();
-        if let Some(text) = text_of(node.find("backTags")) {
+        if let Some(text) = text_of(node.find_last("backTags")) {
             condition.tags = split_tags_keep_empty(&text);
             if !condition.tags.is_empty()
                 && let Some(id) = parse_net_int(&text)
@@ -82,15 +83,15 @@ impl DisplayCondition {
     /// 오브젝트(`tags`·`quest`·`questex`, 원본 `ObjItem.LoadFromNode`).
     #[must_use]
     pub fn from_obj(node: &WzNode) -> Self {
-        let tags = text_of(node.find("tags"))
+        let tags = text_of(node.find_last("tags"))
             .map(|text| split_tags_keep_empty(&text))
             .unwrap_or_default();
         let mut quests = quests_from_tags(&tags);
-        quests.extend(read_quest_list(node.find("quest")));
+        quests.extend(read_quest_list(node.find_last("quest")));
         Self {
             tags,
             quests,
-            quest_exs: read_quest_ex_list(node.find("questex")),
+            quest_exs: read_quest_ex_list(node.find_last("questex")),
         }
     }
 }
@@ -148,12 +149,13 @@ fn read_quest_ex_list(node: Option<&WzNode>) -> Vec<QuestExCondition> {
         .iter()
         .filter_map(|child| {
             let id = parse_net_int(&child.name)?;
-            let key = child.find("key")?;
-            let value = child.find("value")?;
+            let key = child.find_last("key")?;
+            let value = child.find_last("value")?;
             Some(QuestExCondition {
                 id,
                 key: text_of(Some(key)),
-                state: int_of(Some(value)).unwrap_or(-1),
+                // 원본 `GetValueEx<int>(-1)`는 실수도 `Convert`로 바꾼다(짝수 반올림).
+                state: read_int_ex(value).unwrap_or(-1),
             })
         })
         .collect()
@@ -261,6 +263,10 @@ mod tests {
         dir_key.push(WzNode::directory("key"));
         dir_key.push(WzNode::int("value", 3));
         questex.push(dir_key);
+        let mut float_value = WzNode::directory("103");
+        float_value.push(WzNode::string("key", "k"));
+        float_value.push(WzNode::new("value", WzValue::Double(2.5)));
+        questex.push(float_value);
         let mut bad_name = WzNode::directory("abc");
         bad_name.push(WzNode::string("key", "k"));
         bad_name.push(WzNode::int("value", 1));
@@ -280,8 +286,23 @@ mod tests {
                     key: None,
                     state: 3,
                 },
+                QuestExCondition {
+                    id: 103,
+                    key: Some("k".to_owned()),
+                    state: 2,
+                },
             ]
         );
+    }
+
+    #[test]
+    fn duplicate_names_use_the_last_child_like_upstream_indexer() {
+        let mut node = WzNode::directory("0");
+        node.push(WzNode::string("tags", "first"));
+        node.push(WzNode::string("tags", "q9"));
+        let condition = DisplayCondition::from_obj(&node);
+        assert_eq!(condition.tags, vec!["q9"]);
+        assert_eq!(condition.quests, vec![q(9, 1)]);
     }
 
     #[test]
