@@ -47,7 +47,8 @@ use std::sync::Arc;
 use crate::shader::{LightSettings, WaterSettings, spot_falloff};
 use wcr_core::Color;
 use wcr_core::map::{
-    Back, Life, LifeKind, LifePose, MapData, MapRect, MiniMapInfo, Obj, ObjMotion, Tile, TileMode,
+    Back, Life, LifeKind, LifePose, MapData, MapRect, MiniMapInfo, Obj, ObjMotion, PatchVisibility,
+    Tile, TileMode,
 };
 
 use crate::painter::RasterImage;
@@ -663,6 +664,9 @@ pub struct MapViewOptions {
     /// `Camera.Center`를 고정한 채 `WorldRect`만 옮기는 것처럼 이 값을 한 번 정해 두어야
     /// 블록 사이에 배경이 다시 놓이지 않는다.
     pub parallax_center: Option<(f32, f32)>,
+    /// 태그·퀘스트 조건부 표시(원본 `PatchVisibility`, 이슈 #38 S2a) — 조건이 어긋난 배경·
+    /// 오브젝트·파티클 배치를 그리지 않는다. 기본값은 모두 보인다.
+    pub visibility: PatchVisibility,
 }
 
 impl Default for MapViewOptions {
@@ -699,6 +703,7 @@ impl Default for MapViewOptions {
             particles: Vec::new(),
             spine: Vec::new(),
             parallax_center: None,
+            visibility: PatchVisibility::default(),
         }
     }
 }
@@ -816,7 +821,7 @@ impl FramePainter<'_> {
             .map(|foothold| (foothold.id, foothold.layer))
             .collect();
         if options.show_back {
-            for back in ordered_backs(data, false) {
+            for back in ordered_backs(data, false, &options.visibility) {
                 if self.draw_back(back, sprites, options) {
                     self.stats.backs += 1;
                 }
@@ -854,7 +859,9 @@ impl FramePainter<'_> {
                     let mut objects: Vec<&Obj> = layer
                         .objects
                         .iter()
-                        .filter(|obj| !obj.hide && !obj.light)
+                        .filter(|obj| {
+                            !obj.hide && !obj.light && options.visibility.allows(&obj.condition)
+                        })
                         .collect();
                     objects.sort_by_key(|obj| (obj.z, obj.index));
                     for obj in objects {
@@ -908,7 +915,7 @@ impl FramePainter<'_> {
         // 생명체가 여기 있다(발판에 붙은 생명체는 위 층 루프에서 이미 그렸다).
         self.draw_life(data, sprites, options, None, &life_layers);
         if options.show_front {
-            for back in ordered_backs(data, true) {
+            for back in ordered_backs(data, true, &options.visibility) {
                 if self.draw_back(back, sprites, options) {
                     self.stats.fronts += 1;
                 }
@@ -1725,7 +1732,11 @@ impl FramePainter<'_> {
         if options.show_particles {
             for particle in &data.particles {
                 for placement in &particle.placements {
-                    if placement.start_hidden {
+                    if placement.start_hidden
+                        || !options
+                            .visibility
+                            .allows_particle(&particle.condition, &placement.condition)
+                    {
                         continue;
                     }
                     if self.draw_marker(
@@ -2100,11 +2111,15 @@ fn settings_light(data: &MapData, options: &MapViewOptions) -> Option<LightSetti
 /// `Z0 = Index`, `Z1 = -1`이다(=`Index` 오름차순). 실제 데이터는 파일 순서와 `Index`가
 /// 다른 맵이 많아(샘플 425장 중 211장) 파일 순서로 그리면 겹치는 배경의 앞뒤가 뒤집힌다.
 /// 같은 `Index`는 파일 순서를 지킨다(안정 정렬).
-fn ordered_backs(data: &MapData, front: bool) -> Vec<&Back> {
+fn ordered_backs<'a>(
+    data: &'a MapData,
+    front: bool,
+    visibility: &PatchVisibility,
+) -> Vec<&'a Back> {
     let mut backs: Vec<&Back> = data
         .backs
         .iter()
-        .filter(|back| back.is_front == front)
+        .filter(|back| back.is_front == front && visibility.allows(&back.condition))
         .collect();
     backs.sort_by_key(|back| back.index);
     backs
@@ -2763,6 +2778,57 @@ mod tests {
         assert_eq!(pixel(&image, 13, 13), [0, 255, 0, 255]);
         // 오브젝트만 있는 곳.
         assert_eq!(pixel(&image, 15, 15), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn patch_visibility_hides_tagged_and_quest_gated_items() {
+        use wcr_core::map::{DisplayCondition, QuestCondition};
+        let mut map = empty_map();
+        map.backs.push(Back {
+            set: Some("bg".to_owned()),
+            no: Some("0".to_owned()),
+            rx: -100,
+            ry: -100,
+            alpha: 255,
+            condition: DisplayCondition {
+                quests: vec![QuestCondition { id: 1000, state: 1 }],
+                ..DisplayCondition::default()
+            },
+            ..Back::default()
+        });
+        map.layers[0].objects.push(Obj {
+            set: Some("obj".to_owned()),
+            l0: Some("a".to_owned()),
+            l1: Some("b".to_owned()),
+            l2: Some("c".to_owned()),
+            x: 12,
+            y: 12,
+            condition: DisplayCondition {
+                tags: vec!["night".to_owned()],
+                ..DisplayCondition::default()
+            },
+            ..Obj::default()
+        });
+        let mut sprites = SolidSprites::default();
+        sprites.add("Map/Back/bg.img/back/0", [0, 0, 255, 255], (4, 4), (0, 0));
+        sprites.add("Map/Obj/obj.img/a/b/c", [255, 0, 0, 255], (4, 4), (0, 0));
+        let camera = MapCamera::new((50.0, 50.0), 1.0, 100, 100, map.vrect);
+
+        let mut options = MapViewOptions::default();
+        let (_, stats) = render_map(&map, &camera, &mut sprites, &options);
+        assert_eq!((stats.backs, stats.objects), (1, 1), "기본은 모두 보인다");
+
+        options.visibility.set_tag_visible("night", false);
+        options.visibility.set_quest(1000, 2);
+        let (image, stats) = render_map(&map, &camera, &mut sprites, &options);
+        assert_eq!((stats.backs, stats.objects), (0, 0));
+        assert_eq!(pixel(&image, 15, 15)[3], 0, "아무것도 그리지 않는다");
+
+        options
+            .visibility
+            .set_quest(1000, wcr_core::map::ANY_QUEST_STATE);
+        let (_, stats) = render_map(&map, &camera, &mut sprites, &options);
+        assert_eq!((stats.backs, stats.objects), (1, 0), "-1은 모든 상태");
     }
 
     #[test]
