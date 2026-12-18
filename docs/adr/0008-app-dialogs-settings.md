@@ -9,7 +9,7 @@
 
 첫 슬라이스(ADR 0007)는 문서를 **경로 칸**으로만 열 수 있었다. 원본의 일상 동선은
 `파일 → 열기`(파일 대화상자)와 `파일 → 폴더 열기`(폴더 브라우저), 그리고 **최근 문서 목록**이다.
-또 원본은 창 크기·도킹 레이아웃·옵션을 INI로 저장해 다음 실행에서 복원한다.
+또 원본은 창 크기·레이아웃·옵션을 .NET `System.Configuration` XML(`Setting.config`, 실행 파일 폴더, 섹션 `WcR2`·`WcR2.UIState`·`WcR2.ImageHandler`·`WcR2.CharaSim`·`WcR2.MapRender`·`WcR2.CustomCSS`)로 저장해 다음 실행에서 복원한다.
 
 제약:
 
@@ -70,8 +70,17 @@ export_dir=/tmp/wcr-export
 * 최근 문서는 최대 10개, 같은 경로는 맨 앞으로 올린다(중복 없음). 없는 경로도 남겨 두고
   열 때 오류로 알린다(원본 `HistoryList`와 같은 태도 — 사용자가 지울 수 있다).
 
-**버린 후보**: `serde` + RON/JSON(의존성 2개 추가, 사람이 읽기 어려움), 원본 INI 호환
-(원본 키가 WinForms 컨트롤 이름에 묶여 있어 1:1 대응이 없고, 우리 설정은 8개뿐이다).
+**버린 후보**: `serde` + RON/JSON(의존성 2개 추가, 사람이 읽기 어려움), 원본 설정 파일 호환
+(우리 설정은 8개뿐이라 양방향 호환은 과하다).
+
+> **정정(2026-12-09, seotbeo `d954b1e` 대조)**: 이 ADR의 처음 서술에는 두 가지 오류가 있었다.
+> ① 원본 설정은 INI가 아니라 `ConfigManager`가 여는 **XML `Setting.config`**(실행 파일 폴더)이다.
+> ② "원본 키가 WinForms 컨트롤 이름에 묶여 있다"는 **일부만 맞다**. `WcR2.UIState`의
+> `ribbonExpanded`·`splitterPosition1`·`columnWidth3` 같은 키는 WinForms 레이아웃에 묶여 있어
+> 옮길 수 없지만, `WcR2.ImageHandler`(`autoSavePictureFolder`·`gifEncoder`·`backgroundType` 등)·
+> `WcR2.CharaSim`·`WcR2.MapRender`는 의미 있는 이름이라 대응시킬 수 있다.
+> 그래서 "호환 안 함"이라는 **결정(자체 `key=value`)은 유지**하되, 근거는 "대응 불가"가 아니라
+> "우리 설정이 적고 양방향 호환은 과하다"이다. 이관 가져오기는 이슈 #42 결정 1(b)로 별도 처리한다.
 
 ### D3. 창·패널 상태는 `DockState`를 직렬화하지 않고 **비율만** 읽어 복원한다
 
