@@ -2742,6 +2742,7 @@ mod tests {
             hide: false,
             light: false,
             spine_ani: None,
+            ..Obj::default()
         });
 
         let mut sprites = SolidSprites::default();
@@ -3158,6 +3159,7 @@ mod flip_tests {
             hide: false,
             light: false,
             spine_ani: None,
+            ..Obj::default()
         });
         let _ = BTreeMap::<String, u8>::new();
         map
@@ -3523,6 +3525,7 @@ mod slice2_tests {
             hide: false,
             light: false,
             spine_ani: None,
+            ..Obj::default()
         });
         map.life.push(Life {
             index: 0,
@@ -3584,6 +3587,7 @@ mod slice2_tests {
             hide: false,
             light: false,
             spine_ani: None,
+            ..Obj::default()
         });
         let mut sprites = Scripted::default();
         let motion = ObjMotion {
@@ -3702,6 +3706,7 @@ mod slice2_tests {
                     ..ParticlePlacement::default()
                 },
             ],
+            ..Particle::default()
         });
         map.light = Some(MapLight {
             mode: 0,
@@ -3985,6 +3990,7 @@ mod slice2_tests {
             hide: false,
             light: false,
             spine_ani: None,
+            ..Obj::default()
         });
         map.life.push(Life {
             index: 0,
@@ -4149,6 +4155,7 @@ mod slice2_tests {
                 y: 20,
                 ..ParticlePlacement::default()
             }],
+            ..Particle::default()
         });
         let mut sprites = Scripted::default();
         let camera = MapCamera::new((20.0, 20.0), 1.0, 60, 60, MapRect::new(0, 0, 60, 60));
@@ -4307,6 +4314,7 @@ mod slice2_tests {
             hide: false,
             light: false,
             spine_ani: None,
+            ..Obj::default()
         });
         map.reactors.push(Reactor {
             index: 0,

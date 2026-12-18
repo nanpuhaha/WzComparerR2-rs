@@ -6,6 +6,7 @@
 use wcr_wz::WzNode;
 
 use super::MapRect;
+use super::condition::{DisplayCondition, read_quest_list, split_tags_distinct};
 use super::{flag_of, float_of, int_of, text_of, uint_of};
 
 /// 발판 하나(원본 `FootholdItem`).
@@ -416,6 +417,14 @@ pub struct Life {
 }
 
 impl Life {
+    /// NPC 이미지 경로(`Npc/<id:07>.img`) — NPC가 아니거나 id가 0 이하면 `None`.
+    ///
+    /// 앱은 이 이미지를 [`super::NpcDisplayInfo::from_npc_image`]로 읽는다(이슈 #38 S1).
+    #[must_use]
+    pub fn npc_image_path(&self) -> Option<String> {
+        (self.kind == LifeKind::Npc && self.id > 0).then(|| format!("Npc/{:07}.img", self.id))
+    }
+
     /// 노드 하나를 읽는다.
     #[must_use]
     pub fn from_node(node: &WzNode, sequence: usize) -> Self {
@@ -544,6 +553,9 @@ pub struct ParticlePlacement {
     pub path: Option<String>,
     /// `startHidden`.
     pub start_hidden: bool,
+    /// 배치 조건 — 태그는 자기 `tags` 노드가 있으면 그것(빈 문자열이면 빈 목록), 없으면 부모
+    /// 태그. 퀘스트는 배치 자신의 `quest`(부모 `quest`는 [`Particle::condition`]).
+    pub condition: DisplayCondition,
 }
 
 /// 파티클 하나(원본 `ParticleItem`).
@@ -564,6 +576,8 @@ pub struct Particle {
     pub z: i32,
     /// 배치들.
     pub placements: Vec<ParticlePlacement>,
+    /// 부모 조건(`tags`·`quest`) — 퀘스트는 모든 배치에 함께 적용된다(원본 `ForPlacement`).
+    pub condition: DisplayCondition,
 }
 
 impl Particle {
@@ -577,6 +591,7 @@ impl Particle {
         let rx = int_of(node.find("rx")).unwrap_or(-100);
         let ry = int_of(node.find("ry")).unwrap_or(-100);
         let z = int_of(node.find("z")).unwrap_or(0);
+        let tags = read_particle_tags(node).unwrap_or_default();
         let mut placements: Vec<ParticlePlacement> = numeric_children(node)
             .into_iter()
             .map(|child| ParticlePlacement {
@@ -587,6 +602,11 @@ impl Particle {
                 z: int_of(child.find("z")).unwrap_or(z),
                 path: text_of(child.find("path")),
                 start_hidden: flag_of(child.find("startHidden")),
+                condition: DisplayCondition {
+                    tags: read_particle_tags(child).unwrap_or_else(|| tags.clone()),
+                    quests: read_quest_list(child.find_last("quest")),
+                    quest_exs: Vec::new(),
+                },
             })
             .collect();
         if placements.is_empty() {
@@ -598,6 +618,10 @@ impl Particle {
                 z,
                 path: None,
                 start_hidden: flag_of(node.find("startHidden")),
+                condition: DisplayCondition {
+                    tags: tags.clone(),
+                    ..DisplayCondition::default()
+                },
             });
         }
         Self {
@@ -607,8 +631,18 @@ impl Particle {
             ry,
             z,
             placements,
+            condition: DisplayCondition {
+                tags,
+                quests: read_quest_list(node.find_last("quest")),
+                quest_exs: Vec::new(),
+            },
         }
     }
+}
+
+/// 파티클 `tags` — 노드가 없으면 `None`(부모 상속), 있으면 빈 항목·중복을 버린 목록.
+fn read_particle_tags(node: &WzNode) -> Option<Vec<String>> {
+    text_of(node.find_last("tags")).map(|text| split_tags_distinct(&text))
 }
 
 /// 조명 하나(원본 `Light2D`).
