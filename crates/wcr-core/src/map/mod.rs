@@ -32,7 +32,7 @@
 //! [`DisplayCondition`]·[`ObjEvent`]로, `skyWhale`·`illuminantCluster`·`ToolTip`·`effect`는
 //! [`MapData`]의 목록으로 읽는다. 맵 이미지 밖의 툴팁 설명·지역 BGM·NPC 조건은 앱이 노드를 넘긴다
 //! ([`MapData::attach_tooltip_texts`]·[`MapData::attach_bgm_regions`]·[`NpcDisplayInfo`]).
-//! **판정·적용은 아직 없다**(S2). 원본은 `seat`·`rectInfo`를 읽지 않으므로 여기서도 읽지 않는다.
+//! 판정은 [`PatchVisibility`](S2a, ADR 0018)가 한다. 원본은 `seat`·`rectInfo`를 읽지 않으므로 여기서도 읽지 않는다.
 
 pub mod condition;
 pub mod field;
@@ -43,6 +43,7 @@ pub mod life_ai;
 pub mod minimap;
 pub mod particle;
 pub mod special;
+pub mod visibility;
 pub mod worldmap;
 
 use wcr_wz::{WzImage, WzNode, WzValue};
@@ -62,6 +63,7 @@ pub use special::{
     BgmRegion, DateRange, IlluminantCluster, MapEvent, MapEventKind, NpcCondition, NpcDisplayInfo,
     SkyWhale, Tooltip, TooltipText, npc_conditions,
 };
+pub use visibility::{ANY_QUEST_STATE, PatchVisibility};
 pub use worldmap::{WorldMapImage, WorldMapLink, WorldMapSpot};
 
 use crate::chara::value::{read_int, value_text};
