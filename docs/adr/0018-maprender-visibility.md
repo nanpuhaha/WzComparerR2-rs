@@ -10,6 +10,7 @@
 - 태그: 표에 없으면 `default_tag_visible`(true). 항목은 태그 하나라도 숨김이면 숨는다.
 - 퀘스트: 표에 없으면 보임. 고른 값이 `-1`(`ANY_QUEST_STATE`)이면 어떤 상태든 보이고, 아니면 상태가 같아야 한다. `questex`는 `(id, key)` 쌍으로 같은 규칙.
 - 파티클 배치는 부모 조건(`quest`)과 배치 자신의 조건을 함께 본다(`allows_particle`).
+- `startHidden` 배치는 시뮬레이션은 늘 돌리고, 배치 태그 하나가 표에서 **명시적으로 켜졌을 때만** 그린다(`hides_start_hidden`, 원본 `GetMeshParticle` — 기본값 `default_tag_visible`은 드러내지 않는다).
 - NPC `condition*` 선택(`select_npc_condition`)은 함수만 둔다. 애니메이션 적용은 후속 슬라이스다.
 
 ### D2. 필터는 렌더러(`wcr-render`)와 앱 런타임 두 곳에 있다
