@@ -26,12 +26,15 @@
 //! * VR 사각형이 비어 있으면(0,0,0,0) 발판·사다리를 합쳐 지도 크기를 만든다
 //!   (원본 `CalcMapSize`: 위로 250, 아래로 200 여유).
 //!
-//! # 아직 없는 것
+//! # 조건부 표시·특수 데이터 (이슈 #38 S1, ADR 0017)
 //!
-//! `skyWhale`·`illuminantCluster`·`ToolTip`·`effect`(맵 이벤트), `back`/`obj`의
-//! `quest`·`questex`·`event`·`tags` 조건부 표시(PatchVisibility), `seat`·`rectInfo`. `particle`·`light`는
-//! **배치 정보만** 읽고(실제 시스템·빛 계산은 Slice 4), `reactor`는 첫 단계 그림만 그린다.
+//! `back/backTags`, `obj/{tags,quest,questex,event}`, `particle/{tags,quest}`는 항목마다
+//! [`DisplayCondition`]·[`ObjEvent`]로, `skyWhale`·`illuminantCluster`·`ToolTip`·`effect`는
+//! [`MapData`]의 목록으로 읽는다. 맵 이미지 밖의 툴팁 설명·지역 BGM·NPC 조건은 앱이 노드를 넘긴다
+//! ([`MapData::attach_tooltip_texts`]·[`MapData::attach_bgm_regions`]·[`NpcDisplayInfo`]).
+//! **판정·적용은 아직 없다**(S2). 원본은 `seat`·`rectInfo`를 읽지 않으므로 여기서도 읽지 않는다.
 
+pub mod condition;
 pub mod field;
 pub mod foothold;
 pub mod graph;
@@ -39,20 +42,26 @@ pub mod items;
 pub mod life_ai;
 pub mod minimap;
 pub mod particle;
+pub mod special;
 pub mod worldmap;
 
 use wcr_wz::{WzImage, WzNode, WzValue};
 
+pub use condition::{DisplayCondition, QuestCondition, QuestExCondition};
 pub use field::{
     Foothold, FootholdGroup, LadderRope, Life, LifeKind, Light2D, MapLight, Particle,
     ParticlePlacement, Portal, PortalKind, Reactor,
 };
 pub use foothold::{FootholdGraph, LadderExit, LadderRide, blocking_contact, intersection_time};
 pub use graph::{PortalGraph, area_code_of, area_codes, area_name, graph_portals};
-pub use items::{Back, Obj, ObjMotion, ObjMoveNode, Tile, TileMode};
+pub use items::{Back, Obj, ObjEvent, ObjMotion, ObjMoveNode, Tile, TileMode};
 pub use life_ai::{LifeAnimation, LifeController, LifeMotion, LifePose, LifeSimulation};
 pub use minimap::{MiniMapInfo, SpriteRef};
 pub use particle::{ParticleDesc, ParticleInstance, ParticleSystem};
+pub use special::{
+    BgmRegion, DateRange, IlluminantCluster, MapEvent, MapEventKind, NpcCondition, NpcDisplayInfo,
+    SkyWhale, Tooltip, TooltipText, npc_conditions,
+};
 pub use worldmap::{WorldMapImage, WorldMapLink, WorldMapSpot};
 
 use crate::chara::value::{read_int, value_text};
@@ -217,6 +226,16 @@ pub struct MapData {
     pub particles: Vec<Particle>,
     /// 조명(없으면 `None`).
     pub light: Option<MapLight>,
+    /// `skyWhale/*`.
+    pub sky_whales: Vec<SkyWhale>,
+    /// `illuminantCluster/*`(자식이 있는 노드만).
+    pub illuminant_clusters: Vec<IlluminantCluster>,
+    /// `ToolTip/<i>`(설명은 [`MapData::attach_tooltip_texts`]가 붙인다).
+    pub tooltips: Vec<Tooltip>,
+    /// `effect/*` 맵 이벤트.
+    pub map_events: Vec<MapEvent>,
+    /// 지역 BGM — `from_node`는 비워 두고 [`MapData::attach_bgm_regions`]가 채운다.
+    pub bgm_regions: Vec<BgmRegion>,
     /// 파싱 중 남긴 진단(정보 없음, 이상한 값).
     pub warnings: Vec<String>,
 }
@@ -389,6 +408,66 @@ impl MapData {
                     .push(LadderRope::from_node(item, sequence));
             }
         }
+        if let Some(whales) = node.find("skyWhale") {
+            self.sky_whales = whales.children.iter().map(SkyWhale::from_node).collect();
+        }
+        if let Some(clusters) = node.find("illuminantCluster") {
+            self.illuminant_clusters = clusters
+                .children
+                .iter()
+                .filter(|cluster| !cluster.children.is_empty())
+                .map(IlluminantCluster::from_node)
+                .collect();
+        }
+        if let Some(tooltips) = node.find("ToolTip") {
+            self.tooltips = Tooltip::list_from_node(tooltips);
+        }
+        if let Some(effect) = node.find("effect") {
+            self.map_events = MapEvent::list_from_node(effect);
+        }
+    }
+
+    /// 툴팁 설명 노드 경로 — **링크 전 원래 맵 ID**, 0 채움 없음
+    /// (원본 `"String/ToolTipHelp.img/Mapobject/" + this.ID`).
+    #[must_use]
+    pub fn tooltip_text_path(map_id: i32) -> String {
+        format!("String/ToolTipHelp.img/Mapobject/{map_id}")
+    }
+
+    /// `Mapobject/<맵ID>` 노드의 `<i>/{Title,Desc,ItemEU}`를 같은 번호의 툴팁에 붙인다.
+    pub fn attach_tooltip_texts(&mut self, mapobject: &WzNode) {
+        for tooltip in &mut self.tooltips {
+            tooltip.text = mapobject
+                .find(&tooltip.index.to_string())
+                .map(|desc| TooltipText {
+                    title: text_of(desc.find("Title")),
+                    desc: text_of(desc.find("Desc")),
+                    item_eu: text_of(desc.find("ItemEU")),
+                });
+        }
+    }
+
+    /// 지역 BGM을 쓰는 맵인가(원본 `ID / 100 == 9932670` — 차원의 탑).
+    #[must_use]
+    pub const fn uses_bgm_regions(map_id: i32) -> bool {
+        map_id / 100 == 9_932_670
+    }
+
+    /// 지역 BGM 노드 후보 경로(앞에서부터 찾는다). 해당 맵이 아니면 빈 목록.
+    #[must_use]
+    pub fn bgm_region_paths(map_id: i32) -> Vec<String> {
+        if !Self::uses_bgm_regions(map_id) {
+            return Vec::new();
+        }
+        ["DimensionTower", "reverseDimensionTower"]
+            .iter()
+            .map(|tower| format!("Etc/MinigameClient.img/{tower}/fieldList/{map_id}/bgmRegions"))
+            .collect()
+    }
+
+    /// `bgmRegions` 노드를 읽어 [`MapData::bgm_regions`]를 바꾼다.
+    pub fn attach_bgm_regions(&mut self, bgm_regions: &WzNode) {
+        self.bgm_regions = BgmRegion::list_from_node(bgm_regions);
     }
 
     /// 지도 경계 — VR 사각형이 있으면 그것, 없으면 발판·사다리로 계산한다
@@ -509,6 +588,50 @@ impl MapData {
                 layer.objects.len()
             ));
         }
+        // 새 데이터가 있을 때만 한 줄 — 기존 맵 요약 골든을 바꾸지 않는다.
+        let conditioned = self
+            .backs
+            .iter()
+            .map(|back| &back.condition)
+            .chain(
+                self.layers
+                    .iter()
+                    .flat_map(|layer| layer.objects.iter().map(|obj| &obj.condition)),
+            )
+            .chain(self.particles.iter().flat_map(|particle| {
+                std::iter::once(&particle.condition).chain(
+                    particle
+                        .placements
+                        .iter()
+                        .map(|placement| &placement.condition),
+                )
+            }))
+            .filter(|condition| !condition.is_empty())
+            .count();
+        let obj_events: usize = self
+            .layers
+            .iter()
+            .flat_map(|layer| layer.objects.iter())
+            .map(|obj| obj.events.len())
+            .sum();
+        if conditioned
+            + obj_events
+            + self.sky_whales.len()
+            + self.illuminant_clusters.len()
+            + self.tooltips.len()
+            + self.map_events.len()
+            + self.bgm_regions.len()
+            > 0
+        {
+            lines.push(format!(
+                "specials: conditioned={conditioned} obj_events={obj_events} whales={} clusters={} tooltips={} map_events={} bgm_regions={}",
+                self.sky_whales.len(),
+                self.illuminant_clusters.len(),
+                self.tooltips.len(),
+                self.map_events.len(),
+                self.bgm_regions.len()
+            ));
+        }
         for warning in &self.warnings {
             lines.push(format!("warning: {warning}"));
         }
@@ -612,7 +735,7 @@ pub(crate) fn flag_of(node: Option<&WzNode>) -> bool {
 mod tests {
     use wcr_wz::WzNode;
 
-    use super::{MapData, MapRect, parse_map_id};
+    use super::{MapData, MapEventKind, MapRect, parse_map_id};
 
     fn synthetic_map() -> WzNode {
         let mut root = WzNode::directory("");
@@ -1162,5 +1285,130 @@ mod tests {
         assert_eq!(bounds.right, 300);
         assert_eq!(bounds.top, 100 - 250);
         assert_eq!(bounds.bottom, 100 + 200);
+    }
+
+    #[test]
+    fn reads_conditions_specials_and_attaches_outside_data() {
+        let mut root = WzNode::directory("100000000.img");
+        let mut back = WzNode::directory("back");
+        let mut back0 = WzNode::directory("0");
+        back0.push(WzNode::string("bS", "bg"));
+        back0.push(WzNode::string("backTags", "3200"));
+        back.push(back0);
+        root.push(back);
+
+        let mut layer = WzNode::directory("0");
+        let mut obj = WzNode::directory("obj");
+        let mut obj0 = WzNode::directory("0");
+        obj0.push(WzNode::string("tags", "q100"));
+        let mut event = WzNode::directory("event");
+        let mut ev = WzNode::directory("0");
+        let mut cond = WzNode::directory("condition");
+        cond.push(WzNode::string("collision", "character"));
+        ev.push(cond);
+        let mut action = WzNode::directory("action");
+        let mut play = WzNode::directory("playEffect");
+        play.push(WzNode::string("0", "e0"));
+        play.push(WzNode::directory("1"));
+        action.push(play);
+        ev.push(action);
+        event.push(ev);
+        obj0.push(event);
+        obj.push(obj0);
+        layer.push(obj);
+        root.push(layer);
+
+        let mut particle = WzNode::directory("particle");
+        let mut p0 = WzNode::directory("snow");
+        p0.push(WzNode::string("tags", "night"));
+        let mut place0 = WzNode::directory("0");
+        place0.push(WzNode::int("x", 1));
+        p0.push(place0);
+        let mut place1 = WzNode::directory("1");
+        place1.push(WzNode::string("tags", ""));
+        p0.push(place1);
+        particle.push(p0);
+        root.push(particle);
+
+        let mut whale = WzNode::directory("skyWhale");
+        whale.push(WzNode::directory("0"));
+        root.push(whale);
+        let mut clusters = WzNode::directory("illuminantCluster");
+        clusters.push(WzNode::directory("empty"));
+        let mut c = WzNode::directory("1");
+        c.push(WzNode::int("size", 2));
+        clusters.push(c);
+        root.push(clusters);
+        let mut tooltip = WzNode::directory("ToolTip");
+        let mut t0 = WzNode::directory("0");
+        t0.push(WzNode::int("x2", 10));
+        tooltip.push(t0);
+        root.push(tooltip);
+        let mut effect = WzNode::directory("effect");
+        let mut e0 = WzNode::directory("e0");
+        e0.push(WzNode::string("type", "SetAnimationOnceAndReturn"));
+        effect.push(e0);
+        root.push(effect);
+
+        let mut map = MapData::from_node(&root);
+        assert_eq!(map.backs[0].condition.quests[0].id, 3200);
+        let obj = &map.layers[0].objects[0];
+        assert_eq!(obj.condition.quests[0].id, 100);
+        assert_eq!(obj.events[0].collision.as_deref(), Some("character"));
+        assert_eq!(obj.events[0].action_keys, vec!["e0"]);
+        let snow = &map.particles[0];
+        assert_eq!(
+            snow.placements[0].condition.tags,
+            vec!["night"],
+            "부모 상속"
+        );
+        assert!(
+            snow.placements[1].condition.tags.is_empty(),
+            "빈 tags는 상속하지 않는다"
+        );
+        assert_eq!(map.sky_whales.len(), 1);
+        assert_eq!(map.illuminant_clusters.len(), 1, "자식 없는 노드는 뺀다");
+        assert_eq!(map.tooltips.len(), 1);
+        assert_eq!(
+            map.map_events[0].kind,
+            MapEventKind::SetAnimationOnceAndReturn
+        );
+        assert!(
+            map.summary_lines()
+                .iter()
+                .any(|line| line.starts_with("specials: conditioned=4 obj_events=1 whales=1"))
+        );
+
+        let mut desc = WzNode::directory("100000000");
+        let mut d0 = WzNode::directory("0");
+        d0.push(WzNode::string("Title", "안내"));
+        desc.push(d0);
+        map.attach_tooltip_texts(&desc);
+        let text = map.tooltips[0].text.clone().unwrap_or_default();
+        assert_eq!(text.title.as_deref(), Some("안내"));
+        assert_eq!(text.desc, None);
+        assert_eq!(
+            MapData::tooltip_text_path(1000000),
+            "String/ToolTipHelp.img/Mapobject/1000000"
+        );
+
+        assert!(MapData::uses_bgm_regions(993_267_000));
+        assert!(MapData::uses_bgm_regions(993_267_099));
+        assert!(!MapData::uses_bgm_regions(993_267_100));
+        assert!(MapData::bgm_region_paths(100_000_000).is_empty());
+        assert_eq!(
+            MapData::bgm_region_paths(993_267_001)[1],
+            "Etc/MinigameClient.img/reverseDimensionTower/fieldList/993267001/bgmRegions"
+        );
+    }
+
+    #[test]
+    fn plain_maps_keep_old_summary() {
+        let map = MapData::from_node(&synthetic_map());
+        assert!(
+            !map.summary_lines()
+                .iter()
+                .any(|line| line.starts_with("specials:"))
+        );
     }
 }

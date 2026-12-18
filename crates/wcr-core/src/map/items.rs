@@ -12,6 +12,7 @@
 
 use wcr_wz::WzNode;
 
+use super::condition::DisplayCondition;
 use super::{flag_of, int_of, text_of};
 
 /// 배경 타일 모드(원본 `TileMode`).
@@ -134,6 +135,8 @@ pub struct Back {
     pub flip: bool,
     /// `front` — 층보다 나중에 그리는 배경.
     pub is_front: bool,
+    /// `backTags` 태그·퀘스트 조건(이슈 #38 S1).
+    pub condition: DisplayCondition,
 }
 
 impl Default for Back {
@@ -161,6 +164,7 @@ impl Default for Back {
             screen_mode: 0,
             flip: false,
             is_front: false,
+            condition: DisplayCondition::default(),
         }
     }
 }
@@ -193,6 +197,7 @@ impl Back {
             screen_mode: int_of(node.find("screenMode")).unwrap_or(0),
             flip: flag_of(node.find("f")),
             is_front: flag_of(node.find("front")),
+            condition: DisplayCondition::from_back(node),
         }
     }
 
@@ -560,7 +565,7 @@ impl ObjMotion {
 }
 
 /// 오브젝트 하나(원본 `ObjItem`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Obj {
     /// 목록에서의 순서(같은 z에서의 순서).
     pub index: u32,
@@ -586,6 +591,60 @@ pub struct Obj {
     pub light: bool,
     /// `spineAni`.
     pub spine_ani: Option<String>,
+    /// `tags`·`quest`·`questex` 조건(이슈 #38 S1).
+    pub condition: DisplayCondition,
+    /// `event/<index>` — 충돌·슬롯 조건과 재생할 맵 이벤트(원본 `ItemEvent`).
+    pub events: Vec<ObjEvent>,
+}
+
+/// 오브젝트 이벤트(원본 `ItemEvent`) — `event/<index>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjEvent {
+    /// 노드 이름(원본 `Index`).
+    pub index: String,
+    /// `condition/collision`.
+    pub collision: Option<String>,
+    /// `condition/slotName` — 스파인 슬롯(히트 영역).
+    pub slot_name: Option<String>,
+    /// `condition/target`.
+    pub target: Option<String>,
+    /// `animation`(이벤트 노드 바로 아래).
+    pub animation: Option<String>,
+    /// `action/playEffect/*`의 값 — [`super::MapEvent::index`]를 가리킨다(문자열로 못 읽는 값은 버린다).
+    pub action_keys: Vec<String>,
+}
+
+impl ObjEvent {
+    /// `event` 노드의 자식들을 파일 순서대로 읽는다.
+    #[must_use]
+    pub fn list_from_node(node: Option<&WzNode>) -> Vec<Self> {
+        let Some(node) = node else {
+            return Vec::new();
+        };
+        node.children
+            .iter()
+            .map(|event| {
+                let condition = event.find("condition");
+                Self {
+                    index: event.name.clone(),
+                    collision: text_of(condition.and_then(|c| c.find("collision"))),
+                    slot_name: text_of(condition.and_then(|c| c.find("slotName"))),
+                    target: text_of(condition.and_then(|c| c.find("target"))),
+                    animation: text_of(event.find("animation")),
+                    action_keys: event
+                        .find_path("action/playEffect")
+                        .map(|effects| {
+                            effects
+                                .children
+                                .iter()
+                                .filter_map(|key| text_of(Some(key)))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
 }
 
 impl Obj {
@@ -605,6 +664,8 @@ impl Obj {
             hide: flag_of(node.find("hide")),
             light: flag_of(node.find("light")),
             spine_ani: text_of(node.find("spineAni")),
+            condition: DisplayCondition::from_obj(node),
+            events: ObjEvent::list_from_node(node.find("event")),
         }
     }
 
