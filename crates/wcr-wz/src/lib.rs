@@ -45,6 +45,7 @@ pub mod sound;
 #[cfg(feature = "fixtures")]
 pub mod testkit;
 pub mod texture;
+pub mod video;
 
 // 합성 픽스처 빌더. `feature = "fixtures"`로 바깥 크레이트의 통합 테스트에 노출될 때는
 // (a) 일부 빌더만 쓰이므로 dead_code를, (b) 테스트 데이터를 만드는 코드라 `expect`를 허용한다.
@@ -61,6 +62,9 @@ mod fixture_ms;
 #[cfg(any(test, feature = "fixtures"))]
 #[allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod fixture_tex;
+#[cfg(any(test, feature = "fixtures"))]
+#[allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod fixture_video;
 #[cfg(test)]
 mod golden_tests;
 
@@ -74,3 +78,4 @@ pub use node::{
     MsImageRef, UolResolution, WzCanvas, WzImageRef, WzNode, WzRawData, WzSound, WzSoundType,
     WzValue, WzVideo, WzWaveFormat,
 };
+pub use video::{McvDataFlags, McvFrameInfo, McvHeader};
