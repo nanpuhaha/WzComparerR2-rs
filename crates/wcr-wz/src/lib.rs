@@ -25,6 +25,8 @@
 //! * 폴더 레이아웃([`WzPackage::open_folder`])이 실제로 동작한다: 빈 최상위 디렉터리를
 //!   `<디렉터리 이름>/<디렉터리 이름>.wz` 하위 세트로 채우고(`loadWzAsFolder`), `Base.wz`는
 //!   부모 폴더의 형제 세트에서 찾는다.
+//! * WZ-09(MCV 동영상)는 헤더·프레임 표 판독까지 동작한다([`video::McvHeader`]). VP8/VP9
+//!   디코드는 아직 없다.
 //! * 텍스트 img(WZ-06)·다른 PKG2 프로파일(KMST1201~1206)은 명시적인
 //!   [`WzError::Unsupported`] 지점으로 남아 있다. 조용히 틀린 값을 돌려주는 스텁은 두지 않는다.
 
@@ -45,6 +47,7 @@ pub mod sound;
 #[cfg(feature = "fixtures")]
 pub mod testkit;
 pub mod texture;
+pub mod video;
 
 // 합성 픽스처 빌더. `feature = "fixtures"`로 바깥 크레이트의 통합 테스트에 노출될 때는
 // (a) 일부 빌더만 쓰이므로 dead_code를, (b) 테스트 데이터를 만드는 코드라 `expect`를 허용한다.
@@ -61,6 +64,9 @@ mod fixture_ms;
 #[cfg(any(test, feature = "fixtures"))]
 #[allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod fixture_tex;
+#[cfg(any(test, feature = "fixtures"))]
+#[allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod fixture_video;
 #[cfg(test)]
 mod golden_tests;
 
@@ -74,3 +80,4 @@ pub use node::{
     MsImageRef, UolResolution, WzCanvas, WzImageRef, WzNode, WzRawData, WzSound, WzSoundType,
     WzValue, WzVideo, WzWaveFormat,
 };
+pub use video::{McvDataFlags, McvFrameInfo, McvHeader};

@@ -680,6 +680,34 @@ fn build_gear_stats_image(inc_str: i32, inc_pad: i32, tuc: i32) -> Vec<u8> {
     builder.finish()
 }
 
+/// `Canvas#Video` 노드가 든 WZ(WZ-09).
+///
+/// ```text
+/// Video.wz
+///   Effect.img
+///     clip    Canvas#Video — VP90 64×48, 알파 + 프레임별 지연 3프레임(120/80/100ms)
+///     broken  Canvas#Video — 서명이 `MCV0`이 아닌 블록(헤더 오류 표시 검증용)
+/// ```
+#[must_use]
+pub fn sample_video_wz_bytes() -> Vec<u8> {
+    let mcv = crate::fixture_video::sample_mcv_bytes();
+    let mut broken = mcv.clone();
+    broken[..4].copy_from_slice(b"XCV0");
+    let mut builder = ImgBuilder::new(KeyKind::Kms);
+    builder.property(&[
+        ("clip", ImgValue::Video(&mcv)),
+        ("broken", ImgValue::Video(&broken)),
+    ]);
+    let image = builder.finish();
+    let entries = vec![Spec::Image {
+        name: "Effect.img",
+        utf16_name: false,
+        name_by_offset: false,
+        payload: &image,
+    }];
+    build_pkg1(Some(95), KeyKind::Kms, &entries, WZ_COPYRIGHT)
+}
+
 /// 실제 `Character.wz`처럼 아이콘을 `_Canvas` 세트로 넘긴(`_outlink`) 장비 이미지.
 ///
 /// `info/iconRaw`는 1×1 자리표시자 + `_outlink = "Character/Cap/_Canvas/01002002.img/info/iconRaw"`.

@@ -53,6 +53,7 @@ c9057dadb99246c2  golden/search/hits.txt
 236777607d427e37  golden/search/hits.xml
 2f3f70508e8382d4  golden/sound/extracted_report.txt
 040f4f724a57663d  golden/texture/decoded_report.txt
+e805aa9064c2a3f9  golden/video/mcv_header_report.txt
 3421bf9d3b555a8c  golden/wz/base_merged.tree.txt
 f517edafe8d02ded  golden/wz/base_synthetic.bin
 d8151ea293690cf5  golden/wz/map2_synthetic.bin

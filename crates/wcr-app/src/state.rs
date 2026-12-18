@@ -687,6 +687,18 @@ impl AppState {
             WzValue::Video(video) => {
                 info.rows
                     .push(("데이터".to_owned(), format!("{}바이트", video.data_length)));
+                let header = self.document.as_mut().map(|document| {
+                    document.open_image_for(&path).and_then(|image| {
+                        image.video_header(video).map_err(|error| error.to_string())
+                    })
+                });
+                match header {
+                    Some(Ok(header)) => video_rows(&header, &mut info.rows),
+                    Some(Err(error)) => info
+                        .rows
+                        .push(("MCV".to_owned(), format!("읽지 못함: {error}"))),
+                    None => {}
+                }
             }
             WzValue::Lua(code) => {
                 info.rows
@@ -1498,6 +1510,38 @@ fn texture_format_name(code: i32) -> &'static str {
     }
 }
 
+/// MCV 헤더를 프로퍼티 표 줄로 만든다(WZ-09). 디코드는 하지 않는다.
+fn video_rows(header: &wcr_wz::McvHeader, rows: &mut Vec<(String, String)>) {
+    rows.push(("코덱".to_owned(), header.four_cc_text()));
+    rows.push((
+        "크기".to_owned(),
+        format!("{} × {}", header.width, header.height),
+    ));
+    rows.push(("프레임".to_owned(), header.frame_count().to_string()));
+    rows.push(("MCV 플래그".to_owned(), header.data_flag.describe()));
+    rows.push((
+        "재생 시간".to_owned(),
+        format_nanos_ms(header.duration_ns()),
+    ));
+    if let Some(first) = header.frames.first() {
+        rows.push(("첫 프레임 지연".to_owned(), format_nanos_ms(first.delay_ns)));
+    }
+}
+
+/// 나노초를 `123.456ms`처럼 적는다(정수 ms면 소수점 없이).
+fn format_nanos_ms(nanos: i64) -> String {
+    let sign = if nanos < 0 { "-" } else { "" };
+    let magnitude = nanos.unsigned_abs();
+    let millis = magnitude / 1_000_000;
+    let rest = magnitude % 1_000_000;
+    if rest == 0 {
+        format!("{sign}{millis}ms")
+    } else {
+        let fraction = format!("{rest:06}");
+        format!("{sign}{millis}.{}ms", fraction.trim_end_matches('0'))
+    }
+}
+
 /// 사운드 종류의 표시 이름.
 fn sound_type_name(kind: WzSoundType) -> &'static str {
     match kind {
@@ -1521,6 +1565,17 @@ fn demo_scene() -> Scene {
 #[cfg(test)]
 mod tests {
     use super::AppState;
+
+    #[test]
+    fn nanos_are_shown_as_milliseconds() {
+        use super::format_nanos_ms;
+        assert_eq!(format_nanos_ms(0), "0ms");
+        assert_eq!(format_nanos_ms(120_000_000), "120ms");
+        assert_eq!(format_nanos_ms(33_366_667), "33.366667ms");
+        assert_eq!(format_nanos_ms(1_500_000), "1.5ms");
+        assert_eq!(format_nanos_ms(-500_000), "-0.5ms");
+        assert_eq!(format_nanos_ms(i64::MIN), "-9223372036854.775808ms");
+    }
     use crate::export_path::sanitize_file_stem;
     use crate::path::NodePath;
     use wcr_wz::testkit;

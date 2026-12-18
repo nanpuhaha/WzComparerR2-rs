@@ -1,0 +1,25 @@
+[default] 86 bytes
+  fourcc=VP80 size=320x240 frames=3 flags=Default header_len=36 data_start=60 unit=1000000ns default_delay=33 duration=99000000ns
+  #0 data=60+7 alpha=-1+0 delay=33000000ns start=0ns data="frame-0" alpha="-"
+  #1 data=67+8 alpha=-1+0 delay=33000000ns start=33000000ns data="frame-1!" alpha="-"
+  #2 data=75+2 alpha=-1+0 delay=33000000ns start=66000000ns data="f2" alpha="-"
+[alpha] 110 bytes
+  fourcc=VP80 size=320x240 frames=3 flags=AlphaMap header_len=36 data_start=84 unit=1000000ns default_delay=33 duration=99000000ns
+  #0 data=84+7 alpha=101+2 delay=33000000ns start=0ns data="frame-0" alpha="a0"
+  #1 data=91+8 alpha=-1+0 delay=33000000ns start=33000000ns data="frame-1!" alpha="-"
+  #2 data=99+2 alpha=103+7 delay=33000000ns start=66000000ns data="f2" alpha="alpha-2"
+[alpha+delay+timeline] 158 bytes
+  fourcc=VP90 size=320x240 frames=3 flags=AlphaMap, PerFrameDelay, PerFrameTimeline header_len=48 data_start=132 unit=1000000ns default_delay=33 duration=310000000ns
+  #0 data=132+7 alpha=149+2 delay=40000000ns start=0ns data="frame-0" alpha="a0"
+  #1 data=139+8 alpha=-1+0 delay=50000000ns start=100000000ns data="frame-1!" alpha="-"
+  #2 data=147+2 alpha=151+7 delay=60000000ns start=250000000ns data="f2" alpha="alpha-2"
+[delay+flag8] 110 bytes
+  fourcc=VP90 size=320x240 frames=3 flags=PerFrameDelay, 0x08 header_len=36 data_start=84 unit=1000000ns default_delay=33 duration=150000000ns
+  #0 data=84+7 alpha=-1+0 delay=40000000ns start=0ns data="frame-0" alpha="-"
+  #1 data=91+8 alpha=-1+0 delay=50000000ns start=40000000ns data="frame-1!" alpha="-"
+  #2 data=99+2 alpha=-1+0 delay=60000000ns start=90000000ns data="f2" alpha="-"
+[sample_mcv_bytes] 139 bytes
+  fourcc=VP90 size=64x48 frames=3 flags=AlphaMap, PerFrameDelay header_len=40 data_start=100 unit=1000000ns default_delay=100 duration=300000000ns
+  #0 data=100+11 alpha=125+7 delay=120000000ns start=0ns data="key-frame-0" alpha="alpha-0"
+  #1 data=111+7 alpha=-1+0 delay=80000000ns start=120000000ns data="inter-1" alpha="-"
+  #2 data=118+7 alpha=132+7 delay=100000000ns start=200000000ns data="inter-2" alpha="alpha-2"

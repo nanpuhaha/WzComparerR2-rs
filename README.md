@@ -153,7 +153,7 @@ npx open-pstack --only claude,codex,agy
 | `egui_kittest` UI 스모크 테스트 | 구현 (31건) |
 | **정형 검증**: 문서 이미지 캐시·`pin`·트리 펼침 세대·점프 불변식 | 구현 + `tests/formal_state_model.rs`(명령 8종 · 깊이 3 전수 = 584 시퀀스, 약 3초) |
 | 프로젝트 로컬 검증 스킬 | 구현 (`.agents/skills/verify-wzcomparerr2-rs`, `.agents/skills/formal-verify-wcr`) |
-| List.wz(WZ-02 일부)·비디오(WZ-09), 이미지 스캐너 폴백(WZ-12), 요약문, 툴팁 렌더, 맵/아바타 | **미구현** — `docs/progress.md`의 TODO |
+| List.wz(WZ-02 일부)·비디오 디코드(WZ-09, 헤더 판독은 됨), 이미지 스캐너 폴백(WZ-12), 요약문, 툴팁 렌더, 맵/아바타 | **미구현** — `docs/progress.md`의 TODO |
 | 툴팁 렌더·CharaSim 탭, 맵/아바타 렌더, WzQuery 조건 트리(필수/선택) | **미구현** — `docs/progress.md`의 TODO |
 
 미구현 지점은 조용한 스텁 대신 `WzError::Unsupported`/`CoreError::Unsupported`를 돌려줍니다.

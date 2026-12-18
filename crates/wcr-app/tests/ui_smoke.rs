@@ -421,6 +421,64 @@ fn sound_node_exports_file_from_viewer() {
 }
 
 #[test]
+fn video_node_shows_mcv_header_in_properties() {
+    let (_fixture, path) = Fixture::new("Video.wz", &testkit::sample_video_wz_bytes());
+    let mut harness = app_harness(Some(&path));
+    expand_everything(harness.state_mut().state_mut());
+    harness.run();
+
+    harness.get_by_label("clip").click();
+    harness.run();
+
+    let info = harness
+        .state_mut()
+        .state_mut()
+        .selection_info()
+        .expect("선택 정보");
+    let row = |key: &str| {
+        info.rows
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.clone())
+    };
+    assert_eq!(row("코덱").as_deref(), Some("VP90"));
+    assert_eq!(row("크기").as_deref(), Some("64 × 48"));
+    assert_eq!(row("프레임").as_deref(), Some("3"));
+    assert_eq!(
+        row("MCV 플래그").as_deref(),
+        Some("AlphaMap, PerFrameDelay")
+    );
+    assert_eq!(row("재생 시간").as_deref(), Some("300ms"));
+    assert_eq!(row("첫 프레임 지연").as_deref(), Some("120ms"));
+    // 프로퍼티 패널에 실제로 보인다.
+    assert!(
+        harness.query_by_label("VP90").is_some(),
+        "코덱 줄이 보이지 않는다"
+    );
+    assert!(harness.query_by_label("AlphaMap, PerFrameDelay").is_some());
+
+    // 서명이 틀린 블록은 그 노드에만 오류 줄이 붙고 앱은 멈추지 않는다.
+    harness.get_by_label("broken").click();
+    harness.run();
+    let info = harness
+        .state_mut()
+        .state_mut()
+        .selection_info()
+        .expect("선택 정보");
+    let mcv = info
+        .rows
+        .iter()
+        .find(|(name, _)| name == "MCV")
+        .map(|(_, value)| value.clone())
+        .expect("MCV 오류 줄");
+    assert!(
+        mcv.starts_with("읽지 못함") && mcv.contains("서명"),
+        "{mcv}"
+    );
+    assert!(!info.rows.iter().any(|(name, _)| name == "코덱"));
+}
+
+#[test]
 fn broken_image_shows_error_only_for_that_node() {
     let (_fixture, path) = Fixture::wz();
     let mut harness = app_harness(Some(&path));

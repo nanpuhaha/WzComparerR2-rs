@@ -217,6 +217,12 @@ fn regenerate_golden() {
     std::fs::create_dir_all(&sound_dir).expect("sound golden dir");
     std::fs::write(sound_dir.join("extracted_report.txt"), dump_sound_report())
         .expect("write sound report");
+
+    // WZ-09: MCV 헤더·프레임 표 리포트.
+    let video_dir = golden_dir().join("..").join("video");
+    std::fs::create_dir_all(&video_dir).expect("video golden dir");
+    std::fs::write(video_dir.join("mcv_header_report.txt"), dump_video_report())
+        .expect("write video report");
 }
 
 #[test]
@@ -874,4 +880,91 @@ fn golden_sound_report_matches() {
     for kind in ["Mp3", "Pcm", "Binary"] {
         assert!(actual.contains(&format!("type={kind}")), "{kind} 누락");
     }
+}
+
+/// MCV 표본 네 벌(플래그 조합별)의 헤더·프레임 표를 결정적으로 적는다(WZ-09).
+fn dump_video_report() -> String {
+    use crate::fixture_video::{McvFrameSpec, McvSpec, build_mcv, sample_mcv_bytes};
+    use crate::video::McvHeader;
+
+    let frames = vec![
+        McvFrameSpec::new(b"frame-0", Some(b"a0"), 40, 0),
+        McvFrameSpec::new(b"frame-1!", None, 50, 100),
+        McvFrameSpec::new(b"f2", Some(b"alpha-2"), 60, 250),
+    ];
+    let spec = |flags: u8, header_length: u16, four_cc: &'static [u8; 4]| McvSpec {
+        header_length,
+        four_cc,
+        width: 320,
+        height: 240,
+        flags,
+        delay_unit: 1_000_000,
+        default_delay: 33,
+        frames: frames.clone(),
+        extra_table_8: vec![5, 6],
+    };
+    let samples = [
+        ("default", build_mcv(&spec(0, 36, b"VP80"))),
+        ("alpha", build_mcv(&spec(1, 36, b"VP80"))),
+        (
+            "alpha+delay+timeline",
+            build_mcv(&spec(1 | 2 | 4, 48, b"VP90")),
+        ),
+        ("delay+flag8", build_mcv(&spec(2 | 8, 36, b"VP90"))),
+        ("sample_mcv_bytes", sample_mcv_bytes()),
+    ];
+
+    let mut out = String::new();
+    for (name, bytes) in &samples {
+        out.push_str(&format!("[{name}] {} bytes\n", bytes.len()));
+        match McvHeader::parse(bytes) {
+            Err(error) => out.push_str(&format!("  ERROR {error}\n")),
+            Ok(header) => {
+                out.push_str(&format!(
+                    "  fourcc={} size={}x{} frames={} flags={} header_len={} data_start={} unit={}ns default_delay={} duration={}ns\n",
+                    header.four_cc_text(),
+                    header.width,
+                    header.height,
+                    header.frame_count(),
+                    header.data_flag.describe(),
+                    header.header_length,
+                    header.data_start,
+                    header.frame_delay_unit,
+                    header.default_delay,
+                    header.duration_ns(),
+                ));
+                for (index, frame) in header.frames.iter().enumerate() {
+                    let data = header
+                        .frame_data(bytes, index)
+                        .map(|data| String::from_utf8_lossy(data).into_owned())
+                        .unwrap_or_else(|error| format!("ERROR {error}"));
+                    let alpha = match header.alpha_data(bytes, index) {
+                        Ok(Some(alpha)) => String::from_utf8_lossy(alpha).into_owned(),
+                        Ok(None) => "-".to_owned(),
+                        Err(error) => format!("ERROR {error}"),
+                    };
+                    out.push_str(&format!(
+                        "  #{index} data={}+{} alpha={}+{} delay={}ns start={}ns data={data:?} alpha={alpha:?}\n",
+                        frame.data_offset,
+                        frame.data_count,
+                        frame.alpha_data_offset,
+                        frame.alpha_data_count,
+                        frame.delay_ns,
+                        frame.start_time_ns,
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn golden_video_report_matches() {
+    let dir = golden_dir().join("..").join("video");
+    let expected =
+        std::fs::read_to_string(dir.join("mcv_header_report.txt")).expect("골든 MCV 리포트가 없다");
+    let actual = dump_video_report();
+    assert!(!actual.contains("ERROR"), "{actual}");
+    assert_eq!(actual, expected);
 }
