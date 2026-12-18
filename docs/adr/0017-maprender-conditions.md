@@ -53,7 +53,11 @@
 - 원본처럼 `hide`는 원래 ID 이미지에서 읽고, 조건은 link를 한 번 따라간 이미지에서 읽는다.
 - `dateStart`/`dateEnd`(`yyyyMMddHHmm`)는 i32를 넘으므로 i64다.
 
-### D7. `seat`·`rectInfo`는 범위에서 뺀다
+### D7. 이름 조회는 마지막 자식, 정수는 실수도 받는다
+
+원본 `Nodes[name]`은 이름이 같은 자식 중 **마지막**을 돌려주고, `GetValueEx<int>`는 실수를 `Convert`로 바꾼다(짝수 반올림). S1의 새 판독은 `find_last`와 `read_int_ex`를 쓴다. 기존 판독(`find`)은 이 ADR 범위 밖이다.
+
+### D8. `seat`·`rectInfo`는 범위에서 뺀다
 
 seotbeo 원본 어디에서도 읽지 않는다. `map/mod.rs`의 "아직 없는 것" 목록에서 지운다.
 

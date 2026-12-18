@@ -156,6 +156,13 @@ fn real_maps_read_conditions_and_specials() {
     }
     assert!(totals.maps > 0, "맵을 하나도 읽지 못했다");
     assert_eq!(totals.failed, 0, "열지 못한 맵 이미지가 있다");
+    // 판독이 실제로 값을 채웠는가(파서가 조용히 빈 목록을 돌려주는 회귀를 막는다).
+    assert!(totals.conditioned_objs > 0, "조건 있는 오브젝트가 0이다");
+    assert!(totals.conditioned_backs > 0, "조건 있는 배경이 0이다");
+    assert!(totals.quest_conditions > 0, "퀘스트 조건이 0이다");
+    assert!(totals.obj_events > 0, "오브젝트 이벤트가 0이다");
+    assert!(totals.tooltips > 0, "툴팁이 0이다");
+    assert!(totals.map_events > 0, "맵 이벤트가 0이다");
 
     // 툴팁 설명(String/ToolTipHelp.img) — 툴팁이 있는 맵마다 붙여 본다.
     if let Some(string_state) = open_folder(&root, "String") {
@@ -178,6 +185,7 @@ fn real_maps_read_conditions_and_specials() {
             "툴팁 설명: 툴팁 맵 {} 중 설명 노드 {attached} · 설명 붙은 툴팁 {with_text}",
             tooltip_maps.len()
         );
+        assert!(with_text > 0, "설명이 붙은 툴팁이 0이다");
     }
 
     // 지역 BGM(Etc/MinigameClient.img) — 차원의 탑 맵.
