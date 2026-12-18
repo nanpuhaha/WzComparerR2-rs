@@ -147,6 +147,20 @@ impl PatchVisibility {
                 .all(|quest| self.is_quest_visible(quest.id, quest.state))
     }
 
+    /// `startHidden` 배치가 지금 숨는가(원본 `GetMeshParticle`).
+    ///
+    /// 원본은 `startHidden`이어도 배치 태그 중 하나가 **표에서 명시적으로 켜져** 있으면 그린다
+    /// (`TagsVisible.TryGetValue(tag, out v) && v` — 기본값 `DefaultTagVisible`은 보지 않는다).
+    /// 그래서 `/tag <이름> on`이나 옵션 창 토글로 이벤트 파티클을 드러낼 수 있다.
+    #[must_use]
+    pub fn hides_start_hidden(&self, start_hidden: bool, placement: &DisplayCondition) -> bool {
+        start_hidden
+            && !placement
+                .tags
+                .iter()
+                .any(|tag| self.tags.get(tag.as_str()) == Some(&true))
+    }
+
     /// NPC `condition*` 중 지금 맞는 첫 묶음(원본 `MapData.CreateSMAnimator`).
     ///
     /// 맞는 조건: 퀘스트 조건이 하나 이상 있고 **모두** 정확히 고른 상태이거나, `now`
@@ -188,6 +202,34 @@ mod tests {
                 .collect(),
             quest_exs: Vec::new(),
         }
+    }
+
+    #[test]
+    fn start_hidden_is_revealed_only_by_an_explicitly_shown_tag() {
+        let mut visibility = PatchVisibility::default();
+        let tagged = cond(&["evt", "night"], &[]);
+        assert!(
+            !visibility.hides_start_hidden(false, &tagged),
+            "숨김 배치가 아니면 그대로"
+        );
+        // 기본값(`DefaultTagVisible` 참)만으로는 드러나지 않는다.
+        assert!(visibility.hides_start_hidden(true, &tagged));
+        assert!(visibility.hides_start_hidden(true, &DisplayCondition::default()));
+        visibility.set_tag_visible("night", false);
+        assert!(
+            visibility.hides_start_hidden(true, &tagged),
+            "꺼진 태그는 드러내지 않는다"
+        );
+        visibility.set_tag_visible("evt", true);
+        assert!(
+            !visibility.hides_start_hidden(true, &tagged),
+            "켜진 태그 하나면 드러난다"
+        );
+        visibility.reset_tags_of(["evt"]);
+        assert!(
+            visibility.hides_start_hidden(true, &tagged),
+            "초기화하면 다시 숨는다"
+        );
     }
 
     #[test]

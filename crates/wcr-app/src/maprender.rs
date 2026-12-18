@@ -490,11 +490,7 @@ impl MapRenderState {
         self.options.time_ms = 0;
         for particle in &mut self.particle_systems {
             let desc = particle.system.desc().clone();
-            let mut system = ParticleSystem::new(desc, particle.seed);
-            for (x, y, hidden) in &particle.placements {
-                system.add_placement(*x, *y, *hidden);
-            }
-            particle.system = system;
+            particle.system = spawn_particle_system(desc, particle.seed, &particle.placements);
         }
         self.dirty = true;
     }
@@ -534,22 +530,17 @@ impl MapRenderState {
                     continue;
                 };
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-                let mut system = ParticleSystem::new(desc, seed);
-                system.add_placement(
+                let placements = vec![(
                     placement.x as f32,
                     placement.y as f32,
                     placement.start_hidden,
-                );
+                )];
                 self.particle_systems.push(ParticleRuntime {
                     name: format!("{}/{placement_index}", particle.name),
                     base,
-                    system,
+                    system: spawn_particle_system(desc, seed, &placements),
                     seed,
-                    placements: vec![(
-                        placement.x as f32,
-                        placement.y as f32,
-                        placement.start_hidden,
-                    )],
+                    placements,
                     parent_condition: particle.condition.clone(),
                     placement_condition: placement.condition.clone(),
                 });
@@ -704,10 +695,15 @@ impl MapRenderState {
     pub fn particle_draws(&self) -> Vec<wcr_render::map::ParticleDraw> {
         let mut out = Vec::new();
         for particle in &self.particle_systems {
-            if !self
+            let start_hidden = particle.placements.iter().any(|(_, _, hidden)| *hidden);
+            if self
                 .options
                 .visibility
-                .allows_particle(&particle.parent_condition, &particle.placement_condition)
+                .hides_start_hidden(start_hidden, &particle.placement_condition)
+                || !self
+                    .options
+                    .visibility
+                    .allows_particle(&particle.parent_condition, &particle.placement_condition)
             {
                 continue;
             }
@@ -1460,6 +1456,22 @@ fn with_resolved_node<T>(
         return Some(read(&image, node));
     }
     None
+}
+
+/// 배치마다 이미터를 만든다 — 맵을 읽을 때와 [`MapRenderState::reset_animation`]이 같이 쓴다.
+///
+/// 원본은 `startHidden` 배치도 시뮬레이션하고 그리기만 막는다(`GetMeshParticle`). 태그를 켜면
+/// 바로 드러나야 하므로 숨김 배치도 늘 발생시키고 [`MapRenderState::particle_draws`]가 거른다.
+fn spawn_particle_system(
+    desc: ParticleDesc,
+    seed: u64,
+    placements: &[(f32, f32, bool)],
+) -> ParticleSystem {
+    let mut system = ParticleSystem::new(desc, seed);
+    for (x, y, _start_hidden) in placements {
+        system.add_placement(*x, *y, false);
+    }
+    system
 }
 
 /// `/tag` — 인자 없으면 목록, `<이름> on|off|reset`, `reset`은 전부 기본값으로.
