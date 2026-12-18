@@ -663,6 +663,7 @@ fn overlays(ui: &mut Ui, state: &mut AppState) {
                 changed |= ui
                     .checkbox(&mut state.maprender.water_enabled, "물 효과")
                     .changed();
+                changed |= tag_toggles(ui, state);
                 if changed {
                     state.maprender.mark_dirty();
                 }
@@ -675,6 +676,30 @@ fn overlays(ui: &mut Ui, state: &mut AppState) {
             });
         state.maprender.show_options = open;
     }
+}
+
+/// 이 맵의 조건 태그를 켜고 끈다(이슈 #38 S2a — 원본 옵션 창의 태그 목록).
+fn tag_toggles(ui: &mut Ui, state: &mut AppState) -> bool {
+    if state.maprender.map_tags.is_empty() {
+        return false;
+    }
+    ui.separator();
+    ui.label("태그");
+    let mut changed = false;
+    let tags = state.maprender.map_tags.clone();
+    for tag in &tags {
+        let visibility = &mut state.maprender.options.visibility;
+        let mut visible = visibility.is_tag_visible(tag);
+        if ui.checkbox(&mut visible, format!("태그 {tag}")).changed() {
+            visibility.set_tag_visible(tag.clone(), visible);
+            changed = true;
+        }
+    }
+    if ui.button("태그 초기화").clicked() {
+        state.maprender.options.visibility.reset_tags();
+        changed = true;
+    }
+    changed
 }
 
 /// 해상도 프리셋 이름.

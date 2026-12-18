@@ -43,8 +43,9 @@ use std::sync::Arc;
 use egui::TextureHandle;
 use wcr_core::anim::spine::{Atlas, BlendMode, SkeletonData, SpineAsset, binary, binary_v2};
 use wcr_core::map::{
-    LifeSimulation, MapData, ObjMotion, ParticleDesc, ParticleSystem, Portal, PortalGraph,
-    SpriteRef, area_codes, area_name, graph_portals,
+    DisplayCondition, LifeSimulation, MapData, NpcDisplayInfo, ObjMotion, ParticleDesc,
+    ParticleSystem, PatchVisibility, Portal, PortalGraph, SpriteRef, area_codes, area_name,
+    graph_portals,
 };
 use wcr_render::map::{
     DEFAULT_FRAME_DELAY, MapCamera, MapViewOptions, MapViewStats, MinimapOptions, PreviewPlacement,
@@ -243,6 +244,10 @@ pub struct ParticleRuntime {
     pub seed: u64,
     /// 배치(월드 x, y, 시작 숨김).
     pub placements: Vec<(f32, f32, bool)>,
+    /// 부모 파티클 조건(퀘스트는 모든 배치에 함께 적용 — 이슈 #38 S2a).
+    pub parent_condition: DisplayCondition,
+    /// 배치 조건(태그·배치 퀘스트).
+    pub placement_condition: DisplayCondition,
 }
 
 /// 스파인 배경 하나(MAP-12).
@@ -262,6 +267,8 @@ pub struct SpineRuntime {
     pub flip: bool,
     /// 고른 애니메이션.
     pub animation: Option<String>,
+    /// 배경·오브젝트의 조건부 표시(이슈 #38 S2a).
+    pub condition: DisplayCondition,
 }
 
 /// MapRender 탭 상태.
@@ -291,6 +298,8 @@ pub struct MapRenderState {
     minimap_key: Option<MinimapKey>,
     /// 포탈 안내 문구(포탈 순서, 빈 문자열은 안내 없음).
     pub portal_hints: Vec<String>,
+    /// 이 맵의 조건 태그(옵션 창 토글 목록, 이슈 #38 S2a).
+    pub map_tags: Vec<String>,
     /// 커서가 가리키는 포탈 index.
     pub hovered_portal: Option<usize>,
     /// 캔버스에서 눌러 고정한 포탈(버튼으로 이동할 때 쓴다 — 호버를 벗어나도 유지된다).
@@ -393,6 +402,7 @@ impl Default for MapRenderState {
             particle_systems: Vec::new(),
             spine_items: Vec::new(),
             graph: Vec::new(),
+            map_tags: Vec::new(),
             selected_spine: 0,
             lightmap_enabled: false,
             water_enabled: false,
@@ -447,6 +457,7 @@ impl MapRenderState {
         self.particle_systems.clear();
         self.spine_items.clear();
         self.graph.clear();
+        self.map_tags.clear();
         self.selected_spine = 0;
         self.dirty = true;
     }
@@ -539,6 +550,8 @@ impl MapRenderState {
                         placement.y as f32,
                         placement.start_hidden,
                     )],
+                    parent_condition: particle.condition.clone(),
+                    placement_condition: placement.condition.clone(),
                 });
             }
             let _ = particle_index;
@@ -605,6 +618,7 @@ impl MapRenderState {
                 y: back.y,
                 flip: back.flip,
                 animation,
+                condition: back.condition.clone(),
             });
         }
         // 오브젝트 스파인(원본 `PreloadResource(ObjItem)` + `InnerLoadAnimationData`).
@@ -666,6 +680,7 @@ impl MapRenderState {
                     y: object.y,
                     flip: object.flip,
                     animation,
+                    condition: object.condition.clone(),
                 });
             }
         }
@@ -689,6 +704,13 @@ impl MapRenderState {
     pub fn particle_draws(&self) -> Vec<wcr_render::map::ParticleDraw> {
         let mut out = Vec::new();
         for particle in &self.particle_systems {
+            if !self
+                .options
+                .visibility
+                .allows_particle(&particle.parent_condition, &particle.placement_condition)
+            {
+                continue;
+            }
             for instance in particle.system.particles() {
                 let key = sprite_key(&particle.base, &instance.texture);
                 out.push(wcr_render::map::ParticleDraw {
@@ -712,6 +734,9 @@ impl MapRenderState {
         let mut out = Vec::new();
         let time = self.options.time_ms as f32 / 1000.0;
         for item in &self.spine_items {
+            if !self.options.visibility.allows(&item.condition) {
+                continue;
+            }
             let pose = item
                 .asset
                 .pose(item.animation.as_deref(), time, Some("default"));
@@ -1437,6 +1462,101 @@ fn with_resolved_node<T>(
     None
 }
 
+/// `/tag` — 인자 없으면 목록, `<이름> on|off|reset`, `reset`은 전부 기본값으로.
+fn tag_command(
+    visibility: &mut PatchVisibility,
+    map_tags: &[String],
+    args: &[&str],
+) -> Result<String, String> {
+    const USAGE: &str = "사용법: /tag · /tag <이름> on|off|reset · /tag reset";
+    match args {
+        [] => {
+            if map_tags.is_empty() {
+                return Ok("이 맵에는 태그가 없다".to_owned());
+            }
+            let listed = map_tags
+                .iter()
+                .map(|tag| {
+                    let mark = if visibility.is_tag_visible(tag) {
+                        "on"
+                    } else {
+                        "off"
+                    };
+                    format!("{tag}={mark}")
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            Ok(format!("태그: {listed}"))
+        }
+        ["reset"] => {
+            visibility.reset_tags();
+            Ok("태그를 모두 기본값으로".to_owned())
+        }
+        [tag, "on"] => {
+            visibility.set_tag_visible(*tag, true);
+            Ok(format!("태그 {tag} 보임"))
+        }
+        [tag, "off"] => {
+            visibility.set_tag_visible(*tag, false);
+            Ok(format!("태그 {tag} 숨김"))
+        }
+        [tag, "reset"] => {
+            visibility.reset_tags_of([*tag]);
+            Ok(format!("태그 {tag} 기본값"))
+        }
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
+/// `/quest <ID> <상태>` — 상태 `-1`은 어떤 상태든 보인다(원본 `-1`).
+fn quest_command(visibility: &mut PatchVisibility, args: &[&str]) -> Result<String, String> {
+    const USAGE: &str = "사용법: /quest <퀘스트ID> <상태(0·1·2, -1=모두)>";
+    let [id, state] = args else {
+        return Err(USAGE.to_owned());
+    };
+    let (Ok(id), Ok(state)) = (id.parse::<i32>(), state.parse::<i32>()) else {
+        return Err(USAGE.to_owned());
+    };
+    visibility.set_quest(id, state);
+    Ok(format!("퀘스트 {id} 상태 {state}"))
+}
+
+/// `/questex <ID> <키|-> <상태>` — 키 `-`는 키 없는 조건.
+fn quest_ex_command(visibility: &mut PatchVisibility, args: &[&str]) -> Result<String, String> {
+    const USAGE: &str = "사용법: /questex <퀘스트ID> <키 또는 -> <상태>";
+    let [id, key, state] = args else {
+        return Err(USAGE.to_owned());
+    };
+    let (Ok(id), Ok(state)) = (id.parse::<i32>(), state.parse::<i32>()) else {
+        return Err(USAGE.to_owned());
+    };
+    let key = (*key != "-").then(|| (*key).to_owned());
+    let shown = key.clone().unwrap_or_else(|| "-".to_owned());
+    visibility.set_quest_ex(id, key, state);
+    Ok(format!("퀘스트 {id} 키 {shown} 상태 {state}"))
+}
+
+/// NPC 이미지의 `info/hide`가 켜진 life를 지우고 지운 개수를 돌려준다.
+///
+/// 원본은 링크(`info/link`)를 따르기 전 자기 ID로 판정한다. 이미지를 못 찾으면 남긴다.
+fn remove_hidden_npcs(document: &Document, base_image: &str, data: &mut MapData) -> usize {
+    let mut verdicts: HashMap<i32, bool> = HashMap::new();
+    let before = data.life.len();
+    data.life.retain(|life| {
+        let Some(path) = life.npc_image_path() else {
+            return true;
+        };
+        let hidden = *verdicts.entry(life.id).or_insert_with(|| {
+            with_resolved_node(document, base_image, &path, |_image, node| {
+                NpcDisplayInfo::from_npc_image(node).hide
+            })
+            .unwrap_or(false)
+        });
+        !hidden
+    });
+    before - data.life.len()
+}
+
 /// `A/B.img/inner/path` → (`A/B.img`, `inner/path`).
 pub(crate) fn split_at_image(path: &str) -> Option<(String, String)> {
     let components: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
@@ -1604,6 +1724,7 @@ impl crate::state::AppState {
         match name {
             "/help" | "/도움말" => {
                 self.map_chat_push("/map <ID> 맵 이동 · /minimap 미니맵 · /spine 스파인 · /light 라이트맵 · /water 물 · /reset 시간 초기화");
+                self.map_chat_push("/tag [이름 on|off|reset] 태그 · /quest <ID> <상태|-1> 퀘스트 · /questex <ID> <키> <상태> 퀘스트 키");
             }
             "/map" | "/이동" => {
                 let Some(id) = parts.next().and_then(|text| text.parse::<i32>().ok()) else {
@@ -1661,6 +1782,22 @@ impl crate::state::AppState {
             "/reset" => {
                 self.maprender.reset_animation();
                 self.map_chat_push("시각·파티클을 처음으로");
+            }
+            "/tag" | "/태그" | "/quest" | "/퀘스트" | "/questex" => {
+                let args: Vec<&str> = parts.collect();
+                let visibility = &mut self.maprender.options.visibility;
+                let reply = match name {
+                    "/tag" | "/태그" => tag_command(visibility, &self.maprender.map_tags, &args),
+                    "/questex" => quest_ex_command(visibility, &args),
+                    _ => quest_command(visibility, &args),
+                };
+                match reply {
+                    Ok(message) => {
+                        self.maprender.mark_dirty();
+                        self.map_chat_push(message);
+                    }
+                    Err(usage) => self.map_chat_push(usage),
+                }
             }
             other => self.map_chat_push(format!("모르는 명령: {other} (/help)")),
         }
@@ -1817,6 +1954,13 @@ impl crate::state::AppState {
             note.push_str(&format!(" · 포탈 {}개", self.maprender.portal_hints.len()));
         }
 
+        // `Npc/<id>.img/info/hide`가 켜진 NPC는 통째로 건너뛴다(원본 `MapData.cs` life 읽기).
+        let hidden = remove_hidden_npcs(document, &self.maprender.base_image, &mut data);
+        if hidden > 0 {
+            note.push_str(&format!(" · 숨김 NPC {hidden}개 제외"));
+        }
+
+        self.maprender.map_tags = data.condition_tags();
         self.maprender.load_effects(document, &data);
         self.maprender.cache.clear();
         self.maprender.error = None;

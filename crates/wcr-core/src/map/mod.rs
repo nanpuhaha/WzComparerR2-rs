@@ -541,6 +541,37 @@ impl MapData {
         self.backs.iter().filter(|back| back.is_front)
     }
 
+    /// 배경·오브젝트·파티클(부모와 배치)의 표시 조건을 모두 돈다(조건 없는 항목 포함).
+    pub fn conditions(&self) -> impl Iterator<Item = &DisplayCondition> {
+        self.backs
+            .iter()
+            .map(|back| &back.condition)
+            .chain(
+                self.layers
+                    .iter()
+                    .flat_map(|layer| layer.objects.iter().map(|obj| &obj.condition)),
+            )
+            .chain(self.particles.iter().flat_map(|particle| {
+                std::iter::once(&particle.condition).chain(
+                    particle
+                        .placements
+                        .iter()
+                        .map(|placement| &placement.condition),
+                )
+            }))
+    }
+
+    /// 이 맵에 쓰인 태그 이름(정렬·중복 제거) — 옵션 창의 태그 토글 목록.
+    #[must_use]
+    pub fn condition_tags(&self) -> Vec<String> {
+        let tags: std::collections::BTreeSet<&str> = self
+            .conditions()
+            .flat_map(|condition| condition.tags.iter().map(String::as_str))
+            .filter(|tag| !tag.is_empty())
+            .collect();
+        tags.into_iter().map(str::to_owned).collect()
+    }
+
     /// 사람이 읽는 요약(진단·골든).
     #[must_use]
     pub fn summary_lines(&self) -> Vec<String> {
@@ -593,22 +624,7 @@ impl MapData {
         }
         // 새 데이터가 있을 때만 한 줄 — 기존 맵 요약 골든을 바꾸지 않는다.
         let conditioned = self
-            .backs
-            .iter()
-            .map(|back| &back.condition)
-            .chain(
-                self.layers
-                    .iter()
-                    .flat_map(|layer| layer.objects.iter().map(|obj| &obj.condition)),
-            )
-            .chain(self.particles.iter().flat_map(|particle| {
-                std::iter::once(&particle.condition).chain(
-                    particle
-                        .placements
-                        .iter()
-                        .map(|placement| &placement.condition),
-                )
-            }))
+            .conditions()
             .filter(|condition| !condition.is_empty())
             .count();
         let obj_events: usize = self
@@ -1368,6 +1384,11 @@ mod tests {
         assert!(
             snow.placements[1].condition.tags.is_empty(),
             "빈 tags는 상속하지 않는다"
+        );
+        assert_eq!(
+            map.condition_tags(),
+            vec!["3200".to_owned(), "night".to_owned(), "q100".to_owned()],
+            "옵션 창 태그 목록은 정렬·중복 제거한 모든 태그"
         );
         assert_eq!(map.sky_whales.len(), 1);
         assert_eq!(map.illuminant_clusters.len(), 1, "자식 없는 노드는 뺀다");
