@@ -901,6 +901,7 @@ fn dump_video_report() -> String {
         delay_unit: 1_000_000,
         default_delay: 33,
         frames: frames.clone(),
+        extra_table_8: vec![5, 6],
     };
     let samples = [
         ("default", build_mcv(&spec(0, 36, b"VP80"))),
@@ -909,6 +910,7 @@ fn dump_video_report() -> String {
             "alpha+delay+timeline",
             build_mcv(&spec(1 | 2 | 4, 48, b"VP90")),
         ),
+        ("delay+flag8", build_mcv(&spec(2 | 8, 36, b"VP90"))),
         ("sample_mcv_bytes", sample_mcv_bytes()),
     ];
 

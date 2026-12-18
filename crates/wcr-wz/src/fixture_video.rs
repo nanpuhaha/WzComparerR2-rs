@@ -53,6 +53,8 @@ pub(crate) struct McvSpec<'a> {
     pub default_delay: i32,
     /// 프레임.
     pub frames: Vec<McvFrameSpec<'a>>,
+    /// 비트 8(seotbeo)일 때 타임라인 뒤에 쓰는 `i32` 목록.
+    pub extra_table_8: Vec<i32>,
 }
 
 /// `spec`을 MCV 바이트로 만든다. 데이터 영역은 프레임 데이터 전부, 그다음 알파 데이터 순이다.
@@ -107,6 +109,12 @@ pub(crate) fn build_mcv(spec: &McvSpec<'_>) -> Vec<u8> {
             out.extend_from_slice(&frame.start.to_le_bytes());
         }
     }
+    if spec.flags & 8 != 0 {
+        out.extend_from_slice(&(spec.extra_table_8.len() as i32).to_le_bytes());
+        for value in &spec.extra_table_8 {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+    }
     out.extend_from_slice(&data);
     out
 }
@@ -126,5 +134,6 @@ pub(crate) fn sample_mcv_bytes() -> Vec<u8> {
             McvFrameSpec::new(b"inter-1", None, 80, 0),
             McvFrameSpec::new(b"inter-2", Some(b"alpha-2"), 100, 0),
         ],
+        extra_table_8: Vec::new(),
     })
 }

@@ -7,6 +7,9 @@
 //! # 원본 대조
 //!
 //! `WzComparerR2.WzLib/Wz_Video.cs`의 `ReadVideoFileHeader()`와 `Mcv_Types.cs`를 그대로 옮겼다.
+//! 기준은 seotbeo 포크다 — Kagamia 원본에 없는 **플래그 비트 8**(이름 없음) 처리가 있다:
+//! 타임라인 표 뒤에 `count: i32`와 `i32` × `count`가 오고, 원본은 읽고 버린다(데이터 시작이
+//! 그만큼 뒤로 밀린다).
 //!
 //! | 오프셋 | 크기 | 내용 |
 //! |---|---|---|
@@ -28,6 +31,7 @@
 //! 2. 알파 맵 `(offset: i32, count: i32)` — `AlphaMap`.
 //! 3. 지연 `i32` × 지연 단위 — `PerFrameDelay`(없으면 모든 프레임이 기본 지연).
 //! 4. 시작 시각 `i64` × 지연 단위 — `PerFrameTimeline`(없으면 지연 누적).
+//! 5. `count: i32` + `i32` × `count` — 비트 8(seotbeo, 의미 미상. 건너뛴다).
 //!
 //! 표가 끝난 위치가 데이터 시작이고, 프레임 오프셋은 거기에 더한다. 알파 오프셋은 원본처럼
 //! `count > 0 && offset > -1`일 때만 더한다.
@@ -88,6 +92,8 @@ impl McvDataFlags {
     pub const PER_FRAME_DELAY: Self = Self(2);
     /// 프레임마다 시작 시각이 있다.
     pub const PER_FRAME_TIMELINE: Self = Self(4);
+    /// 이름 없는 비트 8(seotbeo `(int)dataFlag & 8`) — 타임라인 뒤에 건너뛸 `i32` 목록이 있다.
+    pub const EXTRA_TABLE_8: Self = Self(8);
 
     /// `other`의 비트가 모두 켜져 있는가.
     #[must_use]
@@ -105,12 +111,13 @@ impl McvDataFlags {
             (Self::ALPHA_MAP, "AlphaMap"),
             (Self::PER_FRAME_DELAY, "PerFrameDelay"),
             (Self::PER_FRAME_TIMELINE, "PerFrameTimeline"),
+            (Self::EXTRA_TABLE_8, "0x08"),
         ] {
             if self.contains(flag) {
                 parts.push(name.to_owned());
             }
         }
-        let unknown = self.0 & !0b111;
+        let unknown = self.0 & !0b1111;
         if unknown != 0 {
             parts.push(format!("0x{unknown:02x}"));
         }
@@ -290,6 +297,17 @@ impl McvHeader {
             }
         }
 
+        // seotbeo: 비트 8이면 `count: i32` 뒤 `i32` × count를 읽고 버린다(음수면 원본 루프가
+        // 돌지 않는다 — 0개로 본다).
+        if data_flag.contains(McvDataFlags::EXTRA_TABLE_8) {
+            let count = cursor.i32()?;
+            let count = usize::try_from(count).unwrap_or(0);
+            let bytes_needed = count
+                .checked_mul(4)
+                .ok_or_else(|| WzError::Format("MCV 비트 8 표 크기가 넘친다".to_owned()))?;
+            cursor.advance(bytes_needed)?;
+        }
+
         // 각 프레임의 끝 시각이 넘치면 재생 시간을 만들 수 없다 — 손상으로 본다.
         for frame in &frames {
             if frame.start_time_ns.checked_add(frame.delay_ns).is_none() {
@@ -443,6 +461,22 @@ impl Cursor<'_> {
         Ok(out)
     }
 
+    fn advance(&mut self, count: usize) -> Result<()> {
+        let end = self
+            .pos
+            .checked_add(count)
+            .filter(|end| *end <= self.bytes.len())
+            .ok_or_else(|| {
+                WzError::Format(format!(
+                    "MCV가 잘렸다({}바이트 위치에서 {count}바이트 필요, 전체 {})",
+                    self.pos,
+                    self.bytes.len()
+                ))
+            })?;
+        self.pos = end;
+        Ok(())
+    }
+
     fn skip(&mut self, count: usize) -> Result<()> {
         match count {
             2 => self.array::<2>().map(|_| ()),
@@ -503,6 +537,7 @@ mod tests {
                 McvFrameSpec::new(b"frame-1!", None, 50, 100),
                 McvFrameSpec::new(b"f2", Some(b"alpha-2"), 60, 250),
             ],
+            extra_table_8: Vec::new(),
         }
     }
 
@@ -599,6 +634,7 @@ mod tests {
         assert!(flags.contains(McvDataFlags::PER_FRAME_DELAY));
         assert!(!flags.contains(McvDataFlags::ALPHA_MAP));
         assert_eq!(flags.describe(), "PerFrameDelay, 0x80");
+        assert!(McvDataFlags(0x08).contains(McvDataFlags::EXTRA_TABLE_8));
     }
 
     #[test]
@@ -661,6 +697,44 @@ mod tests {
         assert!(header.frame_data(&bytes, 0).is_err());
         assert_eq!(header.alpha_data(&bytes, 0).unwrap(), None);
         assert_eq!(header.frame_data(&bytes, 1).unwrap(), b"frame-1!");
+    }
+
+    #[test]
+    fn flag_8_extra_table_is_skipped_before_data() {
+        // seotbeo 포크: 비트 8이면 타임라인 뒤 `count` + i32 × count를 건너뛴다.
+        let mut spec = basic(1 | 2 | 4 | 8);
+        spec.extra_table_8 = vec![7, -1, 42];
+        let bytes = build(&spec);
+        let header = McvHeader::parse(&bytes).unwrap();
+        assert_eq!(
+            header.data_flag.describe(),
+            "AlphaMap, PerFrameDelay, PerFrameTimeline, 0x08"
+        );
+        assert_eq!(header.data_start, 36 + 3 * 28 + 4 + 3 * 4);
+        assert_eq!(header.frame_data(&bytes, 0).unwrap(), b"frame-0");
+        assert_eq!(header.alpha_data(&bytes, 2).unwrap(), Some(&b"alpha-2"[..]));
+
+        // 빈 표도 개수 4바이트는 있다.
+        let mut spec = basic(8);
+        spec.extra_table_8.clear();
+        let bytes = build(&spec);
+        let header = McvHeader::parse(&bytes).unwrap();
+        assert_eq!(header.data_start, 36 + 3 * 8 + 4);
+        assert_eq!(header.frame_data(&bytes, 2).unwrap(), b"f2");
+    }
+
+    #[test]
+    fn flag_8_table_count_is_bounded() {
+        let mut spec = basic(8);
+        spec.extra_table_8 = vec![1];
+        let mut bytes = build(&spec);
+        // 개수 위치: 헤더 36 + 프레임 표 24.
+        bytes[60..64].copy_from_slice(&i32::MAX.to_le_bytes());
+        assert!(McvHeader::parse(&bytes).is_err());
+        // 음수 개수는 원본처럼 0개(루프가 돌지 않는다).
+        bytes[60..64].copy_from_slice(&(-3_i32).to_le_bytes());
+        let header = McvHeader::parse(&bytes).unwrap();
+        assert_eq!(header.data_start, 64);
     }
 
     #[test]
